@@ -681,3 +681,24 @@ test('mixed Entry delimiters retain static duplicate and kind checks',()=>{
     ['const v=(|int x|).=>3;',undefined],
   ]) assert.throws(()=>compileToIR('pub fnc main(): int { '+source+' return 0; }'),diagnostic,source);
 });
+
+test('closed Record fields preserve lexical value and nested brace capture',async()=>{
+  for(const expr of ['{v:v}','{v:{x:42}}','{:v}','.{:v}']){
+    assert.equal(await run('const v=.{x:42};const Record r='+expr+';return r.v.x;'),42n,expr);
+  }
+  assert.equal(await run('const v=.{x:42};const Record r={v:{:v}};return r.v.v.x;'),42n);
+  assert.equal(await run('const v=.{x:42};const r={:v};const s={:r,:v};return s.r.v.x+s.v.x-42;'),42n);
+  assert.equal(await run('const v=.{x:42};const Record<infer Shape> r={v:v};const Record<Shape> s={v:{x:42}};return s.v.x;'),42n);
+});
+test('closed Record capture rejects missing names, collisions and bare capture RHS',()=>{
+  for(const body of [
+    'const v=.{x:42};const Record r={v: :v};',
+    'const v=.{x:42};const Record r={:v,v:v};',
+    'const v=.{x:42};const Record r={v:v,:v};',
+    'const Record r={:v};const v=.{x:42};',
+    'const Record r={v:{:missing}};',
+    'const Map<String,int> m={:missing};',
+    'const v={};const Record r={:v};',
+  ]) assert.throws(()=>compileToIR('pub fnc main():int{'+body+'return 0;}'),undefined,body);
+  assert.throws(()=>compileToIR('fnc helper(int x):int{const Record v={x:x};const Record r={:v};return r.v.x;} pub fnc main():int{return helper(42);}'),/E_RECORD_CAPTURE/);
+});
