@@ -321,6 +321,12 @@ function tokenize(source, scheduledFutureFormals=false) {
           ((result.at(-2)?.kind==='id' && result.at(-2).value==='define') ||
            (result.at(-2)?.kind==='id' && result.at(-2).value==='pub' && result.at(-3)?.kind==='id' && result.at(-3).value==='define')))
         fail('STATE_CONTAINER_BACKEND_UNSUPPORTED: typed protected-state loans and native ESM lowering required',start);
+      if(word==='return'&&source[pos]==='?'){
+        advance();word+='?';
+        if(source[pos]==='='){advance();word+='=';}
+        emit('sym',word,start);
+        continue;
+      }
       emit('id',word==='susp'?'suspends':word,start);
       if(word==='susp')result.at(-1).lexeme=word;
     } else if (/[0-9]/.test(c)) {
@@ -349,6 +355,10 @@ function tokenize(source, scheduledFutureFormals=false) {
       emit('sym',c,start); advance();
     } else if (c==='%') {
       fail("'%' is reserved and is not AttoLang source syntax; use Integer.rem(a, b) or Integer.mod(a, b)",start);
+    } else if (source.startsWith('^?',pos)) {
+      const marker=source.startsWith('^?=',pos)?'^?=':'^?';
+      emit('sym',marker,start);
+      for(let n=0;n<marker.length;n++)advance();
     } else if (source.startsWith('^^',pos)) {
       emit('sym','^^',start); advance(); advance();
     } else if ('(){}[]:,;+-*/=.<>!¬?^&|'.includes(c)) {
@@ -762,8 +772,15 @@ class Parser {
     const requestedReturnType=this.peek().value;
     const returnFirst=['int','void','infer'].includes(requestedReturnType) &&
       ['<-','•'].includes(this.tokens[this.i+1]?.value);
-    if(!fnc&&!routine&&!returnFirst)fail('unsupported declaration',start,'E_TOPLEVEL');
+    if(!fnc&&!routine&&!returnFirst&&this.peek().value!=='<')fail('unsupported declaration',start,'E_TOPLEVEL');
     if(returnFirst){this.i+=2;}
+    const angleReturn=!returnFirst&&this.eat('<');
+    let angleType;
+    if(angleReturn){
+      angleType=this.eat('void')?'void':this.valueType(true);
+      this.expect('>');
+      if(!this.eat('<-'))this.eat('•');
+    }
     const kind=routine?'routine':'fnc',name=this.name();
     // The program-v2 ESM slice has no once-only, reachability-scoped
     // startup state machine. Never emit init as a normal callable/export.
@@ -787,13 +804,14 @@ class Parser {
     }
     // Bound source-level control flow to explicitly returning value functions;
     // pure void functions may fall through. No general effect lowering yet.
-    let arrow=returnFirst?false:this.eat('->');
-    if(!returnFirst&&!arrow)this.expect(':');
-    let returnType=returnFirst?requestedReturnType:this.eat('void')?'void':this.eat('infer')?'infer':this.valueType(true);
+    const hasPrefix=returnFirst||angleReturn;
+    let arrow=hasPrefix?false:this.eat('->');
+    if(!hasPrefix&&!arrow)this.expect(':');
+    let returnType=angleReturn?angleType:returnFirst?requestedReturnType:this.eat('void')?'void':this.eat('infer')?'infer':this.valueType(true);
     // Post-type arrow is part of the canonical name-first header.
-    if(!returnFirst&&!arrow)arrow=this.eat('->');
-    if(returnFirst && ['->',':'].includes(this.peek().value))
-      fail('return-first callable has a duplicate return annotation',this.peek(),'E_RETURN_ANNOTATION');
+    if(!hasPrefix&&!arrow)arrow=this.eat('->');
+    if(hasPrefix && ['->',':'].includes(this.peek().value))
+      fail('prefix callable has a duplicate return annotation',this.peek(),'E_RETURN_ANNOTATION');
     let throws;
     if(this.eat('throws')){
       this.expect('(');
@@ -894,7 +912,24 @@ class Parser {
       if(qualifier&&bindingTokens[1]?.kind==='id'&&bindingTokens[2]?.value===':'&&
           ['int','i64','i32','float','bool','string','Symbol'].includes(bindingTokens[3]?.value)&&bindingTokens[4]?.value===';')
         fail('E_MISSING_INITIALIZER: explicit initializer required',bindingTokens[4]);
-      if((this.eat('return')||this.eat('^'))) {
+      if(['^?','return?','^?=','return?='].includes(this.peek().value)){
+        const marker=this.tokens[this.i++];
+        let selectors=null;
+        if(marker.value.endsWith('=')){
+          selectors=[];
+          const list=this.eat('[');
+          do {
+            if(selectors.length>=64)fail('conditional return selector budget exceeded',this.peek());
+            const v=this.patternLiteral();
+            if(selectors.includes(v))fail('duplicate conditional return selector',this.peek());
+            selectors.push(v);
+          }while(list&&this.eat(','));
+          if(list)this.expect(']');
+        }
+        const subject=this.expression();
+        this.expect(';');
+        statements.push({kind:'conditionalReturn',subject,selectors});
+      } else if((this.eat('return')||this.eat('^'))) {
         if(this.peek().value===';')
           fail('RETURN_VALUE_REQUIRED: nonvoid return requires a value',this.peek());
         const body=this.expression();
@@ -1104,6 +1139,10 @@ class Parser {
           (this.returnsOnAllPaths(stmt.yes||[])&&this.returnsOnAllPaths(stmt.no||[]))))
         fail('unreachable statement after terminating return/if');
       if(stmt.kind==='return'||stmt.kind==='effect')result=stmt.body;
+      else if(stmt.kind==='conditionalReturn'){
+        if(result===null)fail('RETURN_EXPLICIT_REQUIRED: conditional return needs a fallback');
+        result={kind:'conditionalReturn',subject:stmt.subject,selectors:stmt.selectors,fallback:result};
+      }
       else if(stmt.kind==='tryCatch')result={kind:'tryCatch',name:stmt.name,body:this.lowerStatements(stmt.body,null),handler:this.lowerStatements(stmt.handler,null)};
       else if(stmt.kind==='localProduct'){
         if(result===null)fail('RETURN_EXPLICIT_REQUIRED: Product local must precede a value return');
@@ -1157,6 +1196,7 @@ class Parser {
           else{add(expr.condition);add(expr.result);}
           for(const update of expr.updates)add(update);break;
         case 'if':add(expr.condition);add(expr.yes);add(expr.no);break;
+        case 'conditionalReturn':add(expr.subject);add(expr.fallback);break;
         case 'seqVoidCall':add(expr.call);add(expr.value);break;
         case 'rootStdoutDefer':case 'stdoutSeq':case 'taskScope':case 'taskDefer':add(expr.body);break;
         case 'taskSet':case 'taskDeferInt':add(expr.value);add(expr.body);break;
@@ -1255,7 +1295,7 @@ class Parser {
           usedClasses.add(cls.name);classes.push(cls);
           continue;
         }
-        if(this.peek().value==='fnc'||this.peek().value==='routine'||
+        if(this.peek().value==='fnc'||this.peek().value==='routine'||this.peek().value==='<'||
            (['int','void','infer'].includes(this.peek().value)&&['<-','•'].includes(this.tokens[this.i+1]?.value))){
           if(functions.length+generators.length>=512)fail('declaration budget exceeded',this.peek());
           functions.push(this.functions(null,declarationPub,declarationPrivate));
@@ -2300,6 +2340,54 @@ function resolveProgram(parsed) {
   function resolve(expr,owner,depth=0,bindings=[]) {
     if(++nodeCount>MAX_TOKENS || depth>MAX_DEPTH) fail('IR node/depth budget exceeded');
     switch(expr.kind) {
+      case 'conditionalReturn':{
+        // Restrict to regular checked root callables. Do not infer ownership,
+        // effects, or early return across a task/method boundary.
+        if(owner.kind!=='fnc'||owner.ownerKind==='method'||owner.inlineTask||
+            owner.module!==null||owner.returnType==='infer')
+          fail('conditional return requires ordinary root callable');
+        const subject=resolve(expr.subject,owner,depth+1,bindings);
+        const type=resolvedType(subject,owner);
+        const fallback=resolve(expr.fallback,owner,depth+1,bindings);
+        const resultType=owner.returnType??'int';
+        const slot=()=>{
+          if(nextCaptureSlot>=MAX_TOKENS)fail('conditional return slot budget');
+          return nextCaptureSlot++;
+        };
+        if(expr.selectors===null&&['option<int>','result<int,int>'].includes(type)){
+          if(resultType!=='int')fail('conditional return payload type mismatch');
+          const approved=slot();
+          const option=type==='option<int>';
+          // Exhaustive typed ADT match: evaluate the tag before reading
+          // its payload. Err's scalar slot is mandatory in the existing IR.
+          return {kind:'adtMatch',adt:type,subject,arms:[
+            {tag:option?'Some':'Ok',slot:approved,body:{kind:'capture',slot:approved}},
+            {tag:option?'None':'Err',slot:option?null:slot(),body:fallback}
+          ]};
+        }
+        if(!['int','bool'].includes(type)||resultType!==type)
+          fail('conditional return requires matching scalar or admitted ADT payload type');
+        const id=slot(), capture=()=>({kind:type==='bool'?'boolCapture':'capture',slot:id});
+        const compare=(op,v)=>({kind:type==='bool'?'boolCompare':'compare',op,left:capture(),
+          right:type==='bool'?{kind:'bool',value:v}:{kind:'int',value:v}});
+        let condition;
+        if(expr.selectors===null)condition=type==='bool'?capture():compare('!=','0');
+        else{
+          if(!expr.selectors.length||expr.selectors.some(v=>typeof v!==(type==='bool'?'boolean':'string')))
+            fail('conditional return selector type mismatch');
+          // Balanced lazy OR using checked if IR, not JavaScript truthiness.
+          // Account for generated condition nodes against the same budget.
+          if((nodeCount+=expr.selectors.length*6)>MAX_TOKENS)fail('conditional return node budget');
+          const combine=(lo,hi)=>{
+            if(hi-lo===1)return compare('==',expr.selectors[lo]);
+            const mid=lo+Math.floor((hi-lo)/2);
+            return {kind:'if',condition:combine(lo,mid),yes:{kind:'bool',value:true},no:combine(mid,hi)};
+          };
+          condition=combine(0,expr.selectors.length);
+        }
+        return {kind:type==='bool'?'boolLocal':'local',slot:id,init:subject,
+          body:{kind:'if',condition,yes:capture(),no:fallback}};
+      }
       case 'closedNamedStage':{
         if(owner.kind!=='fnc'||owner.module!==null||owner.ownerKind==='method'||owner.inlineTask||
            modules.length||classes.length||generators.length||functions.some(f=>f.kind==='routine'))
