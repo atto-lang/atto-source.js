@@ -467,7 +467,17 @@ class Parser {
         let name=null;
         if(record){
           name=this.name();
-          if(!this.eat(':')&&!this.eat('='))fail('expected static Record field separator',this.peek());
+          // Record fields may use contiguous :=; ordinary named actuals
+          // still reject Pair expressions and Tuple elements stay whole.
+          const colon=this.peek();
+          if(this.eat(':')){
+            if(this.peek().value==='='){
+              const equals=this.peek();
+              if(colon.line!==equals.line||colon.col+1!==equals.col)
+                fail('expected contiguous := Record field separator',equals);
+              this.i++;
+            }
+          }else if(!this.eat('='))fail('expected static Record field separator',this.peek());
         }
         args.push({name,expr:this.expression()});
         if(this.eat(close))break;
