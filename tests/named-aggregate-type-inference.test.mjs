@@ -296,3 +296,32 @@ test('explicit Record delimiters cannot silently become Map, Tuple, Struct or mi
     ['const r={||};return r.foo;',/E_NO_FIELD/],
   ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
 });
+
+test('nested explicit Record and Tuple values preserve type and project checked scalar leaves',async()=>{
+ for(const body of [
+  'const r={|signal=(.),coordinates=(|20,22|),metadata={|active=true,count=42|},empty={||}|};return r.coordinates[0]+r.coordinates[1]+r.metadata.count-42;',
+  'const t=(|{|a=20|},(|22|),{},(||)|);return t[0].a+t[1][0];',
+  'const Record<infer T> r={|n={|a=1,b=true|},t=(|5,"hi"|)|};const Record<T> s={|t=(|42,"bye"|),n={|b=false,a=2|}|};return s.t[0];',
+  'const r={|inner={|x=42|}|};const s={|...r,extra=5|};return s.inner.x;',
+  'const r={|nested=(|{|x=(|42|)|}|)|};return r.nested[0].x[0];',
+  'const r={|a=(||),b={||},c=(),d=(.),x=42|};return r.x;',
+ ])assert.equal(await run(body),42n,body);
+});
+test('nested product shape, kind, access, depth and constexpr restrictions fail closed',()=>{
+ const deep='(|'.repeat(26)+'1'+'|)'.repeat(26);
+ for(const [body,error] of [
+  ['const Record<infer T> r={|n={|x=1|}|};const Record<T> s={|n={|x=true|}|};return 0;',/E_TYPE_MISMATCH/],
+  ['const Record<infer T> r={|n={||}|};const Record<T> s={|n=(||)|};return 0;',/E_TYPE_MISMATCH/],
+  ['const Record<infer T> r={|n=(|1,true|)|};const Record<T> s={|n=(|true,1|)|};return 0;',/E_TYPE_MISMATCH/],
+  ['const r={|n={|x=1,x=2|}|};return 0;',/E_DUPLICATE_FIELD/],
+  ['const r={|n=(|42|)|};return r.n[1];',/E_NO_FIELD/],
+  ['const r={|n={|x=42|}|};return r.n.y;',/E_NO_FIELD/],
+  ['const r={|n=(|42|)|};return r.n.x;',undefined],
+  ['const r={|n={|x=42|}|};return r.n[0];',undefined],
+  ['const r={|n=(|42|)|};return r.n;',undefined],
+  ['const r={|n=(|42|)|};const {|n|} as root=r;return 0;',/E_DESTRUCTURE_FIELD/],
+  ['const a={|x=1|};const r={|n={|...a|}|};return 0;',/E_RECORD_SPREAD/],
+  ['const r='+deep+';return 0;',/E_AGGREGATE_DEPTH/],
+ ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
+ assert.throws(()=>compileToIR('pub fnc main(int x):int{const Record r={|n={|x=x|}|};return r.n.x;}'),/E_TYPE_INFER_AMBIGUOUS/);
+});
