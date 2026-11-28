@@ -257,3 +257,42 @@ test('untyped grouped scalar remains scalar and is not implicitly wrapped',async
     'const t=(|1,2); return 0;',
   ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
  });
+
+test('explicit brace-bar Record preserves structural type, lexical labels and empty shape',async()=>{
+  const forms=['{|foo:42|}','{|foo=42|}','{|"foo"=42|}','{|foo:42,|}'];
+  const generated=[];
+  for(const literal of forms){
+    const body='const foo=7; const r='+literal+'; return r.foo+foo-7;';
+    assert.equal(await run(body),42n,body);
+    generated.push(compileIR(compileToIR('pub fnc main(): int { '+body+' }')));
+  }
+  assert.equal(new Set(generated).size,1);
+  for(const body of [
+    'const Record r={|\n\n|}; const s=r with {x:42}; return s.x;',
+    'const r={||}; const s={|...r,x=42|}; return s.x;',
+    'const Record<infer T> r={|foo=5|}; const Record<T> s=(foo=42); return s.foo;',
+    'const Record<infer T> r={||}; const Record<T> s={}; const v=s with {x:42}; return v.x;',
+    'const r={|signal=(.),x=42|}; return r.x;',
+    'const Tuple<infer T> t=(|(.),42|); const Tuple<T> s=[(),42]; return s[1];',
+    'const foo=42; const r={|:foo|}; return r.foo;',
+    'const r={|foo=40|}; const s={|...r,bar:2|}; return s.foo+s.bar;',
+  ])assert.equal(await run(body),42n,body);
+});
+test('explicit Record delimiters cannot silently become Map, Tuple, Struct or mixed products',()=>{
+  for(const [body,error] of [
+    ['const r={|foo=5,"foo"=6|};return 0;',/E_DUPLICATE_FIELD/],
+    ['const r={|"foo-bar"=5|};return 0;',/E_RECORD_LABEL/],
+    ['const r={|"foo":5|};return 0;',/E_LITERAL_KIND/],
+    ['const r={|"foo"=>5|};return 0;',undefined],
+    ['const r={|foo=5,6|};return 0;',undefined],
+    ['const r={|foo=5|);return 0;',undefined],
+    ['const r={|foo=5};return 0;',undefined],
+    ['const r={|foo=5||};return 0;',undefined],
+    ['const Tuple t={||};return 0;',/E_TUPLE_CONTEXT/],
+    ['const struct s={|foo=5|};return 0;',undefined],
+    ['const Map m={||};return 0;',undefined],
+    ['const Record<infer T> r={|foo=5|};const Record<T> s={||};return 0;',/E_TYPE_MISMATCH/],
+    ['const Record<infer T> r={||};const Tuple<T> t=(||);return 0;',/E_AGGREGATE_KIND/],
+    ['const r={||};return r.foo;',/E_NO_FIELD/],
+  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
+});
