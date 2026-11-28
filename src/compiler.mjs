@@ -623,11 +623,13 @@ class Parser {
     }
     if(productFactoryAt(this.ts,this.pos)&&this.peek().value==='Pair'){
       this.pos+=3;
-      if(this.match('<')){if(this.match('string'))this.expect(',');this.expect('int');this.expect('>');}
+      const typed=this.match('<');
+      if(typed){if(this.match('string'))this.expect(',');this.expect('int');this.expect('>');}
       this.expect('(');const key=this.readStaticPairKey();this.expect(',');
-      const field=this.readAggregateScalar([],false);
+      const field=this.readNestedAggregate([],false,1,null,false);
+      if(typed&&field.type!=='int')throw new CompileError('E_PAIR_TYPE: expected int payload',at);
       this.expect(')');this.expect(';');
-      this.aggregateLocals.set(name,{kind:'Pair',key,fields:new Map([['value',field]])});return;
+      this.aggregateLocals.set(name,this.pairMetadata(key,field).aggregate);return;
     }
     if(this.peek().kind==='id'&&this.ts[this.pos+1]?.value==='with'){
       const base=this.readConstRecordOperand();
@@ -637,6 +639,10 @@ class Parser {
     if(open==='{'&&this.ts[this.pos+1]?.value==='}'){
       this.expect('{');this.expect('}');this.expect(';');
       this.aggregateLocals.set(name,this.emptyMapMetadata());return;
+    }
+    if(open==='['){
+      const field=this.readNestedAggregate([],false,0);
+      this.expect(';');this.aggregateLocals.set(name,field.aggregate);return;
     }
     if(open==='.('||open==='.{'){
       this.readAggregateFields(open==='.('?'Tuple':'Record',name,null,false,params,at,false);return;
@@ -699,9 +705,9 @@ class Parser {
   readLocalPair(name,key,at){
     // The scalar subset exposes only integer .value projection. Preserve
     // the literal key and nominal kind; do not resolve it as a variable.
-    const field=this.readAggregateScalar([],false);
+    const field=this.readNestedAggregate([],false,1,null,false);
     this.expect(';');
-    this.aggregateLocals.set(name,{kind:'Pair',key,fields:new Map([['value',field]])});
+    this.aggregateLocals.set(name,this.pairMetadata(key,field).aggregate);
   }
   readConstRecordOperand(){
     const at=this.peek(),name=this.aggregateIdentifier();
@@ -788,8 +794,33 @@ class Parser {
   // Nested products are closed constexpr metadata, not runtime aggregate
   // allocation. A structural type key includes every nested field name/type;
   // record names are sorted only for shape comparison, not value evaluation.
-  readNestedAggregate(params,allowRuntime,depth,expected=null){
+  pairMetadata(key,field){
+    const type='Pair<'+field.type+'>';
+    if(type.length>16384)throw new CompileError('E_AGGREGATE_SHAPE_LIMIT',this.peek());
+    const shape={kind:'Pair',members:new Map([['value',{type:field.type,shape:field.shape}]])};
+    return {type,shape,aggregate:{kind:'Pair',key,fields:new Map([['value',field]])}};
+  }
+  readNestedAggregate(params,allowRuntime,depth,expected=null,allowPair=true){
     const at=this.peek(), next=this.ts[this.pos+1]?.value;
+    const pairAhead=['id','string'].includes(at.kind)&&next===':=';
+    if(pairAhead){
+      if(!allowPair)throw new CompileError('E_PAIR_CHAIN: repeated ungrouped :=',at);
+      if(depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: nested product depth limit',at);
+      const key=at.kind==='string'?this.readStaticPairKey():this.aggregateIdentifier();
+      this.expect(':=');
+      return this.pairMetadata(key,this.readNestedAggregate([],false,depth+1,expected?.shape?.kind==='Pair'?expected.shape.members.get('value'):null,false));
+    }
+    if(productFactoryAt(this.ts,this.pos)&&at.value==='Pair'){
+      if(depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: nested product depth limit',at);
+      this.pos+=3;
+      const typed=this.match('<');
+      if(typed){if(this.match('string'))this.expect(',');this.expect('int');this.expect('>');}
+      this.expect('(');const key=this.readStaticPairKey();this.expect(',');
+      const field=this.readNestedAggregate([],false,depth+1,expected?.shape?.kind==='Pair'?expected.shape.members.get('value'):null,true);
+      this.expect(')');
+      if(typed&&field.type!=='int')throw new CompileError('E_PAIR_TYPE: expected int payload',at);
+      return this.pairMetadata(key,field);
+    }
     // Context is supplied only by an already resolved structural alias.
     // Never infer an expected member from an open Record or a value's size.
     const emptyParens=at.kind==='sym'&&at.value==='('&&next===')';
@@ -800,6 +831,25 @@ class Parser {
     if(contextualKind){
       this.pos+=2;
       return {type:expected.type,shape:expected.shape,aggregate:{kind:contextualKind,fields:new Map()}};
+    }
+    if(at.kind==='sym'&&at.value==='['){
+      if(depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: nested product depth limit',at);
+      this.expect('[');
+      const fields=new Map();
+      let element=expected?.shape?.kind==='Array'?expected.shape.element:null;
+      while(this.peek().value!==']'){
+        if(fields.size>=64)throw new CompileError('E_ARRAY_LITERAL_LIMIT',at);
+        const field=this.readNestedAggregate([],false,depth+1,element);
+        if(element&&element.type!==field.type)throw new CompileError('E_ARRAY_ELEMENT_TYPE: exact homogeneous element type required',at);
+        if(!element)element={type:field.type,shape:field.shape};
+        fields.set(String(fields.size),field);
+        if(!this.match(','))break;
+      }
+      this.expect(']');
+      if(!element)throw new CompileError('E_TYPE_INFER_AMBIGUOUS: empty Array needs resolved element type',at);
+      const type='Array<'+element.type+'>';
+      if(type.length>16384)throw new CompileError('E_AGGREGATE_SHAPE_LIMIT',at);
+      return {type,shape:{kind:'Array',element},aggregate:{kind:'Array',fields}};
     }
     if(emptyBraces){
       this.expect('{');this.expect('}');
@@ -935,7 +985,7 @@ class Parser {
     return fields;
   }
   readAggregateProjectionKey(aggregate){
-    if(aggregate.kind==='Tuple'){
+    if(aggregate.kind==='Tuple'||aggregate.kind==='Array'){
       this.expect('[');
       const index=this.peek();
       if(index.kind!=='int'||!/^(0|[1-9][0-9]*)$/.test(index.value))
