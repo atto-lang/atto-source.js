@@ -83,3 +83,11 @@ test('canonical Record projection survives every three-field ordering and marker
     '(:,a:1,b:2,3)','(:,a:1,c:3,missing)'])
     assert.throws(()=>compileToIR(src(prefix+form+';return 0;')),undefined,form);
 });
+
+test('unmarked Record commitment rejects positional identifiers without fallback',async()=>{
+  const prefix='const v=40;const r=2;const b=';
+  for(const expr of ['(:v,v)','(:v,r)','{:v,r}','.{:v,r}','(:,v,:v)'])
+    assert.throws(()=>compileToIR(src(prefix+expr+';return 0;')),e=>e instanceof CompileError,expr);
+  for(const expr of ['(:v,:r)','(:,v,r)','(:, :v,r)','{:v,:r}'])
+    assert.equal(await run(prefix+expr+';return b.v+b.r;'),42n,expr);
+});
