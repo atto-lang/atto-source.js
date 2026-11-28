@@ -591,3 +591,30 @@ test('array of recursively nested products remains a separately gated feature',(
   'const t=.( [.{x=42}] );return t[0][0].x;',
  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
 });
+
+test('same-name Pair declaration and formatter canonical spelling have identical typed scalar witnesses',async()=>{
+ const forms=[
+  'const v := 5;',
+  'const v = v := 5;',
+  'const v = "v" := 5;',
+  'const v = Pair.of("v", 5);',
+ ];
+ const tail='const Pair<int> p = v;return p.value;';
+ const baseline=compileToIR('pub fnc main():int{'+forms[0]+tail+'}');
+ for(const declaration of forms){
+  assert.equal(await run(declaration+tail),5n,declaration);
+  assert.equal(JSON.stringify(compileToIR('pub fnc main():int{'+declaration+tail+'}')),
+    JSON.stringify(baseline),declaration);
+ }
+ assert.equal(await run('const k=9;const v=k:=5;return v.value+k-9;'),5n);
+ for(const body of [
+  'const v = v := v;return 0;',
+  'const v = "v" := v;return 0;',
+  'const v = Pair.of("v", v);return 0;',
+  'const v := v;return 0;',
+  'const v = v := 5;return v;',
+  'const v = "v" := 5;const Record r=v;return 0;',
+  'const v = "v" := 5;const v:=7;return 0;',
+  'const v = v := 5;v.value=7;return v.value;',
+ ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
+});
