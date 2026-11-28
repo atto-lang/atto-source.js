@@ -864,28 +864,36 @@ class Parser {
     const shape={kind:'Pair',members:new Map([['value',{type:field.type,shape:field.shape}]])};
     return {type,shape,aggregate:{kind:'Pair',key,fields:new Map([['value',field]])}};
   }
-  // This bootstrap stores only closed compile-time Record metadata.
-  // Reusing a Record as a nested field must never replay a parameter read,
-  // invent a runtime allocation, or smuggle a nominal/Map value into Record.
-  closedRecordValue(record,at,depth){
+  // Closed constexpr Record/Pair metadata only. Capture retains the complete
+  // nominal Pair, never its payload or association key as the outer label.
+  closedCaptureValue(record,at,depth){
     let budget=1024;
     const visit=(aggregate,level)=>{
       if(level>=24||--budget<0)
         throw new CompileError('E_AGGREGATE_DEPTH: closed Record capture limit',at);
-      if(aggregate?.kind!=='Record'||!(aggregate.fields instanceof Map))
-        throw new CompileError('E_RECORD_CAPTURE: closed constexpr Record required',at);
-      const entries=[...aggregate.fields].sort(([a],[b])=>a<b?-1:a>b?1:0);
-      let type='Record{';
-      const members=new Map();
-      for(const [key,field] of entries){
+      if(!['Record','Pair'].includes(aggregate?.kind)||!(aggregate.fields instanceof Map))
+        throw new CompileError('E_RECORD_CAPTURE: closed constexpr Record or Pair required',at);
+      const childValue=field=>{
         if(--budget<0)throw new CompileError('E_AGGREGATE_SHAPE_LIMIT',at);
-        const child=field.aggregate?visit(field.aggregate,level+1):field;
-        if(!field.aggregate&&!(
+        if(field?.aggregate)return visit(field.aggregate,level+1);
+        if(!field||!(
           field.type==='int'&&typeof field.value==='bigint'||
           field.type==='bool'&&typeof field.value==='boolean'||
           field.type==='string'&&typeof field.value?.raw==='string'||
           field.type==='Unit'&&field.value===null
         ))throw new CompileError('E_RECORD_CAPTURE: non-constexpr field',at);
+        return field;
+      };
+      if(aggregate.kind==='Pair'){
+        if(typeof aggregate.key!=='string'||aggregate.fields.size!==1||!aggregate.fields.has('value'))
+          throw new CompileError('E_RECORD_CAPTURE: invalid constexpr Pair shape',at);
+        return this.pairMetadata(aggregate.key,childValue(aggregate.fields.get('value')));
+      }
+      const entries=[...aggregate.fields].sort(([a],[b])=>a<b?-1:a>b?1:0);
+      let type='Record{';
+      const members=new Map();
+      for(const [key,field] of entries){
+        const child=childValue(field);
         type+=JSON.stringify(key)+':'+child.type+',';
         if(type.length>16384)throw new CompileError('E_AGGREGATE_SHAPE_LIMIT',at);
         members.set(key,{type:child.type,shape:child.shape});
@@ -917,9 +925,9 @@ class Parser {
     }
     // Context is supplied only by an already resolved structural alias.
     // Never infer an expected member from an open Record or a value's size.
-    if(allowRecordReference&&at.kind==='id'&&this.aggregateLocals.get(at.value)?.kind==='Record'&&
+    if(allowRecordReference&&at.kind==='id'&&['Record','Pair'].includes(this.aggregateLocals.get(at.value)?.kind)&&
        [',','}',')',']','|'].includes(next)){
-      const field=this.closedRecordValue(this.aggregateLocals.get(at.value),at,depth);
+      const field=this.closedCaptureValue(this.aggregateLocals.get(at.value),at,depth);
       this.pos++;
       return field;
     }
@@ -1077,8 +1085,8 @@ class Parser {
         // Capture only already resolved compile-time scalar bindings. A
         // parameter is not a compile-time constant; do not invent its value.
         field=this.scalarConsts?.get(key);
-        if(!field&&kind==='Record'&&this.aggregateLocals.get(key)?.kind==='Record')
-          field=this.closedRecordValue(this.aggregateLocals.get(key),at,depth+1);
+        if(!field&&kind==='Record'&&['Record','Pair'].includes(this.aggregateLocals.get(key)?.kind))
+          field=this.closedCaptureValue(this.aggregateLocals.get(key),at,depth+1);
         if(!field)throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture needs an initialized local constexpr binding',this.peek());
       }else{
         // Record punctuation is independent of its delimiter. Keep nominal
