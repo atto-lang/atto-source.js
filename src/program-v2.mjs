@@ -772,13 +772,14 @@ class Parser {
     const requestedReturnType=this.peek().value;
     const returnFirst=['int','void','infer'].includes(requestedReturnType) &&
       ['<-','•'].includes(this.tokens[this.i+1]?.value);
-    if(!fnc&&!routine&&!returnFirst)fail('unsupported declaration',start,'E_TOPLEVEL');
+    if(!fnc&&!routine&&!returnFirst&&this.peek().value!=='<')fail('unsupported declaration',start,'E_TOPLEVEL');
     if(returnFirst){this.i+=2;}
-    const angleReturn=!returnFirst&&(fnc||routine)&&this.eat('<');
+    const angleReturn=!returnFirst&&this.eat('<');
     let angleType;
     if(angleReturn){
       angleType=this.eat('void')?'void':this.valueType(true);
       this.expect('>');
+      if(!this.eat('<-'))this.eat('•');
     }
     const kind=routine?'routine':'fnc',name=this.name();
     // The program-v2 ESM slice has no once-only, reachability-scoped
@@ -1294,7 +1295,7 @@ class Parser {
           usedClasses.add(cls.name);classes.push(cls);
           continue;
         }
-        if(this.peek().value==='fnc'||this.peek().value==='routine'||
+        if(this.peek().value==='fnc'||this.peek().value==='routine'||this.peek().value==='<'||
            (['int','void','infer'].includes(this.peek().value)&&['<-','•'].includes(this.tokens[this.i+1]?.value))){
           if(functions.length+generators.length>=512)fail('declaration budget exceeded',this.peek());
           functions.push(this.functions(null,declarationPub,declarationPrivate));
