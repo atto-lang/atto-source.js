@@ -702,3 +702,33 @@ test('closed Record capture rejects missing names, collisions and bare capture R
   ]) assert.throws(()=>compileToIR('pub fnc main():int{'+body+'return 0;}'),undefined,body);
   assert.throws(()=>compileToIR('fnc helper(int x):int{const Record v={x:x};const Record r={:v};return r.v.x;} pub fnc main():int{return helper(42);}'),/E_RECORD_CAPTURE/);
 });
+
+test('lexical capture agrees across Record delimiters, including recursive parenthesized capture',async()=>{
+  const forms=['{:v}','(:v)','.{:v}','{|:v|}','{v:v}','(v=v)','.{v:v}','{|v=v|}'];
+  for(const outer of forms){
+    assert.equal(await run('const v=.{x:42};const r='+outer+';return r.v.x;'),42n,outer);
+    for(const inner of forms){
+      assert.equal(await run('const v=.{x:42};const Record<infer R> a='+outer+';const Record<R> b='+inner+';return b.v.x;'),42n,outer+' '+inner);
+    }
+  }
+  for(const inner of forms){
+    assert.equal(await run('const v=.{x:42};const r=.{nested='+inner+'};return r.nested.v.x;'),42n,inner);
+  }
+  assert.equal(await run('const v=.{x:42};const r=(:v);const s=(:r,:v);return s.r.v.x+s.v.x-42;'),42n);
+});
+test('capture requires one lexical identifier and never creates a value expression or implicit spread',()=>{
+  for(const body of [
+    'const v=42;const r={:"v"};',
+    'const v=42;const r=(:"v");',
+    'const v=42;const r=.{:"v"};',
+    'const v=42;const r={|:"v"|};',
+    'const v=42;const r={v: :v};',
+    'const v=.{x:42};const r=(:v,v:v);',
+    'const v=.{x:42};const r=(:v,:v);',
+    'const v=.{x:42};const r={:v.x};',
+    'const r=(:missing);',
+    'const r=.{v=(:missing)};',
+    'const v=42;const r=.( :v );',
+    'const v=42;const r={:v, "v"=42};',
+  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'return 0;}'),undefined,body);
+});
