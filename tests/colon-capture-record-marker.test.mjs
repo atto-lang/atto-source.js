@@ -91,3 +91,24 @@ test('unmarked Record commitment rejects positional identifiers without fallback
   for(const expr of ['(:v,:r)','(:,v,r)','(:, :v,r)','{:v,:r}'])
     assert.equal(await run(prefix+expr+';return b.v+b.r;'),42n,expr);
 });
+
+test('closed constexpr Record capture retains recursive shape and projected scalar',async()=>{
+  for(const expr of ['{:v}','(:v)','(:,v)','(:, :v)','.{:v}','{v:v}']){
+    const body='const v=.{x:42}; const r='+expr+'; return r.v.x;';
+    assert.equal(await run(body),42n,expr);
+  }
+  assert.equal(await run('const v=.{x:42};const r=(:,v);const s=(:,r);return s.r.v.x;'),42n);
+  assert.equal(await run('const v=.{x:42};const Record<infer R> a=(:,v);const Record<R> b={v:v};return b.v.x;'),42n);
+  for(const body of [
+    'const v=.{x:42};const r=(:,v);return r.v;',
+    'const v=.{x:42};const r=(:,v);return r.v.missing;',
+    'const v=.{x:42};const w=.{y:42};const Record<infer R> a=(:,v);const Record<R> b={v:w};return 0;',
+    'const v=.{x:42};const r=(:,v,:v);return 0;',
+    'const v:=42;const r=(:,v);return 0;',
+    'const v=.{x:42};const r=(:,v);const s={...r};return 0;',
+  ])assert.throws(()=>compileToIR(src(body)),e=>e instanceof CompileError,body);
+  assert.throws(()=>compileToIR('pub fnc main(int n):int{const Record v=(x=n);const r=(:,v);return 0;}'),/E_RECORD_CAPTURE/);
+  let bomb='const a0=.{x:42};';
+  for(let i=1;i<=20;i++)bomb+='const a'+i+'=.{left:a'+(i-1)+',right:a'+(i-1)+'};';
+  assert.throws(()=>compileToIR(src(bomb+'return 0;')),/E_AGGREGATE_DEPTH/);
+});

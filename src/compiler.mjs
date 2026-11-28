@@ -626,10 +626,35 @@ class Parser {
     this.expect(';');
     this.aggregateLocals.set(name,{kind:'Pair',key,fields:new Map([['value',field]])});
   }
+  // Closed constexpr Record metadata only. No runtime aggregate allocation,
+  // nominal conversion or implicit ownership operation. Bound unfolded
+  // occurrences, not unique nodes: a DAG can expand exponentially.
+  checkedRecordShape(fields,at,depth=0,budget={left:4096}){
+    if(depth>=24||--budget.left<0)throw new CompileError('E_AGGREGATE_DEPTH: recursive Record budget',at);
+    const shape=[];
+    for(const [key,field] of [...fields].sort(([a],[b])=>a<b?-1:a>b?1:0)){
+      if(--budget.left<0)throw new CompileError('E_AGGREGATE_DEPTH: recursive Record budget',at);
+      if(field.type==='record'){
+        shape.push([key,this.checkedRecordShape(field.value.fields,at,depth+1,budget)]);
+      }else{
+        if(!['int','bool','string'].includes(field.type)||
+           (field.type==='int'&&typeof field.value!=='bigint'))
+          throw new CompileError('E_RECORD_CAPTURE: requires constexpr Record fields',at);
+        shape.push([key,field.type]);
+      }
+    }
+    return shape;
+  }
+  recordCaptureField(key,at){
+    const row=this.aggregateLocals.get(key);
+    if(row?.kind!=='Record')return undefined;
+    const shape=this.checkedRecordShape(row.fields,at);
+    return {type:'record',value:row,shape:JSON.stringify(shape)};
+  }
   readConstRecordOperand(){
     const at=this.peek(),name=this.aggregateIdentifier();
     const record=this.aggregateLocals.get(name);
-    if(record?.kind!=='Record'||[...record.fields.values()].some(f=>f.type==='int'&&typeof f.value!=='bigint'))
+    if(record?.kind!=='Record'||[...record.fields.values()].some(f=>f.type==='record'||f.type==='int'&&typeof f.value!=='bigint'))
       throw new CompileError('E_RECORD_SPREAD: requires an initialized compile-time scalar Record',at);
     return record;
   }
@@ -751,8 +776,8 @@ class Parser {
         if(nominal)throw new CompileError('E_RECORD_SUBTYPE_LITERAL: capture into nominal Record not admitted',at);
         // Capture only already resolved compile-time scalar bindings. A
         // parameter is not a compile-time constant; do not invent its value.
-        field=this.scalarConsts?.get(key);
-        if(!field)throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture needs a local const scalar',this.peek());
+        field=this.scalarConsts?.get(key)??(kind==='Record'?this.recordCaptureField(key,at):undefined);
+        if(!field)throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture needs a local const scalar or closed constexpr Record',this.peek());
       }else{
         // Record punctuation is independent of its delimiter. Keep nominal
         // Struct field grammar and positional Tuple grammar unchanged.
@@ -766,7 +791,13 @@ class Parser {
           }
           else if(!this.match(':'))this.expect('=');
         }else if(kind==='struct')this.expect(':');
-        field=this.readAggregateScalar(params,allowRuntime);
+        const rhs=this.peek();
+        const next=this.ts[this.pos+1];
+        if(kind==='Record'&&!nominal&&!pairEntry&&rhs.kind==='id'&&[',',close].includes(next?.value)){
+          field=this.recordCaptureField(rhs.value,at);
+          if(field)this.pos++;
+        }
+        if(!field)field=this.readAggregateScalar(params,allowRuntime);
       }
       fields.set(key,field);
       if(fields.size>64)throw new CompileError('aggregate field limit',this.peek());
@@ -784,7 +815,11 @@ class Parser {
       throw new CompileError('E_TUPLE_ARITY: singleton tuple requires trailing comma',at);
     this.expect(close);this.expect(';');
     if(spreadConflicts.size)throw new CompileError('E_RECORD_SPREAD: unresolved spread overlap',at);
-    const shape={kind,fields:new Map([...fields].map(([k,v])=>[k,v.type]))};
+    if([...fields.values()].some(f=>f.type==='record')){
+      if(nominal||kind!=='Record')throw new CompileError('E_AGGREGATE_KIND: nested Record metadata only in structural Record',at);
+      this.checkedRecordShape(fields,at);
+    }
+    const shape={kind,fields:new Map([...fields].map(([k,v])=>[k,v.type==='record'?'record:'+v.shape:v.type]))};
     if(alias!==null&&!binder){
       const expected=this.aggregateTypes.get(alias);
       if(expected.kind!==kind)throw new CompileError('E_AGGREGATE_KIND: '+alias,at);
@@ -848,8 +883,15 @@ class Parser {
       if(count!==method.arity)throw new CompileError('E_RECORD_SUBTYPE_ARITY: missing arguments',at);
       return {kind:'call',name:method.target,args};
     }
-    const field=aggregate.fields.get(key);
+    let field=aggregate.fields.get(key);
     if(!field)throw new CompileError('E_NO_FIELD: '+key,at);
+    let depth=0;
+    while(field.type==='record'){
+      if(++depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: recursive projection budget',at);
+      this.expect('.');key=this.aggregateIdentifier();
+      field=field.value.fields.get(key);
+      if(!field)throw new CompileError('E_NO_FIELD: '+key,at);
+    }
     if(field.type!=='int')throw new CompileError('JS scalar aggregate profile supports only int projections',at);
     return typeof field.value==='bigint' ? {kind:'int',n:field.value} : {...field.value};
   }

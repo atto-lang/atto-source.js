@@ -61,7 +61,7 @@ test('capture resolves only initialized lexical scalar constants and preserves t
     'const name="Alice"; const z={:name}; return z.name;',
     'const age=42; const age=5; return age;',
     'const z={:age}; const age=42; return 0;',
-    'const age=42; const z=(:age); const w=(:z); return 0;',
+    'const age=42; const z=(:age); const w=(:z); return w.z;',
   ]) assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
   assert.throws(()=>compileToIR('pub fnc f(int age):int{const z=(:age);return z.age;}'));
   assert.throws(()=>compileToIR('fnc f():int{const age=42;return age;} pub fnc main():int{const z=(:age);return z.age;}'));
