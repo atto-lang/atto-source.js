@@ -24,3 +24,29 @@ test('checked shape and binding policy reject before emission',()=>{
  ['const t=(|1,2|);const [a,b] as r=t;return 0;',/E_DESTRUCTURE_ARRAY_UNSUPPORTED/],
  ])assert.throws(()=>compileToIR(source(body)),error,body);
 });
+
+test('explicit brace-bar and paren-bar patterns preserve checked root captures',async()=>{
+ for(const body of [
+  'const r={|x=20,y=22|};const {|x,y|} as root=r;return x+root.y;',
+  'const r={|x=20,y=22|};const {|y,x|} as root=r;return x+y;',
+  'const t=(|20,22|);const (|x,y|) as root=t;return x+root[1];',
+  'const t=(|42|);const (|x|) as root=t;return x;',
+  'const r={||};const {||} as root=r;const s={|...root,x=42|};return s.x;',
+  'const t=(||);const (||) as root=t;return 42;',
+  'const r={|signal=(.),x=42|};const {|signal,x|} as root=r;return root.x;',
+  'const t=(|(.),42|);const (|u,x|) as root=t;return x;',
+ ])assert.equal(await run(body),42n,body);
+});
+test('explicit patterns enforce delimiter, source kind, arity and alias boundaries',()=>{
+ for(const [body,error] of [
+  ['const r={|x=5|};const {||} as root=r;return 0;',/E_DESTRUCTURE_ARITY/],
+  ['const t=(|1,2|);const {|x,y|} as root=t;return 0;',/E_DESTRUCTURE_KIND/],
+  ['const r={|x=1,y=2|};const (|x,y|) as root=r;return 0;',/E_DESTRUCTURE_KIND/],
+  ['const r={|x=1|};const {|x,x|} as root=r;return 0;',/E_DESTRUCTURE_DUPLICATE/],
+  ['const r={|x=1|};const {|x|} as x=r;return 0;',/E_DESTRUCTURE_DUPLICATE/],
+  ['const r={|x=1|};const {|y|} as root=r;return 0;',/E_DESTRUCTURE_FIELD/],
+  ['const r={|x=1|};const {|x} as root=r;return 0;',undefined],
+  ['const t=(|1,2|);const (|x|) as root=t;return 0;',/E_DESTRUCTURE_ARITY/],
+  ['const t=();const (||) as root=t;return 0;',/E_DESTRUCTURE_KIND/],
+ ])assert.throws(()=>compileToIR(source(body)),error,body);
+});
