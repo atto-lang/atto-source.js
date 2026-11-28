@@ -555,10 +555,19 @@ class Parser {
     if(typedPair){
       this.expect('=');
       const origin=this.peek(),source=this.aggregateLocals.get(this.aggregateIdentifier());
-      if(source?.kind!=='Pair'||source.fields.get('value')?.type!=='int')
+      let pair=source?.kind==='Pair'?{key:source.key,payload:source.fields.get('value')}:null;
+      if(this.match('[')){
+        const index=this.peek();
+        if(index.kind!=='int'||!/^(0|[1-9][0-9]*)$/.test(index.value))
+          throw new CompileError('E_PAIR_TYPE: static tuple index required',index);
+        this.pos++;this.expect(']');
+        const slot=source?.kind==='Tuple'?source.fields.get(index.value):null;
+        pair=slot?.type==='Pair'?slot:null;
+      }
+      if(!pair||pair.payload?.type!=='int'||typeof pair.payload.value!=='bigint')
         throw new CompileError('E_PAIR_TYPE: expected initialized Pair<int> alias',origin);
       this.expect(';');
-      this.aggregateLocals.set(name,{kind:'Pair',key:source.key,fields:new Map(source.fields)});
+      this.aggregateLocals.set(name,{kind:'Pair',key:pair.key,fields:new Map([['value',pair.payload]])});
       return;
     }
     // Name-derived Pair binding is distinct from a Record field.
@@ -657,8 +666,17 @@ class Parser {
       const pairs=[];
       if(this.peek().value!==')')do{
         if(pairs.length>=64)throw new CompileError('aggregate entry limit',at);
-        const key=this.aggregateIdentifier();this.expect(':=');
-        const payload=this.readAggregateScalar([],false);
+        const token=this.peek();
+        let key,payload;
+        if(['id','string'].includes(token.kind)&&this.ts[this.pos+1]?.value===':='){
+          key=token.kind==='string'?this.readStaticPairKey():this.aggregateIdentifier();
+          this.expect(':=');payload=this.readAggregateScalar([],false);
+        }else if(token.kind==='id'){
+          const source=this.aggregateLocals.get(this.aggregateIdentifier());
+          if(source?.kind!=='Pair')
+            throw new CompileError('E_RECORD_KEY: initialized nominal Pair required',token);
+          key=source.key;payload=source.fields.get('value');
+        }else throw new CompileError('E_RECORD_KEY: named Pair entry required',token);
         if(!constScalar(payload))throw new CompileError('E_PRODUCT_CONVERSION: constexpr scalar required',at);
         pairs.push(pair(key,payload));
         if(!this.match(','))break;
