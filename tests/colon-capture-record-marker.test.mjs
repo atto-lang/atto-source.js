@@ -55,3 +55,31 @@ test('inferred and marked identifier Record separators produce identical scalar 
     '(:,v,2)','("v"=1)','(v=1,"w"=2)'])
     assert.throws(()=>compileToIR(src('const v=42;const r='+form+';return 0;')),undefined,form);
 });
+
+test('canonical Record projection survives every three-field ordering and marker spelling',async()=>{
+  const orders=['abc','acb','bac','bca','cab','cba'];
+  const values={a:1,b:2,c:3};
+  const prefix='const a=1;const b=2;const c=3;const r=';
+  const suffix=';return r.a+10*r.b+100*r.c;';
+  const baseline=compileToIR(src(prefix+'(a:1,b:2,c:3)'+suffix));
+  for(const order of orders){
+    const keys=[...order];
+    const colon=keys.map(k=>k+':'+values[k]).join(',');
+    const equals=keys.map(k=>k+'='+values[k]).join(',');
+    const mixed=keys.map((k,i)=>k+(i%2?'=':':')+values[k]).join(',');
+    const explicit=keys.map(k=>k+':'+k).join(',');
+    for(const form of ['('+colon+')','(:, '+colon+')','('+equals+')','(:, '+equals+')',
+      '('+mixed+')','(:, '+mixed+')','(:, '+keys.join(',')+')',
+      '(:, '+keys.map(k=>':'+k).join(',')+')','(:, '+explicit+')']){
+      const body=prefix+form+suffix;
+      const ir=compileToIR(src(body));
+      assert.deepEqual(ir,baseline,form);
+      assert.equal(compileIR(ir),compileIR(baseline),form);
+      assert.equal(await run(body),321n,form);
+    }
+  }
+  assert.equal(await run('const r=(:,Foo:40,foo:2);return r.Foo+r.foo;'),42n);
+  for(const form of ['(:,a:1,a=2)','(:,a,b,:a)','(a:1,b:2,a=3)',
+    '(:,a:1,b:2,3)','(:,a:1,c:3,missing)'])
+    assert.throws(()=>compileToIR(src(prefix+form+';return 0;')),undefined,form);
+});
