@@ -1823,6 +1823,13 @@ class Parser {
       if(!coreBooleanIntrinsic(symbol))fail('E_CORE_BOOL_IMPORT: unknown core Boolean export '+symbol,token);
       return this.namedBooleanReduction(symbol,token);
     }
+    if(qualifier!==null&&symbol==='apply'&&['Tuple','Record'].includes(this.peek().value)&&
+       this.tokens[this.i+1]?.value==='.'&&this.tokens[this.i+2]?.value==='of'&&this.tokens[this.i+3]?.value==='('){
+      const product=this.storedApplyProductFactory();
+      this.expect(')');
+      return {kind:'call',qualifier,name:symbol,args:product.fields,
+        applyProduct:product.factory==='Record'?'record':'tuple',applyFactory:product.factory};
+    }
     if(qualifier!==null&&symbol==='apply'&&(this.peek().value==='{'||this.immediateApplyTupleAhead())){
       const product=this.immediateApplyProduct();
       // This syntax is not general Tuple/Record materialization. Preserve
@@ -2593,6 +2600,11 @@ function resolveProgram(parsed) {
       case 'call': {
         const local=bindings.findLast(b=>b.name===expr.qualifier);
         const invocationMember=expr.qualifier!==null&&['call','apply'].includes(expr.name);
+        if(expr.applyFactory&&(owner.params.includes(expr.applyFactory)||
+           bindings.some(b=>b.name===expr.applyFactory)||modules.includes(expr.applyFactory)||
+           classes.some(c=>c.name===expr.applyFactory)||functions.some(f=>f.name===expr.applyFactory)||
+           generators.some(g=>g.name===expr.applyFactory)))
+          fail('E_CALLABLE_APPLY_PROFILE: Product factory is shadowed');
         if(expr.applyProduct&&(!invocationMember||local||owner.params.includes(expr.qualifier)||
              modules.includes(expr.qualifier)||['Integer','Option','Result'].includes(expr.qualifier)))
           fail('E_CALLABLE_APPLY_PROFILE: immediate Product apply requires an unshadowed static fnc');
