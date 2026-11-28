@@ -890,6 +890,8 @@ class Parser {
       if(!abbreviated&&!this.match('fnc')&&!this.match('routine'))throw new CompileError('unsupported declaration',at);
       const returnFirst=this.peek().value==='int' && ['•','<-'].includes(this.ts[this.pos+1]?.value);
       if(returnFirst){this.expect('int');this.pos++;}
+      const angleReturn=!returnFirst&&!abbreviated&&this.match('<');
+      if(angleReturn){this.expect('int');this.expect('>');}
       const name=this.id();if(moduleLocals.has(name)||this.nominalRecords.has(name))throw new CompileError('duplicate module binding '+name,at);
       this.expect('(');const params=[];
       if(!this.match(')')){
@@ -900,7 +902,9 @@ class Parser {
       // return expression. Support canonical arrow/end spellings without
       // pretending to support arbitrary statement bodies or async functions.
       let arrow=false;
-      if(!returnFirst){
+      if(angleReturn&&[':', '->'].includes(this.peek().value))
+        throw new CompileError('E_RETURN_ANNOTATION: duplicate return type',this.peek());
+      if(!returnFirst&&!angleReturn){
         arrow=this.match('->');
         if(!arrow)this.expect(':');
         this.expect('int');
