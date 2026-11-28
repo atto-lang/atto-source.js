@@ -528,8 +528,43 @@ class Parser {
     names.forEach((n,i)=>this.scalarConsts.set(n,slots[i]));
     this.aggregateLocals.set(capture,{kind:target,fields});
   }
+  // Only an empty built-in Map is represented here, not a general Map ABI.
+  // Retain its static key/value types even though the scalar size is zero.
+  emptyMapMetadata(key='String',value='Any'){
+    return {kind:'ScalarMap',type:'Map<'+key+','+value+'>',mapSize:{kind:'int',n:0n}};
+  }
+  emptyTypedMapAhead(){
+    const t=this.ts,p=this.pos+1;
+    if(t[p]?.kind!=='id'||t[p].value!=='Map')return false;
+    let i=p+1;
+    if(t[i]?.value==='<'||t[i]?.value==='['){
+      const close=t[i++].value==='<'?'>':']';
+      if(t[i]?.kind!=='id'||t[i+1]?.value!==','||t[i+2]?.kind!=='id'||t[i+3]?.value!==close)return false;
+      i+=4;
+    }
+    return t[i]?.kind==='id'&&t[i+1]?.value==='='&&t[i+2]?.value==='{'&&t[i+3]?.value==='}';
+  }
+  localEmptyTypedMap(params){
+    const at=this.peek();this.expect('const');this.expect('Map');
+    let key='String',value='Any';
+    const open=this.peek().value;
+    if(open==='<'||open==='['){
+      this.pos++;key=this.id();this.expect(',');value=this.id();this.expect(open==='<'?'>':']');
+      if(key==='string')key='String';if(value==='string')value='String';
+      if(!['String','int','bool'].includes(key)||!['String','int','bool','Any'].includes(value))
+        throw new CompileError('E_EMPTY_MAP_TYPE: unsupported scalar map type',at);
+    }
+    const name=this.aggregateIdentifier();
+    if(params.includes(name)||this.aggregateLocals.has(name)||this.scalarConsts.has(name)||
+       this.aggregateTypes.has(name)||this.nominalRecords.has(name))
+      throw new CompileError('E_MAP_SUBTYPE_BINDING: duplicate binding',at);
+    if(this.aggregateLocals.size+this.scalarConsts.size>=64)throw new CompileError('aggregate binding limit',at);
+    this.expect('=');this.expect('{');this.expect('}');this.expect(';');
+    this.aggregateLocals.set(name,this.emptyMapMetadata(key,value));
+  }
   localConst(params){
     const at=this.peek(), next=this.ts[this.pos+1]?.value;
+    if(this.emptyTypedMapAhead()){this.localEmptyTypedMap(params);return;}
     if(['(','{','.(','.{'].includes(next)){this.localDestructureCapture(params);return;}
     if(next==='[')throw new CompileError('E_DESTRUCTURE_ARRAY_UNSUPPORTED: array capture requires typed layout',at);
     if(['Record','Tuple','struct'].includes(next)){
@@ -587,6 +622,10 @@ class Parser {
       this.expect('with');this.readAggregateFields('Record',name,null,false,params,at,false,base);return;
     }
     const open=this.peek().value;
+    if(open==='{'&&this.ts[this.pos+1]?.value==='}'){
+      this.expect('{');this.expect('}');this.expect(';');
+      this.aggregateLocals.set(name,this.emptyMapMetadata());return;
+    }
     if(open==='.('||open==='.{'){
       this.readAggregateFields(open==='.('?'Tuple':'Record',name,null,false,params,at,false);return;
     }
@@ -738,7 +777,12 @@ class Parser {
   // record names are sorted only for shape comparison, not value evaluation.
   readNestedAggregate(params,allowRuntime,depth){
     const at=this.peek(), next=this.ts[this.pos+1]?.value;
-    const kind=at.value==='.{'||at.value==='{'&&(next==='|'||next==='}')?'Record':
+    if(at.value==='{'&&next==='}'){
+      this.expect('{');this.expect('}');
+      const map=this.emptyMapMetadata();
+      return {type:map.type,aggregate:map};
+    }
+    const kind=at.value==='.{'||at.value==='{'&&next==='|'?'Record':
       at.value==='.('||at.value==='('&&next==='|'?'Tuple':null;
     if(!kind)return this.readAggregateScalar(params,allowRuntime);
     if(depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: nested product depth limit',at);
@@ -830,7 +874,10 @@ class Parser {
           }else if(this.match(':='))pairEntry=true;
           else if(!this.match(':'))this.expect('=');
         }else if(kind==='struct')this.expect(':');
-        field=nominal||kind==='struct'?this.readAggregateScalar(params,allowRuntime):
+        if(kind==='Tuple'&&explicitTuple&&this.peek().kind==='sym'&&this.peek().value==='.'&&
+           [',',close].includes(this.ts[this.pos+1]?.value)){
+          this.pos++;field={type:'Unit',value:null};
+        }else field=nominal||kind==='struct'?this.readAggregateScalar(params,allowRuntime):
           this.readNestedAggregate(params,allowRuntime,depth);
       }
       fields.set(key,field);
@@ -904,6 +951,10 @@ class Parser {
     if(!field)throw new CompileError('E_NO_FIELD: '+key,at);
     while(field.aggregate){
       key=this.readAggregateProjectionKey(field.aggregate);
+      if(field.aggregate.kind==='ScalarMap'){
+        if(key!=='size')throw new CompileError('E_MAP_SUBTYPE_METHOD: absent on static receiver',at);
+        this.expect('(');this.expect(')');return {...field.aggregate.mapSize};
+      }
       field=field.aggregate.fields.get(key);
       if(!field)throw new CompileError('E_NO_FIELD: '+key,at);
     }
