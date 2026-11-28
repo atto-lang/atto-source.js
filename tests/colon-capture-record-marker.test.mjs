@@ -39,3 +39,19 @@ test('marked bare capture preserves lexical identity',async()=>{
   for(const expr of ['(:,v,:v)','(:,42)','(:,v.value)','(:,missing)'])
     assert.throws(()=>compileToIR(src('const v=42; const r='+expr+'; return 0;')),undefined,expr);
 });
+
+test('inferred and marked identifier Record separators produce identical scalar IR',async()=>{
+  const forms=['(v:40,w:2)','(:,v:40,w:2)','(v=40,w=2)','(:,v=40,w=2)',
+    '(v:40,w=2)','(v=40,w:2)','(:,v,w)','(:, :v,:w)'];
+  const prefix='const v=40;const w=2;const r=';
+  const baseline=compileToIR(src(prefix+forms[0]+';return r.v+r.w;'));
+  for(const form of forms){
+    const body=prefix+form+';return r.v+r.w;';
+    assert.deepEqual(compileToIR(src(body)),baseline,form);
+    assert.equal(compileIR(compileToIR(src(body))),compileIR(baseline),form);
+    assert.equal(await run(body),42n,form);
+  }
+  for(const form of ['(v=1,2)','(v=1,v:2)','(v:1,v=2)','(:,v,v=2)',
+    '(:,v,2)','("v"=1)','(v=1,"w"=2)'])
+    assert.throws(()=>compileToIR(src('const v=42;const r='+form+';return 0;')),undefined,form);
+});
