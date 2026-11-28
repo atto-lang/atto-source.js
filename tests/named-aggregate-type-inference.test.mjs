@@ -228,7 +228,7 @@ test('untyped grouped scalar remains scalar and is not implicitly wrapped',async
 
  test('v3 local literals distinguish Unit, empty Tuple and empty Record',async()=>{
   for(const body of [
-    'const u=(); const v=(.); const t=(||); const r={}; const s=r with {x:42}; return s.x;',
+    'const u=(); const v=(.); const t=(||); const r={||}; const s=r with {x:42}; return s.x;',
     'const t=(|42|); return t[0];',
     'const t=(|40,2|); return t[0]+t[1];',
     'const foo=7; const r=(foo=42); return r.foo+foo-7;',
@@ -369,4 +369,56 @@ test('dot Record aliases preserve checked spread and update',async()=>{
   'const t=.(1);const r=.{...t};return 0;',
   'const a=.{x=1};const b=.{x=2,...a};return 0;',
  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),/E_RECORD_SPREAD/,body);
+});
+
+test('empty braces default to Map; contextual and explicit Record stay distinct',async()=>{
+ for(const body of [
+  'const m={};return 42+m.size();',
+  'const Map m={};return 42+m.size();',
+  'const Map<String,Any> m={};return 42+m.size();',
+  'const Map[int,bool] m={};return 42+m.size();',
+  'const Record r=();const s=r with {x:42};return s.x;',
+  'const Record r={};const s=r with {x:42};return s.x;',
+  'const r={||};const s=r with {x:42};return s.x;',
+  'const r=.{};const s=r with {x:42};return s.x;',
+  'const r={|m={},r=.{},x=42|};return r.x+r.m.size();',
+  'const Record<infer T> r={|m={}|};const Record<T> s=.{m={}};return 42+s.m.size();',
+ ])assert.equal(await run(body),42n,body);
+ for(const [body,error] of [
+  ['const m={};const r={|...m|};return 0;',/E_RECORD_SPREAD/],
+  ['const m={};const {} as root=m;return 0;',/E_DESTRUCTURE_KIND/],
+  ['const r={||};return r.size();',/E_NO_FIELD/],
+  ['const r={|m={}|};return r.m.x;',/E_MAP_SUBTYPE_METHOD/],
+  ['const Record<infer T> r={|m={}|};const Record<T> s={|m=.{}|};return 0;',/E_TYPE_MISMATCH/],
+  ['const Record<infer T> r={|m=.{}|};const Record<T> s={|m={}|};return 0;',/E_TYPE_MISMATCH/],
+  ['const Record r=.();return 0;',/E_AGGREGATE_KIND/],
+  ['const Tuple t=.{};return 0;',/E_AGGREGATE_KIND/],
+  ['const Map m={||};return 0;',undefined],
+  ['const Map m=(.);return 0;',undefined],
+  ['const Map[Missing,bool] m={};return 0;',/E_EMPTY_MAP_TYPE/],
+ ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
+});
+test('explicit tuple element Unit shorthand preserves arity and shape',async()=>{
+ for(const body of [
+  'const t=.(.);const .(u) as root=t;return 42;',
+  'const t=(| . |);const (|u|) as root=t;return 42;',
+  'const t=.(., .);const .(a,b) as root=t;return 42;',
+  'const t=.(20,.,22);return t[0]+t[2];',
+  'const t=(|20, ., 22|);return t[0]+t[2];',
+  'const Tuple<infer T> t=.(.);const Tuple<T> u=.((.));return 42;',
+  'const Tuple<infer T> t=(| . |);const Tuple<T> u=(| (.) |);return 42;',
+  'const r=.{t=.(.,42)};return r.t[1];',
+ ])assert.equal(await run(body),42n,body);
+ for(const [body,error] of [
+  ['const Tuple<infer T> t=.();const Tuple<T> u=.(.);return 0;',/E_TYPE_MISMATCH/],
+  ['const Tuple<infer T> t=.(1);const Tuple<T> u=.(.);return 0;',/E_TYPE_MISMATCH/],
+  ['const t=.(.);const .() as root=t;return 0;',/E_DESTRUCTURE_ARITY/],
+  ['const t=.();const .(u) as root=t;return 0;',/E_DESTRUCTURE_ARITY/],
+  ['const t=.(.,, .);return 0;',undefined],
+  ['const t=.(.foo);return 0;',undefined],
+  ['const r=.{x=.};return 0;',undefined],
+  ['const u=.;return 0;',undefined],
+  ['const Tuple t=(.);return 0;',undefined],
+  ['const Record r=(.);return 0;',undefined],
+ ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
 });
