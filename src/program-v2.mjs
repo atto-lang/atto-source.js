@@ -444,6 +444,11 @@ class Parser {
     const marker=this.peek().value;
     if(marker!=='mtd'&&marker!=='method'&&marker!=='fnc')return false;
     const next=this.tokens[this.i+1],after=this.tokens[this.i+2];
+    const prefix=next?.value==='<' || (['int','bool','void'].includes(next?.value)&&['<-','•'].includes(after?.value));
+    if(prefix){
+      if(marker==='method')fail('obsolete method introducer; use mtd',this.peek());
+      this.i++;return true;
+    }
     if(!next||next.kind!=='id'||after?.value!=='(')return false;
     const value=next.value;
     if(CLASS_METHOD_RESERVED.has(value)&&!CLASS_METHOD_CALLABLE_KEYWORDS.has(value))
@@ -652,6 +657,14 @@ class Parser {
       if(methods.length>=256)fail('method count limit',this.peek());
       const methodPub=this.eat('pub');
       this.eatMethodMarker();
+      const wrapped=this.eat('<');
+      const bare=!wrapped&&['int','bool','void'].includes(this.peek().value)&&['<-','•'].includes(this.tokens[this.i+1]?.value);
+      let prefixResult=null;
+      if(wrapped||bare){
+        prefixResult=this.eat('void')?'void':this.valueType();
+        if(wrapped)this.expect('>');
+        if(!this.eat('<-')&&!this.eat('•')&&bare)fail('missing method prefix separator',this.peek());
+      }
       const methodName=this.callableName();
       this.expect('(');
       if(this.eat('self')){
@@ -669,9 +682,11 @@ class Parser {
         } while(this.eat(','));
         this.expect(')');
       }
-      const arrow=this.eat('->');
-      if(!arrow)this.expect(':');
-      const returnType=this.eat('void')?'void':this.valueType();
+      const arrow=prefixResult===null&&this.eat('->');
+      if(prefixResult===null&&!arrow)this.expect(':');
+      const returnType=prefixResult??(this.eat('void')?'void':this.valueType());
+      if(prefixResult!==null&&[':', '->'].includes(this.peek().value))
+        fail('duplicate method return annotation',this.peek(),'E_RETURN_ANNOTATION');
       const braced=this.eat('{');
       if(!braced){
         if(!arrow)fail('colon method bodies require braces',this.peek());
