@@ -126,7 +126,8 @@ function lex(src) {
       }
       while(i<literal.end)advance();
       add(literal.kind,literal,loc);
-    }else if(src.startsWith('...',i)){add('sym','...',loc);advance();advance();advance();}
+    }else if(src.startsWith('.(',i)||src.startsWith('.{',i)){add('sym',src.slice(i,i+2),loc);advance();advance();}
+    else if(src.startsWith('...',i)){add('sym','...',loc);advance();advance();advance();}
     else if(src.startsWith('->',i)||src.startsWith('<-',i)||src.startsWith('::',i)||src.startsWith(':=',i)){add('sym',src.slice(i,i+2),loc);advance();advance();}
     else if(src[i]==='%')throw new CompileError("'%' is reserved and is not AttoLang source syntax; use Integer.rem(a, b) or Integer.mod(a, b)",loc);
     else if(src[i]==='^')throw new CompileError(src.startsWith('^^',i)?"'^^' is reserved and is not AttoLang source syntax; use Xor(a, b)":"'^' is reserved and is not AttoLang source syntax; use Integer.bitXor(a, b)",loc);
@@ -473,10 +474,10 @@ class Parser {
     const at=this.peek();
     this.expect('const');
     const open=this.peek().value;
-    const kind=open==='('? 'Tuple':'Record';
-    const outerClose=open==='('?')':'}';
+    const kind=open==='('||open==='.('? 'Tuple':'Record';
+    const outerClose=kind==='Tuple'?')':'}';
     this.expect(open);
-    const explicit=this.match('|');
+    const explicit=!open.startsWith('.')&&this.match('|');
     const close=explicit?'|':outerClose;
     const names=[], unique=new Set();
     while(this.peek().value!==close){
@@ -529,7 +530,7 @@ class Parser {
   }
   localConst(params){
     const at=this.peek(), next=this.ts[this.pos+1]?.value;
-    if(next==='('||next==='{'){this.localDestructureCapture(params);return;}
+    if(['(','{','.(','.{'].includes(next)){this.localDestructureCapture(params);return;}
     if(next==='[')throw new CompileError('E_DESTRUCTURE_ARRAY_UNSUPPORTED: array capture requires typed layout',at);
     if(['Record','Tuple','struct'].includes(next)){
       this.aggregateConst(params);return;
@@ -586,6 +587,9 @@ class Parser {
       this.expect('with');this.readAggregateFields('Record',name,null,false,params,at,false,base);return;
     }
     const open=this.peek().value;
+    if(open==='.('||open==='.{'){
+      this.readAggregateFields(open==='.('?'Tuple':'Record',name,null,false,params,at,false);return;
+    }
     if(open==='('){
       const first=this.ts[this.pos+1], sep=this.ts[this.pos+2];
       if(first?.value===')'||first?.value==='.'){
@@ -734,8 +738,8 @@ class Parser {
   // record names are sorted only for shape comparison, not value evaluation.
   readNestedAggregate(params,allowRuntime,depth){
     const at=this.peek(), next=this.ts[this.pos+1]?.value;
-    const kind=at.value==='{'&&(next==='|'||next==='}')?'Record':
-      at.value==='('&&next==='|'?'Tuple':null;
+    const kind=at.value==='.{'||at.value==='{'&&(next==='|'||next==='}')?'Record':
+      at.value==='.('||at.value==='('&&next==='|'?'Tuple':null;
     if(!kind)return this.readAggregateScalar(params,allowRuntime);
     if(depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: nested product depth limit',at);
     const fields=this.readAggregateLiteral(kind,[],at,false,null,null,depth+1);
@@ -752,7 +756,12 @@ class Parser {
   readAggregateLiteral(kind,params,at,allowRuntime,base,nominal,depth){
     const open=this.peek().value;
     let close=')', tupleOuter=false, explicitTuple=false, explicitRecord=false, groupedBracket=false;
-    if(kind==='struct'){this.expect('{');close='}';}
+    if(open==='.{'||open==='.('){
+      if(nominal||kind!==(open==='.{'?'Record':'Tuple'))
+        throw new CompileError('E_AGGREGATE_KIND: explicit dot aggregate kind mismatch',at);
+      this.pos++;close=open==='.{'?'}':')';
+      explicitRecord=open==='.{';explicitTuple=open==='.(';
+    }else if(kind==='struct'){this.expect('{');close='}';}
     else if(kind==='Record'&&(open==='{'||open==='(')){
       this.pos++;close=open==='{'?'}':')';
       if(open==='{'&&this.match('|')){
@@ -838,7 +847,7 @@ class Parser {
       throw new CompileError('E_TUPLE_CONTEXT: anonymous tuple requires (|...|)',at);
     this.expect(close);
     if(tupleOuter||groupedBracket)this.expect(')');
-    if(explicitRecord)this.expect('}');
+    if(explicitRecord&&open==='{')this.expect('}');
     if(spreadConflicts.size)throw new CompileError('E_RECORD_SPREAD: unresolved spread overlap',at);
     return fields;
   }
