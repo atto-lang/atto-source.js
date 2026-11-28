@@ -103,3 +103,36 @@ test('whole constexpr Pair capture preserves outer field and nominal payload sha
     ['const p=other:=42;const Record<infer R> a={:p};const Record<R> b={p:42};return 0;','E_TYPE_MISMATCH: R'],
   ]) assert.throws(()=>compileToIR(source(body)),e=>e.name==='CompileError'&&e.message.startsWith('error: '+diagnostic),body);
 });
+
+
+// The key is observable via a separately validated constexpr computed Record
+// label, not via a general runtime String ABI. Different outer and Pair labels
+// make accidental renaming, case folding and payload extraction observable.
+test('constexpr Pair key survives whole-value capture and exact-key Record construction',async()=>{
+  for(const expr of ['{:p}','(:p)','(:,p)','(:, :p)','.{:p}','{|:p|}']){
+    const body='const p=other:=42;const a='+expr+';const k=a.p.key;const r=.{[k]=42};return r.other;';
+    const js=compileIR(compileToIR(source(body)));
+    const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    assert.equal(mod.main(),42n,expr);
+  }
+  for(const body of [
+    'const p=other:=42;const k=p.key;const r=.{[k]=42};return r.other;',
+    'const p="first-name":=42;const a={:p};const k=a.p.key;const r=.{[k]=42};return r["first-name"];',
+    'const p=other:=42;const a={:p};const k=a.p.key;const r=(:,[k]=42);return r.other;',
+    'const p=other:=42;const a={:p};const k=a.p.key;const r=.{[k]=40,p:2};return r.other+r.p;',
+    'const p=other:=42;const r=(:,p);return r.p.value;',
+  ]){
+    const js=compileIR(compileToIR(source(body)));
+    const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    assert.equal(mod.main(),42n,body);
+  }
+});
+
+test('constexpr Pair key projection cannot bypass static label or projection checks',()=>{
+  for(const [body,diagnostic] of [
+    ['const p=other:=42;const a={:p};const k=a.p.key;const r=.{[k]=1,other:2};return 0;','E_DUPLICATE_FIELD'],
+    ['const p="first-name":=42;const k=p.key;const r=(:,[k]=42);return 0;','E_RECORD_LABEL'],
+    ['const p=other:=42;const k=p.missing;return 0;','E_NO_FIELD'],
+    ['const p=other:=42;const k=p.value;return 0;','E_PAIR_KEY_UNSUPPORTED'],
+  ]) assert.throws(()=>compileToIR(source(body)),e=>e.name==='CompileError'&&e.message.startsWith('error: '+diagnostic+':'),body);
+});
