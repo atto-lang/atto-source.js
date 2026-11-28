@@ -60,7 +60,6 @@ test('capture resolves only initialized lexical scalar constants and preserves t
     'const name="Alice"; const z={:name}; return z.name;',
     'const age=42; const age=5; return age;',
     'const z={:age}; const age=42; return 0;',
-    'const age=42; const z=(:age); const w=(:z); return 0;',
   ]) assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
   assert.throws(()=>compileToIR('pub fnc f(int age):int{const z=(:age);return z.age;}'));
   assert.throws(()=>compileToIR('fnc f():int{const age=42;return age;} pub fnc main():int{const z=(:age);return z.age;}'));
@@ -220,4 +219,32 @@ test('DynRecord separators share shape but Record and DynRecord do not silently 
     'const DynRecord<infer T> a=("x"=1); const Record<T> b={x:42}; return 0;',
     'const DynRecord a=("x":=1); return 0;'
   ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
+});
+
+test('Record capture preserves nested value and dot-brace kind',async()=>{
+  for(const body of [
+    'const v=.{x:5}; const Record r={:v}; return r.v.x;',
+    'const v=.{x:5}; const Record r={v:v}; return r.v.x;',
+    'const Record r={v:{x:5}}; return r.v.x;',
+    'const v=.{x:5}; const Record r={v:{:v}}; return r.v.v.x;',
+    'const v=.{x:5}; const Record r=.{:v}; return r.v.x;',
+    'const v=.{x:5}; const DynRecord r=(:v); return r.v.x;',
+    'const v=.{x:5}; const Record r={v:(:v)}; return r.v.v.x;',
+    'const Record empty=.{}; const v=5; const Record r={:empty,:v}; return r.v;',
+    'const v=.{x:5}; const Record r={:v}; const z={:r,:v}; return z.r.v.x;',
+  ])assert.equal(await run(body),5n,body);
+  for(const body of [
+    'const v=.{x:5}; const Record r={v::v}; return 0;',
+    'const v=.{x:5}; const Record r={:v,v:{x:5}}; return 0;',
+    'const v=.{x:5}; const Record r={v:{:v,:v}}; return 0;',
+    'const v=.{x:5}; const Record r={:missing}; return 0;',
+    'const v=.{x:5}; const DynRecord r=(:v,"v":5); return 0;',
+    'const v=.{x:5}; const Record r={:v}; return r.x;',
+  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
+});
+test('nested capture rejects retained runtime parameters and exponential expansion',()=>{
+  assert.throws(()=>compileToIR('pub fnc main(int x):int { const Record r={x:x}; const s={:r}; return 0; }'),/capture cannot retain runtime parameter|parameter/);
+  let body='const a0={x:1};';
+  for(let i=1;i<20;i++)body+='const a'+i+'={left:a'+(i-1)+',right:a'+(i-1)+'};';
+  assert.throws(()=>compileToIR('pub fnc main():int{'+body+'return 0;}'),/E_SOURCE_LIMIT/);
 });
