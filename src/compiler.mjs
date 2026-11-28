@@ -701,11 +701,8 @@ class Parser {
       this.expect(';');this.scalarConsts.set(name,value);
     }
   }
-  readStaticRecordKey(){
-    const token=this.peek(), literal=token.value;
-    if(!['string','template'].includes(token.kind)||literal.parts.some(p=>p.kind!=='text'))
-      throw new CompileError('E_RECORD_LABEL: static string without interpolation required',token);
-    const raw=literal.raw.slice(1,-1);
+  decodeRecordKeyText(raw,token){
+
     let decoded='';
     for(let i=0;i<raw.length;i++){
       const ch=raw[i];
@@ -721,7 +718,45 @@ class Parser {
       else throw new CompileError('E_RECORD_LABEL: unsupported static label escape',token);
     }
     if(decoded.length>4096)throw new CompileError('E_RECORD_LABEL: static label length limit',token);
-    this.pos++;return decoded;
+    return decoded;
+  }
+  constexprKeyBinding(name,at,interpolation){
+    const v=this.scalarConsts?.get(name);
+    if(v?.type==='string'&&v.value?.parts?.every(p=>p.kind==='text'))
+      return this.decodeRecordKeyText(v.value.raw.slice(1,-1),at);
+    if(interpolation&&(v?.type==='int'&&typeof v.value==='bigint'||v?.type==='bool'&&typeof v.value==='boolean'))
+      return String(v.value);
+    throw new CompileError('E_RECORD_LABEL: computed key requires initialized constexpr string or scalar interpolation',at);
+  }
+  readStaticRecordKey(computed=false){
+    const token=this.peek(), literal=token.value;
+    if(!['string','template'].includes(token.kind))
+      throw new CompileError('E_RECORD_LABEL: static string required',token);
+    let key='';
+    for(const part of literal.parts){
+      if(part.kind==='text')key+=this.decodeRecordKeyText(part.raw,token);
+      else{
+        const name=part.source.trim();
+        if(!computed||!isIdentifier(name))
+          throw new CompileError('E_RECORD_LABEL: interpolation requires a constexpr lexical scalar',token);
+        key+=this.constexprKeyBinding(name,token,true);
+      }
+      if(key.length>4096)throw new CompileError('E_RECORD_LABEL: static label length limit',token);
+    }
+    this.pos++;return key;
+  }
+  readComputedRecordKey(){
+    const at=this.peek();this.expect('[');
+    let key='',parts=0;
+    do{
+      if(++parts>64)throw new CompileError('E_RECORD_LABEL: computed key part limit',at);
+      const t=this.peek();
+      if(['string','template'].includes(t.kind))key+=this.readStaticRecordKey(true);
+      else if(t.kind==='id'){this.pos++;key+=this.constexprKeyBinding(t.value,t,false);}
+      else throw new CompileError('E_RECORD_LABEL: computed key requires constexpr string',t);
+      if(key.length>4096)throw new CompileError('E_RECORD_LABEL: static label length limit',at);
+    }while(this.match('+'));
+    this.expect(']');return key;
   }
   readStaticPairKey(){
     const token=this.peek();
@@ -1014,13 +1049,18 @@ class Parser {
         normalizedMarker&&this.peek().kind==='id'&&[',',')'].includes(this.ts[this.pos+1]?.value));
       if(capture&&this.peek().kind!=='id')
         throw new CompileError('E_RECORD_CAPTURE: capture requires a lexical identifier',this.peek());
+      const computedLabel=kind==='Record'&&(explicitRecord||normalizedMarker)&&this.peek().value==='[';
       const quotedLabel=kind==='Record'&&['string','template'].includes(this.peek().kind);
       let key;
       if(kind==='Tuple')key=String(fields.size);
-      else if(quotedLabel){
+      else if(computedLabel){
+        const label=this.peek();key=this.readComputedRecordKey();
+        if(!braceRecord&&(!isIdentifier(key)||key.length>128||AGGREGATE_RESERVED_WORDS.has(key)||key==='infer'))
+          throw new CompileError('E_RECORD_LABEL: invalid static identifier',label);
+      }else if(quotedLabel){
         const label=this.peek();
         const staticEquals=explicitRecord||normalizedMarker||this.ts[this.pos+1]?.value==='=';
-        if(staticEquals&&!nominal)key=this.readStaticRecordKey();
+        if(staticEquals&&!nominal)key=this.readStaticRecordKey(explicitRecord||normalizedMarker);
         else{
           if(label.kind!=='string'||!label.value.raw.startsWith('"'))
             throw new CompileError('E_RECORD_LABEL: legacy double-quoted identifier required',label);
@@ -1044,7 +1084,7 @@ class Parser {
         // Record punctuation is independent of its delimiter. Keep nominal
         // Struct field grammar and positional Tuple grammar unchanged.
         if(kind==='Record'){
-          if((explicitRecord||normalizedMarker||depth>0&&open==='{'||this.ts[this.pos-1]?.kind==='template')&&quotedLabel){
+          if(computedLabel||(explicitRecord||normalizedMarker||depth>0&&open==='{'||this.ts[this.pos-1]?.kind==='template')&&quotedLabel){
             if(!this.match('='))throw new CompileError('E_LITERAL_KIND: explicit/nested Record quoted labels require equals, not Map entries',this.peek());
           }else if(normalizedMarker||open==='('&&!allowRuntime){
             if(!this.match(':')&&!this.match('='))throw new CompileError('E_LITERAL_KIND: inferred parenthesized Record requires colon or equals fields',this.peek());
