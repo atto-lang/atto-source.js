@@ -107,6 +107,8 @@ function refresh(c) {
 function flush() {
   if (flushing || batchDepth > 0) return;
   flushing = true;
+  let firstFailure;
+  let failed = false;
   try {
     for (let round = 0; pending.size > 0; round++) {
       if (round >= MAX_EFFECT_ROUNDS) {
@@ -115,8 +117,15 @@ function flush() {
       }
       const batch = [...pending].sort((a, b) => a.seq - b.seq);
       pending.clear();
-      for (const e of batch) if (!e.disposed && sourcesChanged(e)) runEffect(e);
+      for (const e of batch) {
+        try {
+          if (!e.disposed && sourcesChanged(e)) runEffect(e);
+        } catch (error) {
+          if (!failed) { firstFailure = error; failed = true; }
+        }
+      }
     }
+    if (failed) throw firstFailure;
   } finally {
     flushing = false;
   }

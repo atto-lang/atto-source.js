@@ -35,7 +35,7 @@ computed gives `E_REACTIVE_WRITE_IN_COMPUTED` (computeds must be pure). Effects
 re-triggering for more than 100 rounds give `E_REACTIVE_EFFECT_LOOP`; the
 system stays usable afterwards. Failed computed evaluations do not acknowledge
 source versions or return stale cached values. Writes during an initial effect
-are rechecked after its dependencies are registered.
+are rechecked after its dependencies are registered. A failing effect does not discard independent pending effects; the first error is propagated after draining, unless the effect-loop bound is exceeded.
 
 ### Keyed lists
 `diffKeyed(oldKeys, newKeys)` emits renderer-neutral `remove`, `insert` and
@@ -45,7 +45,7 @@ the reference applier a host must be equivalent to. Duplicate keys give
 `E_REACTIVE_DUPLICATE_KEY`. Key equality is SameValueZero (including `NaN`);
 `null` is reserved as the append anchor and rejected with `E_REACTIVE_NULL_KEY`.
 
-## Tests: `tests/reactive-state-v1.test.mjs` (13 cases)
+## Tests: `tests/reactive-state-v1.test.mjs` (14 cases)
 Diamond glitch freedom, laziness and memoization with equality cutoff,
 dynamic re-tracking, cleanup and dispose, nested batch ordering, untracked
 reads, the fail-closed matrix, **500 randomized keyed diffs** that check both

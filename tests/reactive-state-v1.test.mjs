@@ -160,3 +160,14 @@ test('key identity matches SameValueZero and reserves null as the append sentine
   assert.equal(code(() => diffKeyed([null], ['a', null])), 'E_REACTIVE_NULL_KEY');
   assert.equal(code(() => diffKeyed([], [null])), 'E_REACTIVE_NULL_KEY');
 });
+
+test('a failing effect does not discard independent pending updates', () => {
+  const s = signal(0), healthy = [];
+  const stop = effect(() => { if (s.get() === 1) throw new Error('effect fault'); });
+  const dispose = effect(() => healthy.push(s.get()));
+  assert.throws(() => s.set(1), /effect fault/);
+  assert.deepEqual(healthy, [0, 1]);
+  s.set(2);
+  assert.deepEqual(healthy, [0, 1, 2]);
+  stop(); dispose();
+});
