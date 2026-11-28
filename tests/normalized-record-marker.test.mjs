@@ -80,3 +80,26 @@ test('Record capture rejects malformed operands and duplicate static labels with
       e=>e.name==='CompileError'&&e.message.startsWith('error: '+diagnostic+':'),body);
   }
 });
+
+
+test('whole constexpr Pair capture preserves outer field and nominal payload shape',async()=>{
+  for(const expr of ['{:p}','(:p)','(:,p)','(:, :p)','.{:p}','{|:p|}','{p:p}','{p:other:=42}']){
+    const js=compileIR(compileToIR(source('const p=other:=42;const r='+expr+';return r.p.value;')));
+    const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    assert.equal(mod.main(),42n,expr);
+  }
+  for(const body of [
+    'const p=other:=42;const a={:p};const r={:a};return r.a.p.value;',
+    'const p=other:=42;const Record<infer R> a={:p};const Record<R> b=(:,p);return b.p.value;',
+    'const v=.{x:42};const r=(:,v);return r.v.x;',
+  ]){
+    const js=compileIR(compileToIR(source(body)));
+    const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    assert.equal(mod.main(),42n,body);
+  }
+  for(const [body,diagnostic] of [
+    ['const p=other:=42;const r=(:,p);return r.other.value;','E_NO_FIELD: other'],
+    ['const p=other:=42;const r=(:,p);return r.p;','expected ., found ;'],
+    ['const p=other:=42;const Record<infer R> a={:p};const Record<R> b={p:42};return 0;','E_TYPE_MISMATCH: R'],
+  ]) assert.throws(()=>compileToIR(source(body)),e=>e.name==='CompileError'&&e.message.startsWith('error: '+diagnostic),body);
+});
