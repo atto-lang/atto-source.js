@@ -657,3 +657,27 @@ test('same-name Pair declaration and formatter canonical spelling have identical
   'const v = v := 5;v.value=7;return v.value;',
  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
 });
+
+test('bounded scalar Map cardinality admits both Entry arrows and legacy colon',async()=>{
+  for(const entries of [
+    '"a" -> 10, "b" => 20',
+    '"a" => 10, "b" -> 20,',
+    '"a": 10, "b" -> 20',
+    '"a" -> 10, "b" => 20, "c": 30,',
+  ]){
+    const count=entries.includes('"c"')?3:2;
+    assert.equal(await run('const Map<String,int> m={'+entries+'};return m.size();'),BigInt(count));
+  }
+});
+test('mixed Entry delimiters retain static duplicate and kind checks',()=>{
+  for(const [source,diagnostic] of [
+    ['const Map<String,int> m={"a" -> 1, "a" => 2};',/duplicate key/],
+    ['const Map<String,int> m={"a" => 1, "a": 2};',/duplicate key/],
+    ['const Map<String,int> m={"a" -> 1 => 2};',undefined],
+    ['const Map<String,int> m={"a" => true};',/E_MAP_SUBTYPE_VALUE/],
+    ['const Map<String,int> m={a -> 1};',/E_MAP_SUBTYPE_KEY/],
+    ['const Map<String,int> m={|"a" => 1|};',/E_MAP_SUBTYPE_KEY/],
+    ['const Record r={|"a" -> 1|};',undefined],
+    ['const v=(|int x|).=>3;',undefined],
+  ]) assert.throws(()=>compileToIR('pub fnc main(): int { '+source+' return 0; }'),diagnostic,source);
+});
