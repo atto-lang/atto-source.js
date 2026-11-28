@@ -358,3 +358,15 @@ test('dot prefix adjacency, kind, key and postfix boundaries',()=>{
  ['const r=.{foo=5};const t=.(r.foo);return 0;',undefined],
  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
 });
+
+test('dot Record aliases preserve checked spread and update',async()=>{
+ for(const body of [
+  'const a=.{x=40};const b=.{...a,y=2};return b.x+b.y;',
+  'const a=.{x=40};const b=a with .{y=2};return b.x+b.y;',
+  'const a=.{};const b=.{...a,x=42};return b.x;',
+ ])assert.equal(await run(body),42n,body);
+ for(const body of [
+  'const t=.(1);const r=.{...t};return 0;',
+  'const a=.{x=1};const b=.{x=2,...a};return 0;',
+ ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),/E_RECORD_SPREAD/,body);
+});
