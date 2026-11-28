@@ -390,7 +390,7 @@ test('empty braces default to Map; contextual and explicit Record stay distinct'
   ['const r={||};return r.size();',/E_NO_FIELD/],
   ['const r={|m={}|};return r.m.x;',/E_MAP_SUBTYPE_METHOD/],
   ['const Record<infer T> r={|m={}|};const Record<T> s={|m=.{}|};return 0;',/E_TYPE_MISMATCH/],
-  ['const Record<infer T> r={|m=.{}|};const Record<T> s={|m={}|};return 0;',/E_TYPE_MISMATCH/],
+  ['const Record<infer T> r={|m=.{}|};const Record<T> s={|m=.()|};return 0;',/E_TYPE_MISMATCH/],
   ['const Record r=.();return 0;',/E_AGGREGATE_KIND/],
   ['const Tuple t=.{};return 0;',/E_AGGREGATE_KIND/],
   ['const Map m={||};return 0;',undefined],
