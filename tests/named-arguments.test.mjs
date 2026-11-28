@@ -101,3 +101,55 @@ test('ordinary positional calls keep the stable legacy call IR shape',()=>{
   assert.equal(ir.functions[1].body.kind,'call');
   assert.equal(Object.hasOwn(ir.functions[1].body,'paramOrder'),false);
 });
+
+function* permutations(xs){
+  if(xs.length===0){yield [];return;}
+  for(let i=0;i<xs.length;i++){
+    for(const rest of permutations(xs.filter((_,j)=>j!==i)))yield [xs[i],...rest];
+  }
+}
+
+test('generated named-call plan refinement through five parameters',async()=>{
+  // Source expression order is independent of the formal slot order.
+  // Every suffix permutation is checked after every possible positional prefix.
+  for(let n=1;n<=5;n++){
+    const names=['a','b','c','d','e'].slice(0,n);
+    const prefix='fnc f('+names.map(k=>'int '+k).join(',')+'):int{return '+
+      names.map((k,i)=>k+'*'+(10**(n-i-1))).join('+')+';} ';
+    const want=BigInt(names.map((_,i)=>i+1).join(''));
+    for(let k=0;k<=n;k++){
+      const initial=names.slice(0,k).map((_,i)=>i);
+      const tail=names.slice(k).map((_,i)=>k+i);
+      for(const order of permutations(tail)){
+        const slots=[...initial,...order];
+        const args=[...initial.map(i=>String(i+1)),...order.map((i,j)=>names[i]+(j%2?'=':':')+(i+1))];
+        const source=prefix+'pub fnc main():int{return f('+args.join(',')+');}';
+        const ir=compileToProgramIRV2(source);
+        const call=ir.functions[1].body;
+        assert.equal(call.kind,k===n?'call':'namedCall',source);
+        if(k!==n)assert.deepEqual(call.paramOrder,slots,source);
+        const m=await load(source);
+        assert.equal(m.main(),want,source);
+        if(k!==n){
+          const corrupt=JSON.parse(JSON.stringify(ir));
+          corrupt.functions[1].body.paramOrder[0]=n;
+          assert.throws(()=>compileProgramIRV2(corrupt),/error: program IR:/,source);
+          if(n>1){
+            const duplicate=JSON.parse(JSON.stringify(ir));
+            duplicate.functions[1].body.paramOrder[1]=duplicate.functions[1].body.paramOrder[0];
+            assert.throws(()=>compileProgramIRV2(duplicate),/error: program IR:/,source);
+          }
+        }
+      }
+    }
+  }
+});
+
+test('zero-argument direct call does not acquire a fabricated slot',async()=>{
+  const source='fnc f():int{return 42;} pub fnc main():int{return f();}';
+  const ir=compileToProgramIRV2(source);
+  assert.equal(ir.functions[1].body.kind,'call');
+  assert.deepEqual(ir.functions[1].body.args,[]);
+  assert.equal((await load(source)).main(),42n);
+  assert.throws(()=>compileProgramV2(source.replace('f();','f(a=1);')),/error: program v2:/);
+});
