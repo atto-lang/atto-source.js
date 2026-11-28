@@ -112,3 +112,17 @@ test('closed constexpr Record capture retains recursive shape and projected scal
   for(let i=1;i<=20;i++)bomb+='const a'+i+'=.{left:a'+(i-1)+',right:a'+(i-1)+'};';
   assert.throws(()=>compileToIR(src(bomb+'return 0;')),/E_AGGREGATE_DEPTH/);
 });
+
+test('recursive constexpr capture erases to identical scalar IR and ESM, not a JS heap guarantee',async()=>{
+  const baseline=src('return 42;');
+  const ir=compileToIR(baseline),js=compileIR(ir);
+  for(const expr of ['{:v}','(:v)','(:,v)','(:, :v)','.{:v}','{v:v}']){
+    const body='const v=.{x:42};const r='+expr+';const s=(:,r);return s.r.v.x;';
+    const candidate=compileToIR(src(body));
+    assert.deepEqual(candidate,ir,expr);
+    assert.equal(compileIR(candidate),js,expr);
+    assert.equal(await run(body),42n,expr);
+  }
+  assert.throws(()=>compileToIR('@noalloc '+src('const v=.{x:42};const r=(:,v);return r.v.x;')),
+    /E_NOALLOC: JS engine allocation effects are unverified/);
+});
