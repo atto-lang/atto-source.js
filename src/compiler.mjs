@@ -474,8 +474,10 @@ class Parser {
     this.expect('const');
     const open=this.peek().value;
     const kind=open==='('? 'Tuple':'Record';
-    const close=open==='('?')':'}';
+    const outerClose=open==='('?')':'}';
     this.expect(open);
+    const explicit=this.match('|');
+    const close=explicit?'|':outerClose;
     const names=[], unique=new Set();
     while(this.peek().value!==close){
       if(names.length>=64)throw new CompileError('E_DESTRUCTURE_LIMIT',at);
@@ -487,7 +489,9 @@ class Parser {
       unique.add(name);names.push(name);
       if(!this.match(','))break;
     }
-    this.expect(close);this.expect('as');
+    this.expect(close);
+    if(explicit)this.expect(outerClose);
+    this.expect('as');
     let target=kind;
     if(['Record','Tuple','Array'].includes(this.peek().value)){
       target=this.peek().value;this.pos++;
@@ -505,11 +509,11 @@ class Parser {
     if(!names.length&&source.fields.size)throw new CompileError('E_DESTRUCTURE_ARITY',at);
     const slots=names.map((name,i)=>{
       const field=source.fields.get(kind==='Tuple'?String(i):name);
-      if(!field||!['int','bool','string'].includes(field.type)||field.type==='int'&&typeof field.value!=='bigint')
+      if(!field||!['int','bool','string','Unit'].includes(field.type)||field.type==='int'&&typeof field.value!=='bigint')
         throw new CompileError('E_DESTRUCTURE_FIELD: requires initialized constant scalar',at);
       return field;
     });
-    if([...source.fields.values()].some(f=>!['int','bool','string'].includes(f.type)||f.type==='int'&&typeof f.value!=='bigint'))
+    if([...source.fields.values()].some(f=>!['int','bool','string','Unit'].includes(f.type)||f.type==='int'&&typeof f.value!=='bigint'))
       throw new CompileError('E_DESTRUCTURE_SOURCE_UNSUPPORTED',at);
     for(const name of [...names,capture]){
       if(params.includes(name)||this.aggregateLocals.has(name)||this.scalarConsts.has(name)||this.aggregateTypes.has(name)||this.nominalRecords.has(name))
@@ -707,10 +711,14 @@ class Parser {
   }
   readAggregateFields(kind,name,alias,binder,params,at,allowRuntime,base=null,nominal=null){
     const open=this.peek().value;
-    let close=')', tupleOuter=false, explicitTuple=false, groupedBracket=false;
+    let close=')', tupleOuter=false, explicitTuple=false, explicitRecord=false, groupedBracket=false;
     if(kind==='struct'){this.expect('{');close='}';}
     else if(kind==='Record'&&(open==='{'||open==='(')){
       this.pos++;close=open==='{'?'}':')';
+      if(open==='{'&&this.match('|')){
+        if(nominal)throw new CompileError('E_RECORD_SUBTYPE_LITERAL: explicit Record cannot construct nominal Record subtype',at);
+        explicitRecord=true;close='|';
+      }
     }else if(kind==='Tuple'){
       if(this.match('(')){
         if(this.match('|')){close='|';tupleOuter=true;explicitTuple=true;}
@@ -741,6 +749,7 @@ class Parser {
       }
       if(explicit.size>=64)throw new CompileError('aggregate field limit',this.peek());
       const capture=kind!=='Tuple'&&this.match(':');
+      const quotedLabel=kind==='Record'&&this.peek().kind==='string';
       let key;
       if(kind==='Tuple')key=String(fields.size);
       else if(kind==='Record'&&this.peek().kind==='string'){
@@ -763,7 +772,9 @@ class Parser {
         // Record punctuation is independent of its delimiter. Keep nominal
         // Struct field grammar and positional Tuple grammar unchanged.
         if(kind==='Record'){
-          if(open==='('&&!allowRuntime){
+          if(explicitRecord&&quotedLabel){
+            if(!this.match('='))throw new CompileError('E_LITERAL_KIND: explicit Record quoted labels require equals, not Map entries',this.peek());
+          }else if(open==='('&&!allowRuntime){
             if(!this.match(':')&&!this.match('='))throw new CompileError('E_LITERAL_KIND: inferred parenthesized Record requires colon or equals fields',this.peek());
           }else if(this.match(':='))pairEntry=true;
           else if(!this.match(':'))this.expect('=');
@@ -785,6 +796,7 @@ class Parser {
       throw new CompileError('E_TUPLE_CONTEXT: anonymous tuple requires (|...|)',at);
     this.expect(close);
     if(tupleOuter||groupedBracket)this.expect(')');
+    if(explicitRecord)this.expect('}');
     this.expect(';');
     if(spreadConflicts.size)throw new CompileError('E_RECORD_SPREAD: unresolved spread overlap',at);
     const shape={kind,fields:new Map([...fields].map(([k,v])=>[k,v.type]))};
