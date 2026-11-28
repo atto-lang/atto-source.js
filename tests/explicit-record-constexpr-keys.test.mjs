@@ -53,3 +53,30 @@ test('duplicate, unsupported dynamic and wrong-domain keys fail closed',()=>{
     ['const r=.{`x`=1};return r["missing"];',/E_NO_FIELD/],
   ])assert.throws(()=>compileToIR(src(body)),e=>e instanceof CompileError&&diagnostic.test(e.message),body);
 });
+
+test('bounded exhaustive key quote equivalence and exact identity',async()=>{
+  // Independent source encoder, not the compiler's decoder. The finite
+  // alphabet includes quote, escape, interpolation and Unicode boundaries.
+  const alphabet=['a','A',' ',"'",'"','\x60','\\','$','{','}','é','e\u0301','😀'];
+  const keys=['',...alphabet,...alphabet.flatMap(a=>alphabet.map(b=>a+b))];
+  const unique=[...new Set(keys)];
+  function quote(key,q){
+    return q+[...key].map(ch=>ch==='\\'||ch===q||(q==='\x60'&&ch==='$')?'\\'+ch:ch).join('')+q;
+  }
+  for(const key of unique){
+    const access='r['+quote(key,'"')+']';
+    for(const q of ['"',"'","\x60"]){
+      const body='const r=.{'+quote(key,q)+'=42};return '+access+';';
+      assert.equal(await run(body),42n,JSON.stringify([key,q]));
+    }
+    const duplicate='const r=.{'+quote(key,'"')+'=1,'+quote(key,'\x60')+'=2};return 0;';
+    assert.throws(()=>compileToIR(src(duplicate)),/E_DUPLICATE_FIELD/,JSON.stringify(key));
+  }
+  for(const left of ['',...alphabet])for(const right of ['',...alphabet]){
+    if(left===right)continue;
+    const a=quote(left,'\x60'),b=quote(right,'"');
+    const body='const r=.{'+a+'=40,'+b+'=2};return r['+a+']+r['+b+'];';
+    assert.equal(await run(body),42n,JSON.stringify([left,right]));
+  }
+  assert.equal(unique.length,183);
+});
