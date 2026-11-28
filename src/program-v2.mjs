@@ -2391,16 +2391,17 @@ function resolveProgram(parsed) {
         const fields=[],inits=[],scope=[...bindings];
         for(const field of expr.fields){
           const init=resolve(field.expr,owner,depth+1,bindings);
-          if(resolvedType(init,owner)!=='int')fail('E_STORED_APPLY_PROFILE: only integer Product fields admitted');
+          const type=resolvedType(init,owner);
+          if(!['int','bool'].includes(type))fail('E_STORED_APPLY_PROFILE: only int/bool Product fields admitted');
           if(nextCaptureSlot>=MAX_TOKENS||++nodeCount>MAX_TOKENS)fail('Product scalar slot budget exceeded');
           const slot=nextCaptureSlot++,internal='@apply-product:'+slot;
-          inits.push({slot,init});
+          inits.push({kind:type==='bool'?'boolLocal':'local',slot,init});
           fields.push({name:field.name,expr:{kind:'variable',name:internal}});
-          scope.push({name:internal,type:'int',slot});
+          scope.push({name:internal,type,slot});
         }
         scope.push({name:expr.name,type:'applyProduct',factory:expr.factory,fields});
         let body=resolve(expr.body,owner,depth+expr.fields.length+1,scope);
-        for(let i=inits.length-1;i>=0;i--)body={kind:'local',...inits[i],body};
+        for(let i=inits.length-1;i>=0;i--)body={...inits[i],body};
         return body;
       }
       case 'local': {
