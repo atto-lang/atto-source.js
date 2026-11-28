@@ -701,6 +701,28 @@ class Parser {
       this.expect(';');this.scalarConsts.set(name,value);
     }
   }
+  readStaticRecordKey(){
+    const token=this.peek(), literal=token.value;
+    if(!['string','template'].includes(token.kind)||literal.parts.some(p=>p.kind!=='text'))
+      throw new CompileError('E_RECORD_LABEL: static string without interpolation required',token);
+    const raw=literal.raw.slice(1,-1);
+    let decoded='';
+    for(let i=0;i<raw.length;i++){
+      const ch=raw[i];
+      if(ch!=='\\'){decoded+=ch;continue;}
+      const escaped=raw[++i];
+      if(escaped==='n')decoded+='\n';
+      else if(escaped==='r')decoded+='\r';
+      else if(escaped==='t')decoded+='\t';
+      else if(escaped==='u'){
+        // The lexer already validates complete hex escapes and surrogate pairs.
+        decoded+=String.fromCharCode(Number.parseInt(raw.slice(i+1,i+5),16));i+=4;
+      }else if("\\'\"`$".includes(escaped)&&escaped!==undefined)decoded+=escaped;
+      else throw new CompileError('E_RECORD_LABEL: unsupported static label escape',token);
+    }
+    if(decoded.length>4096)throw new CompileError('E_RECORD_LABEL: static label length limit',token);
+    this.pos++;return decoded;
+  }
   readStaticPairKey(){
     const token=this.peek();
     if(token.kind!=='string')throw new CompileError('E_PAIR_KEY_TYPE: static string required',token);
@@ -908,7 +930,7 @@ class Parser {
     // syntax (not supported by this closed nested Map profile).
     const first=this.ts[this.pos+1], sep=this.ts[this.pos+2];
     const named=at.kind==='sym'&&['{','('].includes(at.value)&&
-      (first?.kind==='id'||first?.kind==='string')&&sep?.kind==='sym'&&
+      (first?.kind==='id'||first?.kind==='string'||first?.kind==='template'&&sep?.value==='=')&&sep?.kind==='sym'&&
       (sep.value==='='||sep.value===':'&&(at.value==='('||first.kind==='id')||
        at.value==='{'&&sep.value===':='&&first.kind==='id');
     // Current accepted edition: (:v) is a one-field Record, not Pair.
@@ -992,14 +1014,19 @@ class Parser {
         normalizedMarker&&this.peek().kind==='id'&&[',',')'].includes(this.ts[this.pos+1]?.value));
       if(capture&&this.peek().kind!=='id')
         throw new CompileError('E_RECORD_CAPTURE: capture requires a lexical identifier',this.peek());
-      const quotedLabel=kind==='Record'&&this.peek().kind==='string';
+      const quotedLabel=kind==='Record'&&['string','template'].includes(this.peek().kind);
       let key;
       if(kind==='Tuple')key=String(fields.size);
-      else if(kind==='Record'&&this.peek().kind==='string'){
+      else if(quotedLabel){
         const label=this.peek();
-        if(!label.value.raw.startsWith('"'))throw new CompileError('E_RECORD_LABEL: ordinary double-quoted identifier required',label);
-        key=this.readStaticPairKey();
-        if(!isIdentifier(key)||key.length>128||AGGREGATE_RESERVED_WORDS.has(key)||key==='infer')
+        const staticEquals=explicitRecord||normalizedMarker||this.ts[this.pos+1]?.value==='=';
+        if(staticEquals&&!nominal)key=this.readStaticRecordKey();
+        else{
+          if(label.kind!=='string'||!label.value.raw.startsWith('"'))
+            throw new CompileError('E_RECORD_LABEL: legacy double-quoted identifier required',label);
+          key=this.readStaticPairKey();
+        }
+        if((!braceRecord||!staticEquals||nominal)&&(!isIdentifier(key)||key.length>128||AGGREGATE_RESERVED_WORDS.has(key)||key==='infer'))
           throw new CompileError('E_RECORD_LABEL: invalid static identifier',label);
       }else key=this.aggregateIdentifier();
       if(explicit.has(key))throw new CompileError('E_DUPLICATE_FIELD: '+key,this.peek());
@@ -1017,7 +1044,7 @@ class Parser {
         // Record punctuation is independent of its delimiter. Keep nominal
         // Struct field grammar and positional Tuple grammar unchanged.
         if(kind==='Record'){
-          if((explicitRecord||depth>0&&open==='{')&&quotedLabel){
+          if((explicitRecord||normalizedMarker||depth>0&&open==='{'||this.ts[this.pos-1]?.kind==='template')&&quotedLabel){
             if(!this.match('='))throw new CompileError('E_LITERAL_KIND: explicit/nested Record quoted labels require equals, not Map entries',this.peek());
           }else if(normalizedMarker||open==='('&&!allowRuntime){
             if(!this.match(':')&&!this.match('='))throw new CompileError('E_LITERAL_KIND: inferred parenthesized Record requires colon or equals fields',this.peek());
@@ -1056,6 +1083,9 @@ class Parser {
       if(index.kind!=='int'||!/^(0|[1-9][0-9]*)$/.test(index.value))
         throw new CompileError('tuple projection requires a static index',index);
       this.pos++;this.expect(']');return index.value;
+    }
+    if(aggregate.kind==='Record'&&this.match('[')){
+      const key=this.readStaticRecordKey();this.expect(']');return key;
     }
     this.expect('.');return this.aggregateIdentifier();
   }

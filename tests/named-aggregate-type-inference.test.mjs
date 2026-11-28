@@ -280,7 +280,6 @@ test('explicit brace-bar Record preserves structural type, lexical labels and em
 test('explicit Record delimiters cannot silently become Map, Tuple, Struct or mixed products',()=>{
   for(const [body,error] of [
     ['const r={|foo=5,"foo"=6|};return 0;',/E_DUPLICATE_FIELD/],
-    ['const r={|"foo-bar"=5|};return 0;',/E_RECORD_LABEL/],
     ['const r={|"foo":5|};return 0;',/E_LITERAL_KIND/],
     ['const r={|"foo"=>5|};return 0;',undefined],
     ['const r={|foo=5,6|};return 0;',undefined],
@@ -731,4 +730,30 @@ test('capture requires one lexical identifier and never creates a value expressi
     'const v=42;const r=.( :v );',
     'const v=42;const r={:v, "v"=42};',
   ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'return 0;}'),undefined,body);
+});
+
+test('static Record key delimiter profiles preserve exact keys and guest projections',async()=>{
+  for(const body of [
+    "const Record r=(:, 'foo'=42);return r.foo;",
+    'const Record r=(:, "foo"=42);return r.foo;',
+    'const Record r=(:, `foo`=42);return r.foo;',
+    'const Record r=.{`foo`=42};return r.foo;',
+    "const Record r=.{`a \"quoted\" 'name'`=42};return r[\"a \\\"quoted\\\" 'name'\"];",
+    'const r={|"foo-bar"=42|};return r["foo-bar"];',
+    'const r=.{`a\\`b`=42};return r["a`b"];',
+    'const r=.{`\\${x}`=42};return r["${x}"];',
+    'const r=.{`é`=40,`e\\u0301`=2};return r["é"]+r["e\\u0301"];',
+    'const r=.{`Foo`=40,`foo`=2};return r.Foo+r.foo;',
+    'const r=.{``=42};return r[""];',
+    'const r=.{`outer`=.{`foo bar`=42}};return r.outer["foo bar"];',
+  ])assert.equal(await run(body),42n,body);
+  for(const [body,diagnostic] of [
+    ['const r=(:, "foo-bar"=1);',/E_RECORD_LABEL/],
+    ['const r=.{`${x}`=1};',/E_RECORD_LABEL/],
+    ['const r=.{`foo`=1,"foo"=2};',/E_DUPLICATE_FIELD/],
+    ['const r=.{`\\u0066oo`=1,foo=2};',/E_DUPLICATE_FIELD/],
+    ['const r=.{`foo`:1};',/E_LITERAL_KIND/],
+    ['const r=.{`foo`=>1};',/E_LITERAL_KIND/],
+    ['const r=.{`foo`:=1};',/E_LITERAL_KIND/],
+  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'return 0;}'),diagnostic,body);
 });
