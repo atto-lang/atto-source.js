@@ -593,8 +593,9 @@ class Parser {
         this.expect(')');this.expect(';');
         this.aggregateLocals.set(name,{kind:'Pair',key,fields:new Map([['value',field]])});return;
       }
-      if(first?.value!==':' && sep?.value!==':'){
-        if(sep?.value==='=')throw new CompileError('E_RECORD_CONTEXT: inferred parenthesized Record fields require colon',sep);
+      if(first?.value!==':' && sep?.value!==':' &&
+         !(first?.kind==='id'&&sep?.kind==='sym'&&sep.value==='=')){
+        if(sep?.value==='=')throw new CompileError('E_RECORD_CONTEXT: inferred parenthesized quoted equals fields require a Record marker',sep);
         // Only the existing bounded scalar tuple profile is extended here.
         this.readAggregateFields('Tuple',name,null,false,params,at,false);return;
       }
@@ -733,6 +734,7 @@ class Parser {
         throw new CompileError('E_RECORD_CAPTURE: capture requires a lexical identifier',this.peek());
       const capture=colonCapture||(marker&&this.peek().kind==='id'&&
         [',',close].includes(this.ts[this.pos+1]?.value));
+      const quotedField=this.peek().kind==='string';
       let key;
       if(kind==='Tuple')key=String(fields.size);
       else if(kind==='Record'&&this.peek().kind==='string'){
@@ -756,7 +758,8 @@ class Parser {
         // Struct field grammar and positional Tuple grammar unchanged.
         if(kind==='Record'){
           if(open==='('&&!allowRuntime&&!marker){
-            if(!this.match(':'))throw new CompileError('E_LITERAL_KIND: inferred parenthesized Record requires colon fields',this.peek());
+            if(!this.match(':')&&(quotedField||!this.match('=')))
+              throw new CompileError('E_LITERAL_KIND: inferred parenthesized Record requires identifier colon or equals fields',this.peek());
           }else if(this.match(':=')){
             if(explicitDot)throw new CompileError('E_LITERAL_KIND: reflective Pair field requires typed lowering',this.peek());
             pairEntry=true;
