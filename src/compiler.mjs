@@ -911,8 +911,11 @@ class Parser {
       (first?.kind==='id'||first?.kind==='string')&&sep?.kind==='sym'&&
       (sep.value==='='||sep.value===':'&&(at.value==='('||first.kind==='id')||
        at.value==='{'&&sep.value===':='&&first.kind==='id');
-    const capturedBrace=at.kind==='sym'&&at.value==='{'&&first?.value===':'&&sep?.kind==='id';
-    const kind=at.kind==='sym'&&(at.value==='.{'||at.value==='{'&&next==='|'||named||capturedBrace)?'Record':
+    // Current accepted edition: (:v) is a one-field Record, not Pair.
+    // The proposed comma-marker/Pair revision has not been ratified.
+    const capturedRecord=at.kind==='sym'&&['{','('].includes(at.value)&&
+      first?.kind==='sym'&&first.value===':'&&sep?.kind==='id';
+    const kind=at.kind==='sym'&&(at.value==='.{'||at.value==='{'&&next==='|'||named||capturedRecord)?'Record':
       at.kind==='sym'&&(at.value==='.('||at.value==='('&&next==='|')?'Tuple':null;
     if(!kind)return this.readAggregateScalar(params,allowRuntime);
     if(depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: nested product depth limit',at);
@@ -975,7 +978,9 @@ class Parser {
         continue;
       }
       if(explicit.size>=64)throw new CompileError('aggregate field limit',this.peek());
-      const capture=kind!=='Tuple'&&this.match(':');
+      const capture=kind!=='Tuple'&&this.peek().kind==='sym'&&this.match(':');
+      if(capture&&this.peek().kind!=='id')
+        throw new CompileError('E_RECORD_CAPTURE: capture requires a lexical identifier',this.peek());
       const quotedLabel=kind==='Record'&&this.peek().kind==='string';
       let key;
       if(kind==='Tuple')key=String(fields.size);
@@ -994,7 +999,7 @@ class Parser {
         // Capture only already resolved compile-time scalar bindings. A
         // parameter is not a compile-time constant; do not invent its value.
         field=this.scalarConsts?.get(key);
-        if(!field&&braceRecord&&this.aggregateLocals.get(key)?.kind==='Record')
+        if(!field&&kind==='Record'&&this.aggregateLocals.get(key)?.kind==='Record')
           field=this.closedRecordValue(this.aggregateLocals.get(key),at,depth+1);
         if(!field)throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture needs an initialized local constexpr binding',this.peek());
       }else{
