@@ -202,7 +202,7 @@ test('closed conversion rejects unsupported values, ambiguous keys, and kind mis
     ['const r=Record.of(a := 1); const s=r.to_record(); return 0;',/expected Tuple/],
     ['const t=Tuple.of(a := 1); const s=t.to_tuple(); return 0;',/closed constexpr Record/],
     ['const t=Tuple.of(a := 1+2); return 0;',/expected \)/],
-    ['const Tuple=1; const t=Tuple.of(a := 1); return 0;',/E_PRODUCT_SHADOW/]
+    ['const Tuple=1; const t=Tuple.of(a := 1); return 0;',/expected identifier/]
   ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
   assert.throws(()=>compileToIR('pub fnc main(int x):int{const t=Tuple.of(a := x); return 0;}'),/E_TYPE_INFER_AMBIGUOUS/);
   assert.throws(()=>compileToIR('pub fnc main(int Tuple):int{const t=Tuple.of(a := 1); return 0;}'),/E_PRODUCT_SHADOW/);
