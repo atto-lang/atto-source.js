@@ -1085,6 +1085,7 @@ class Parser {
       this.pos++;this.expect(']');return index.value;
     }
     if(aggregate.kind==='Record'&&this.match('[')){
+      if(!['string','template'].includes(this.peek().kind))throw new CompileError('E_RECORD_LABEL: expected static string projection key',this.peek());
       const key=this.readStaticRecordKey();this.expect(']');return key;
     }
     this.expect('.');return this.aggregateIdentifier();
