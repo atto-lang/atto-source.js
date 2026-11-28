@@ -550,3 +550,44 @@ test('bounded differential model: anonymous leaves do not inherit a speculative 
   }
  }
 });
+
+const tupleStyles=[
+ value=>'(|'+value+'|)',
+ value=>'.('+value+')',
+];
+test('alternating Record/Tuple four-layer products: all 128 delimiter combinations',async()=>{
+ for(const r1 of recordStyles)for(const r2 of recordStyles)
+ for(const t1 of tupleStyles)for(const t2 of tupleStyles){
+  const rtrt=r1('a',t1(r2('b',t2('42'))));
+  const trtr=t1(r1('a',t2(r2('b','42'))));
+  assert.equal(await run('const r='+rtrt+';return r.a[0].b[0];'),42n,rtrt);
+  assert.equal(await run('const r='+trtr+';return r[0].a[0].b;'),42n,trtr);
+ }
+});
+test('recursive mixed products distinguish slots, shape, and projection kind',async()=>{
+ for(const body of [
+  'const r=(|{a:.(.,{b:42})}|);return r[0].a[1].b;',
+  'const r=.{a=.(.{b=(|20,22|)},(.))};return r.a[0].b[0]+r.a[0].b[1];',
+  'const Tuple<infer T> t=.(.{a=.(.{b=1})});const Tuple<T> u=(| (a=(|{b:42}|)) |);return u[0].a[0].b;',
+  'const Record<infer R> r=.{a=.(.{b=.{}},.())};const Record<R> s=(a=(|{b:()},[]|));return 42;',
+ ])assert.equal(await run(body),42n,body);
+ for(const [body,error] of [
+  ['const r=.(.{a=.(.{b=42})});return r[0].a[1].b;',/E_NO_FIELD/],
+  ['const r=.(.{a=.(.{b=42})});return r[0].a[0].missing;',/E_NO_FIELD/],
+  ['const r=.(.{a=.(.{b=42})});return r[0].a.b;',/expected/],
+  ['const r=.(.{a=.(.{b=42})});return r[0].a[0][0];',/expected/],
+  ['const Tuple<infer T> t=.(.{a=.(.{b=1})});const Tuple<T> u=.(.{a=.(.{b=true})});return 0;',/E_TYPE_MISMATCH/],
+  ['const Tuple<infer T> t=.(.{a=.(.{b=1})});const Tuple<T> u=.(.{a=.(.{c=1})});return 0;',/E_TYPE_MISMATCH/],
+  ['const Tuple<infer T> t=.(.{a=.(.{b=1})});const Tuple<T> u=.(.{a=.(.,.{b=1})});return 0;',/E_TYPE_MISMATCH/],
+  ['const Tuple<infer T> t=.(.{a=.(.{b=1})});const Tuple<T> u=.(.{a=.{b=1}});return 0;',/E_TYPE_MISMATCH/],
+ ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
+});
+// These are profile fences, not language-level rejection requirements.
+// General array-of-product storage/ABI is not implemented by this scalar parser.
+test('array of recursively nested products remains a separately gated feature',()=>{
+ for(const body of [
+  'const a=[.(.(.{x=42})),.(.(.{x=7}))];return a[0][0][0].x;',
+  'const r=.{a=[.(.(.{x=42}))]};return r.a[0][0][0].x;',
+  'const t=.( [.{x=42}] );return t[0][0].x;',
+ ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
+});
