@@ -459,3 +459,93 @@ test('resolved structural aliases propagate empty-member expectations without gu
   ['const Unit u=(.);return u;',/only int reads/],
  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
 });
+
+test('nested ordinary parenthesized and brace Records preserve static names, values and projection',async()=>{
+ for(const body of [
+  'const r=(outer={inner:(value=42)});return r.outer.inner.value;',
+  'const r={outer:(inner={value:42})};return r.outer.inner.value;',
+  'const r=(outer=(inner=(value=42)));return r.outer.inner.value;',
+  'const r={outer:{inner:{value:42}}};return r.outer.inner.value;',
+ ] )assert.equal(await run(body),42n,body);
+ for(const body of [
+  'const r=(outer={inner:(value=1,value=2)});return 0;',
+  'const r={outer:(inner={value:1,value:2})};return 0;',
+  'const r={outer:("key"=1,key=2)};return 0;',
+  'const r=(outer={"key":42});return 0;',
+  'const r=(outer=(key:=42));return 0;',
+  'const r=(outer=(1,2));return 0;',
+  'const r=(outer={inner:1));return 0;',
+  'const r={outer:(inner=1}};return 0;',
+  'const r={outer:{key:1,"other":2}};return 0;',
+ ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
+});
+
+// Independent, finite reference classifier. This table is intentionally
+// independent of parser internals and does not use emitted metadata as an
+// oracle. Check generated programs against the expected typing judgment.
+const emptyKinds=['Unit','Map','Record','Tuple0','Tuple1'];
+const canonicalEmpty={Unit:'(.)',Map:'{}',Record:'.{}',Tuple0:'.()',Tuple1:'.(.)'};
+const emptySpellings=['()','(.)','{}','.{ }','{||}','.()','(||)','. (.)','.(.)','(| . |)','[]'];
+function referenceEmpty(source,expected){
+ switch(source){
+  case '()':return expected==='Record'||expected==='Tuple0'?expected:'Unit';
+  case '{}':return expected==='Record'?'Record':'Map';
+  case '[]':return expected==='Tuple0'?'Tuple0':'Array';
+  case '(.)':return 'Unit';
+  case '.{ }':case '{||}':return 'Record';
+  case '.()':case '(||)':return 'Tuple0';
+  case '.(.)':case '(| . |)':return 'Tuple1';
+  default:return 'Invalid';
+ }
+}
+const recordStyles=[
+ (name,value)=>'('+name+'='+value+')',
+ (name,value)=>'{'+name+':'+value+'}',
+ (name,value)=>'{|'+name+'='+value+'|}',
+ (name,value)=>'.{'+name+'='+value+'}',
+];
+function wrapRecord(style,name,value){
+ const s=recordStyles[style](name,value);
+ // Insert a scalar witness within the same outer record, not into the leaf.
+ const close=style===2?'|}':style===0?')':'}';
+ const sep=style===1?':':'=';
+ return s.slice(0,-close.length)+', witness'+sep+'42'+close;
+}
+test('bounded differential model: every three-level Record delimiter combination executes',async()=>{
+ for(let a=0;a<4;a++)for(let b=0;b<4;b++)for(let c=0;c<4;c++){
+  const literal=recordStyles[a]('a',recordStyles[b]('b',recordStyles[c]('leaf','42')));
+  assert.equal(await run('const r='+literal+';return r.a.b.leaf;'),42n,literal);
+ }
+});
+test('bounded differential model: 880 resolved empty-leaf typing judgments',async()=>{
+ for(let outer=0;outer<4;outer++)for(let inner=0;inner<4;inner++){
+  for(const expected of emptyKinds)for(const spelling of emptySpellings){
+   const model=referenceEmpty(spelling,expected);
+   const first=wrapRecord(outer,'child',recordStyles[inner]('leaf',canonicalEmpty[expected]));
+   const second=wrapRecord(inner,'child',recordStyles[outer]('leaf',spelling));
+   const body='const Record<infer R> a='+first+';const Record<R> b='+second+';return b.witness;';
+   if(model===expected)assert.equal(await run(body),42n,body);
+   else assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
+  }
+ }
+});
+test('bounded differential model: anonymous leaves do not inherit a speculative type',async()=>{
+ // The inferred exemplar is built BEFORE any expected alias is used.
+ // Reuse with the model's canonical type and a definitely wrong explicit
+ // type: never use unmarked {} as the negative substitution for Record.
+ for(let outer=0;outer<4;outer++)for(let inner=0;inner<4;inner++){
+  for(const spelling of emptySpellings){
+   const model=referenceEmpty(spelling,null);
+   const first=wrapRecord(outer,'child',recordStyles[inner]('leaf',spelling));
+   const prefix='const Record<infer R> a='+first+';';
+   if(model==='Invalid'||model==='Array'){
+    assert.throws(()=>compileToIR('pub fnc main():int{'+prefix+'return 42;}'),undefined,prefix);
+    continue;
+   }
+   const good=wrapRecord(inner,'child',recordStyles[outer]('leaf',canonicalEmpty[model]));
+   const wrong=wrapRecord(inner,'child',recordStyles[outer]('leaf',model==='Record'?'.()':'.{}'));
+   assert.equal(await run(prefix+'const Record<R> b='+good+';return b.witness;'),42n,prefix);
+   assert.throws(()=>compileToIR('pub fnc main():int{'+prefix+'const Record<R> b='+wrong+';return 0;}'),/E_TYPE_MISMATCH/,prefix);
+  }
+ }
+});
