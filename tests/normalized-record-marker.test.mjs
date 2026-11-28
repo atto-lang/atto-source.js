@@ -49,3 +49,34 @@ test('marked Record rejects duplicates, unnamed expressions and wrong key domain
     'const r=(x:1,2);',
   ]) assert.throws(()=>compileToIR(source(body+'return 0;')),undefined,body);
 });
+
+
+// Closed constexpr Record subset: compare observable projections, not a general
+// runtime Record ABI. Both explicit nesting and whole-value capture must retain
+// the extra layer rather than flatten the source Record.
+test('Record capture preserves complete nested values across delimiters',async()=>{
+  const prefix='const v=.{x:42};';
+  for(const [expr,projection] of [
+    ['(:,v)','r.v.x'],['(:, :v)','r.v.x'],['(:v)','r.v.x'],
+    ['{:v}','r.v.x'],['.{:v}','r.v.x'],['{|:v|}','r.v.x'],
+    ['{v:(:v)}','r.v.v.x'],['{v:{:v}}','r.v.v.x'],
+    ['{v:v}','r.v.x'],['{v:{x:42}}','r.v.x'],
+  ]){
+    const js=compileIR(compileToIR(source(prefix+'const r='+expr+';return '+projection+';')));
+    const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    assert.equal(mod.main(),42n,expr);
+  }
+});
+
+test('Record capture rejects malformed operands and duplicate static labels with diagnostics',()=>{
+  for(const [body,diagnostic] of [
+    ['const v=42;const r={v: :v};','E_TYPE_INFER_AMBIGUOUS'],
+    ['const v=42;const r=(:,v,:v);','E_DUPLICATE_FIELD'],
+    ['const r=(:,missing);','E_TYPE_INFER_AMBIGUOUS'],
+    ['const r=(:,);','E_LITERAL_KIND'],
+    ['const r=(:, "first name"=42);','E_RECORD_LABEL'],
+  ]){
+    assert.throws(()=>compileToIR(source(body+'return 0;')),
+      e=>e.name==='CompileError'&&e.message.startsWith('error: '+diagnostic+':'),body);
+  }
+});
