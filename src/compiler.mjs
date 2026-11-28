@@ -599,7 +599,7 @@ class Parser {
         this.readAggregateFields('Tuple',name,null,false,params,at,false);return;
       }
     }
-    if(open==='{'||open==='('||open==='struct'){
+    if(open==='{'||open==='('||open==='struct'||(open==='.'&&this.ts[this.pos+1]?.value==='{')){
       const kind=open==='struct'?'struct':'Record';
       if(kind==='struct')this.pos++;
       // No inferred positional Tuple admission. Parentheses with named
@@ -687,14 +687,28 @@ class Parser {
     this.readAggregateFields(kind,name,alias,binder,params,at,true,base);
   }
   readAggregateFields(kind,name,alias,binder,params,at,allowRuntime,base=null,nominal=null){
+    const dot=this.peek(),brace=this.ts[this.pos+1];
+    const explicitDot=kind==='Record'&&dot.value==='.'&&brace?.value==='{'&&
+      dot.line===brace.line&&dot.col+1===brace.col;
+    if(explicitDot){
+      if(nominal||base)throw new CompileError('E_AGGREGATE_KIND: explicit Record cannot construct nominal or update receiver',dot);
+      this.pos++;
+    }
     const open=this.peek().value;
     if(kind==='struct')this.expect('{');
     else if(kind==='Record'&&(open==='{'||open==='('))this.pos++;
     else this.expect('(');
     const close=open==='{'?'}':')', fields=new Map(base?.fields), explicit=new Set(), spreadConflicts=new Set();
-    let entryCount=0;
+    let entryCount=0,marker=false;
+    if(kind==='Record'&&open==='('&&this.peek().value===':'&&
+       [')',','].includes(this.ts[this.pos+1]?.value)){
+      if(nominal)throw new CompileError('E_AGGREGATE_KIND: explicit Record cannot construct nominal receiver',at);
+      marker=true;this.pos++;
+      if(this.match(',')&&this.peek().value===close)
+        throw new CompileError('E_RECORD_FIELD: expected item after Record marker',this.peek());
+    }
     if(base&&open!=='{')throw new CompileError('E_RECORD_SPREAD: with requires braces',at);
-    if(this.peek().value===close && kind==='Record'&&!allowRuntime&&!base)
+    if(this.peek().value===close && kind==='Record'&&!allowRuntime&&!base&&!explicitDot&&!marker)
       throw new CompileError('E_EMPTY_AGGREGATE: untyped empty braces are ambiguous',at);
     if(this.peek().value===close && kind==='struct')
       throw new CompileError('E_EMPTY_AGGREGATE: empty Struct not admitted in scalar profile',at);
@@ -737,9 +751,12 @@ class Parser {
         // Record punctuation is independent of its delimiter. Keep nominal
         // Struct field grammar and positional Tuple grammar unchanged.
         if(kind==='Record'){
-          if(open==='('&&!allowRuntime){
+          if(open==='('&&!allowRuntime&&!marker){
             if(!this.match(':'))throw new CompileError('E_LITERAL_KIND: inferred parenthesized Record requires colon fields',this.peek());
-          }else if(this.match(':='))pairEntry=true;
+          }else if(this.match(':=')){
+            if(explicitDot)throw new CompileError('E_LITERAL_KIND: reflective Pair field requires typed lowering',this.peek());
+            pairEntry=true;
+          }
           else if(!this.match(':'))this.expect('=');
         }else if(kind==='struct')this.expect(':');
         field=this.readAggregateScalar(params,allowRuntime);
