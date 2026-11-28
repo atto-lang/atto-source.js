@@ -582,16 +582,55 @@ test('recursive mixed products distinguish slots, shape, and projection kind',as
   ['const Tuple<infer T> t=.(.{a=.(.{b=1})});const Tuple<T> u=.(.{a=.{b=1}});return 0;',/E_TYPE_MISMATCH/],
  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
 });
-// These are profile fences, not language-level rejection requirements.
-// General array-of-product storage/ABI is not implemented by this scalar parser.
-test('array of recursively nested products remains a separately gated feature',()=>{
- for(const body of [
-  'const a=[.(.(.{x=42})),.(.(.{x=7}))];return a[0][0][0].x;',
-  'const r=.{a=[.(.(.{x=42}))]};return r.a[0][0][0].x;',
-  'const t=.( [.{x=42}] );return t[0][0].x;',
- ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
+test('closed constexpr arrays preserve recursively nested products and homogeneous element types',async()=>{
+ for(const [body,want] of [
+  ['const a=[.(.(.{x=42})),.(.(.{x=7}))];return a[0][0][0].x;',42n],
+  ['const r=.{a=[.(.(.{x=42}))]};return r.a[0][0][0].x;',42n],
+  ['const t=.( [.{x=42}] );return t[0][0].x;',42n],
+  ['const a=[(x=20),{|x=22|}];return a[0].x+a[1].x;',42n],
+  ['const a=[.(20,.),(|22,.|)];return a[0][0]+a[1][0];',42n],
+  ['const Record<infer R> r=.{a=[.{x=1}]};const Record<R> s=.{a=[.{x=20},(x=22)]};return s.a[0].x+s.a[1].x;',42n],
+  ['const Record<infer R> r=.{a=[.()]};const Record<R> s=.{a=[(),[]]};return 42;',42n],
+  ['const Record<infer R> r=.{a=[.{x=1}]};const Record<R> s=.{a=[]};return 42;',42n],
+ ])assert.equal(await run(body),want,body);
+ for(const [body,diagnostic] of [
+  ['const a=[.(42),.{x=42}];return 0;',/E_ARRAY_ELEMENT_TYPE/],
+  ['const a=[.(),()];return 0;',/E_ARRAY_ELEMENT_TYPE/],
+  ['const a=[.{},{}];return 0;',/E_ARRAY_ELEMENT_TYPE/],
+  ['const a=[.(42),.(true)];return 0;',/E_ARRAY_ELEMENT_TYPE/],
+  ['const a=[.(42)];return a[1][0];',/E_NO_FIELD/],
+  ['const a=[.(42)];return a[0].x;',/expected/],
+  ['const a=[];return 0;',/E_TYPE_INFER_AMBIGUOUS/],
+  ['const a=[.(42)];return a;',undefined],
+  ['const a=[.(42)];const r={|...a|};return 0;',/E_RECORD_SPREAD/],
+ ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),diagnostic,body);
 });
-
+test('closed Pair values compose with recursive products without key lookup or implicit unwrapping',async()=>{
+ for(const body of [
+  'const t=(|x:=20,x:=22|);return t[0].value+t[1].value;',
+  'const t=.("x":=20,"x":=22);return t[0].value+t[1].value;',
+  'const v := .{coordinates=.(20,22)};return v.value.coordinates[0]+v.value.coordinates[1];',
+  'const t=.(metadata:=.{coordinates=.(20,22)},empty:=.{});return t[0].value.coordinates[0]+t[0].value.coordinates[1];',
+  'const a=[.(.{x=20},"status":=true),.(.{x=22},"status":=false)];return a[0][0].x+a[1][0].x;',
+  'const a=[x:=20,y:=22];return a[0].value+a[1].value;',
+  'const r=.{p=Pair.of("k",.{x=42})};return r.p.value.x;',
+  'const v=Pair.of("v",.(20,22));return v.value[0]+v.value[1];',
+  'const Tuple<infer T> t=.(x:=1);const Tuple<T> u=.(y:=42);return u[0].value;',
+  'const Record<infer R> a=.{p=x:=.{}};const Record<R> b=.{p=y:=()};return 42;',
+ ])assert.equal(await run(body),42n,body);
+ for(const [body,diagnostic] of [
+  ['const t=.(x:=y:=42);return 0;',/E_PAIR_CHAIN/],
+  ['const v=x:=y:=42;return 0;',/E_PAIR_CHAIN/],
+  ['const t=.(x:=42);return t[0];',undefined],
+  ['const t=.(x:=42);return t[0].key;',undefined],
+  ['const t=.(x:=42);return t[0][0];',/expected/],
+  ['const t=.(x:=42);const .(p) as root=t;return 0;',/E_DESTRUCTURE_FIELD/],
+  ['const a=[x:=42,y:=true];return 0;',/E_ARRAY_ELEMENT_TYPE/],
+  ['const Tuple<infer T> t=.(x:=1);const Tuple<T> u=.(1);return 0;',/E_TYPE_MISMATCH/],
+  ['const v=Pair.of<int>("v",.{});return 0;',/E_PAIR_TYPE/],
+  ['const r={|x=1,x=2|};return 0;',/E_DUPLICATE_FIELD/],
+ ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),diagnostic,body);
+});
 test('same-name Pair declaration and formatter canonical spelling have identical typed scalar witnesses',async()=>{
  const forms=[
   'const v := 5;',
