@@ -325,3 +325,36 @@ test('nested product shape, kind, access, depth and constexpr restrictions fail 
  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
  assert.throws(()=>compileToIR('pub fnc main(int x):int{const Record r={|n={|x=x|}|};return r.n.x;}'),/E_TYPE_INFER_AMBIGUOUS/);
 });
+
+test('dot-prefix explicit products match preferred bar literals',async()=>{
+ for(const body of [
+ 'const t=.(20,22);return t[0]+t[1];',
+ 'const t=.(42);return t[0];',
+ 'const t=.();const r=.{};const u=(.);return 42;',
+ 'const r=.{foo=40,bar:2};return r.foo+r.bar;',
+ 'const r=.{"foo"=42};return r.foo;',
+ 'const Record r=.{foo=42};return r.foo;',
+ 'const Tuple t=.(42);return t[0];',
+ 'const r={|signal=(.),coordinates=.(20,22),metadata=.{count=5},empty=.{}|};return r.coordinates[0]+r.coordinates[1];',
+ 'const Record<infer T> r=.{t=.(5),x=.{"foo"=1}};const Record<T> s={|t=(|42|),x={|foo=2|}|};return s.t[0];',
+ ])assert.equal(await run(body),42n,body);
+ const prefix=compileIR(compileToIR('pub fnc main():int{const t=.(42);return t[0];}'));
+ const bars=compileIR(compileToIR('pub fnc main():int{const t=(|42|);return t[0];}'));
+ assert.equal(prefix,bars);
+});
+test('dot prefix adjacency, kind, key and postfix boundaries',()=>{
+ for(const [body,error] of [
+ ['const r=. {"foo"=42};return 0;',undefined],
+ ['const t=. (42);return 0;',undefined],
+ ['const t=.\n(42);return 0;',undefined],
+ ['const r=. /*gap*/ {};return 0;',undefined],
+ ['const Tuple t=.{};return 0;',/E_AGGREGATE_KIND/],
+ ['const Record r=.();return 0;',/E_AGGREGATE_KIND/],
+ ['const r=.{"foo":5};return 0;',/E_LITERAL_KIND/],
+ ['const r=.{foo=5,"foo"=6};return 0;',/E_DUPLICATE_FIELD/],
+ ['const r=.{foo=5};return r.(5);',undefined],
+ ['const r=.{foo=5);return 0;',undefined],
+ ['const t=.(1,,2);return 0;',undefined],
+ ['const r=.{foo=5};const t=.(r.foo);return 0;',undefined],
+ ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
+});
