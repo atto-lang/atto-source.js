@@ -806,8 +806,17 @@ class Parser {
       const map=this.emptyMapMetadata();
       return {type:map.type,aggregate:map};
     }
-    const kind=at.value==='.{'||at.value==='{'&&next==='|'?'Record':
-      at.value==='.('||at.value==='('&&next==='|'?'Tuple':null;
+    // A nested ordinary record is classified only by a complete static
+    // field prefix at this delimiter depth, never by scanning nested '='.
+    // Parenthesized := remains Pair syntax; quoted-colon braces are Map
+    // syntax (not supported by this closed nested Map profile).
+    const first=this.ts[this.pos+1], sep=this.ts[this.pos+2];
+    const named=at.kind==='sym'&&['{','('].includes(at.value)&&
+      (first?.kind==='id'||first?.kind==='string')&&sep?.kind==='sym'&&
+      (sep.value==='='||sep.value===':'&&(at.value==='('||first.kind==='id')||
+       at.value==='{'&&sep.value===':='&&first.kind==='id');
+    const kind=at.kind==='sym'&&(at.value==='.{'||at.value==='{'&&next==='|'||named)?'Record':
+      at.kind==='sym'&&(at.value==='.('||at.value==='('&&next==='|')?'Tuple':null;
     if(!kind)return this.readAggregateScalar(params,allowRuntime);
     if(depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: nested product depth limit',at);
     const fields=this.readAggregateLiteral(kind,[],at,false,null,null,depth+1,
@@ -893,8 +902,8 @@ class Parser {
         // Record punctuation is independent of its delimiter. Keep nominal
         // Struct field grammar and positional Tuple grammar unchanged.
         if(kind==='Record'){
-          if(explicitRecord&&quotedLabel){
-            if(!this.match('='))throw new CompileError('E_LITERAL_KIND: explicit Record quoted labels require equals, not Map entries',this.peek());
+          if((explicitRecord||depth>0&&open==='{')&&quotedLabel){
+            if(!this.match('='))throw new CompileError('E_LITERAL_KIND: explicit/nested Record quoted labels require equals, not Map entries',this.peek());
           }else if(open==='('&&!allowRuntime){
             if(!this.match(':')&&!this.match('='))throw new CompileError('E_LITERAL_KIND: inferred parenthesized Record requires colon or equals fields',this.peek());
           }else if(this.match(':='))pairEntry=true;
