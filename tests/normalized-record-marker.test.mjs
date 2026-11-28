@@ -1,0 +1,51 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {compileToIR,compileIR} from '../src/compiler.mjs';
+
+const source = body => 'pub fnc main():int{'+body+'}';
+const prefix = 'const name="Alice";const age=30;';
+const forms = [
+  '(name:"Alice",age:30)', '(:,name:"Alice",age:30)',
+  '(name="Alice",age=30)', '(:,name="Alice",age=30)',
+  '(:,name,age)', '(:, :name,:age)', '(:,name:name,age=age)',
+];
+test('normalized Record marker is erased in typed IR and emitted guest',async()=>{
+  const baseline=compileToIR(source(prefix+'const r='+forms[0]+';return r.age+12;'));
+  for(const expr of forms){
+    const ir=compileToIR(source(prefix+'const r='+expr+';return r.age+12;'));
+    assert.deepEqual(ir,baseline,expr);
+    const js=compileIR(ir);
+    assert.equal(js,compileIR(baseline),expr);
+    const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    assert.equal(mod.main(),42n,expr);
+  }
+});
+test('marked records compose with inferred shapes and nested records',async()=>{
+  for(const body of [
+    'const Record<infer R> a=(name:"Alice",age:30);const Record<R> b=(:,name="Alice",age=42);return b.age;',
+    'const r=(:,inner:(:,x:42));return r.inner.x;',
+    'const v=.{x:42};const r=(:,v);return r.v.x;',
+    'const Record<infer R> a=(:);const Record<R> b={};const r=b with {x:42};return r.x;',
+    'const r=(:,x:42,);return r.x;',
+    'const x=42;const r=(:x);return r.x;',
+  ]){
+    const js=compileIR(compileToIR(source(body)));
+    const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    assert.equal(mod.main(),42n,body);
+  }
+});
+test('marked Record rejects duplicates, unnamed expressions and wrong key domains',()=>{
+  for(const body of [
+    'const r=(:,);',
+    'const r=(:,42);',
+    'const x=1;const r=(:,x,x:2);',
+    'const x=1;const r=(:,x,:x);',
+    'const r=(:,x:1,x=2);',
+    'const r=(:,missing);',
+    'const r=(:, "first name"=1);',
+    'const r=(:,x:1,2);',
+    'const r=(:,x: :x);',
+    'const Tuple r=(:,x:1);',
+    'const r=(x:1,2);',
+  ]) assert.throws(()=>compileToIR(source(body+'return 0;')),undefined,body);
+});
