@@ -525,7 +525,8 @@ test('bounded differential model: 880 resolved empty-leaf typing judgments',asyn
    const second=wrapRecord(inner,'child',recordStyles[outer]('leaf',spelling));
    const body='const Record<infer R> a='+first+';const Record<R> b='+second+';return b.witness;';
    if(model===expected)assert.equal(await run(body),42n,body);
-   else assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
+   else assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),
+    emptyKinds.includes(model)?/E_TYPE_MISMATCH/:/E_TYPE_INFER_AMBIGUOUS/,body);
   }
  }
 });
@@ -539,7 +540,7 @@ test('bounded differential model: anonymous leaves do not inherit a speculative 
    const first=wrapRecord(outer,'child',recordStyles[inner]('leaf',spelling));
    const prefix='const Record<infer R> a='+first+';';
    if(model==='Invalid'||model==='Array'){
-    assert.throws(()=>compileToIR('pub fnc main():int{'+prefix+'return 42;}'),undefined,prefix);
+    assert.throws(()=>compileToIR('pub fnc main():int{'+prefix+'return 42;}'),/E_TYPE_INFER_AMBIGUOUS/,prefix);
     continue;
    }
    const good=wrapRecord(inner,'child',recordStyles[outer]('leaf',canonicalEmpty[model]));
