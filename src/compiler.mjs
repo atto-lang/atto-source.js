@@ -836,10 +836,13 @@ class Parser {
       if(depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: nested product depth limit',at);
       this.expect('[');
       const fields=new Map();
-      let element=expected?.shape?.kind==='Array'?expected.shape.element:null;
+      // A sibling's inferred type checks homogeneity but cannot supply
+      // speculative context for an unmarked empty literal.
+      const resolvedElement=expected?.shape?.kind==='Array'?expected.shape.element:null;
+      let element=resolvedElement;
       while(this.peek().value!==']'){
         if(fields.size>=64)throw new CompileError('E_ARRAY_LITERAL_LIMIT',at);
-        const field=this.readNestedAggregate([],false,depth+1,element);
+        const field=this.readNestedAggregate([],false,depth+1,resolvedElement);
         if(element&&element.type!==field.type)throw new CompileError('E_ARRAY_ELEMENT_TYPE: exact homogeneous element type required',at);
         if(!element)element={type:field.type,shape:field.shape};
         fields.set(String(fields.size),field);
