@@ -50,3 +50,17 @@ test('explicit patterns enforce delimiter, source kind, arity and alias boundari
   ['const t=();const (||) as root=t;return 0;',/E_DESTRUCTURE_KIND/],
  ])assert.throws(()=>compileToIR(source(body)),error,body);
 });
+
+test('dot aggregate patterns preserve checked root alias semantics',async()=>{
+ for(const body of [
+ 'const t=.(20,22);const .(a,b) as root=t;return a+root[1];',
+ 'const r=.{a=20,b=22};const .{a,b} as root=r;return a+root.b;',
+ 'const t=.();const .() as root=t;return 42;',
+ 'const r=.{};const .{} as root=r;return 42;',
+ ])assert.equal(await run(body),42n,body);
+ for(const body of [
+ 'const t=.(1,2);const .{a,b} as root=t;return 0;',
+ 'const r=.{a=1};const .(a) as root=r;return 0;',
+ 'const t=.(1,2);const . (a,b) as root=t;return 0;',
+ ])assert.throws(()=>compileToIR(source(body)),undefined,body);
+});
