@@ -807,6 +807,36 @@ class Parser {
     const shape={kind:'Pair',members:new Map([['value',{type:field.type,shape:field.shape}]])};
     return {type,shape,aggregate:{kind:'Pair',key,fields:new Map([['value',field]])}};
   }
+  // This bootstrap stores only closed compile-time Record metadata.
+  // Reusing a Record as a nested field must never replay a parameter read,
+  // invent a runtime allocation, or smuggle a nominal/Map value into Record.
+  closedRecordValue(record,at,depth){
+    let budget=1024;
+    const visit=(aggregate,level)=>{
+      if(level>=24||--budget<0)
+        throw new CompileError('E_AGGREGATE_DEPTH: closed Record capture limit',at);
+      if(aggregate?.kind!=='Record'||!(aggregate.fields instanceof Map))
+        throw new CompileError('E_RECORD_CAPTURE: closed constexpr Record required',at);
+      const entries=[...aggregate.fields].sort(([a],[b])=>a<b?-1:a>b?1:0);
+      let type='Record{';
+      const members=new Map();
+      for(const [key,field] of entries){
+        if(--budget<0)throw new CompileError('E_AGGREGATE_SHAPE_LIMIT',at);
+        const child=field.aggregate?visit(field.aggregate,level+1):field;
+        if(!field.aggregate&&!(
+          field.type==='int'&&typeof field.value==='bigint'||
+          field.type==='bool'&&typeof field.value==='boolean'||
+          field.type==='string'&&typeof field.value?.raw==='string'||
+          field.type==='Unit'&&field.value===null
+        ))throw new CompileError('E_RECORD_CAPTURE: non-constexpr field',at);
+        type+=JSON.stringify(key)+':'+child.type+',';
+        if(type.length>16384)throw new CompileError('E_AGGREGATE_SHAPE_LIMIT',at);
+        members.set(key,{type:child.type,shape:child.shape});
+      }
+      return {type:type+'}',shape:{kind:'Record',members},aggregate};
+    };
+    return visit(record,depth);
+  }
   readNestedAggregate(params,allowRuntime,depth,expected=null,allowPair=true){
     const at=this.peek(), next=this.ts[this.pos+1]?.value;
     const pairAhead=['id','string'].includes(at.kind)&&next===':=';
@@ -830,6 +860,12 @@ class Parser {
     }
     // Context is supplied only by an already resolved structural alias.
     // Never infer an expected member from an open Record or a value's size.
+    if(at.kind==='id'&&this.aggregateLocals.get(at.value)?.kind==='Record'&&
+       [',','}',')',']','|'].includes(next)){
+      const field=this.closedRecordValue(this.aggregateLocals.get(at.value),at,depth);
+      this.pos++;
+      return field;
+    }
     const emptyParens=at.kind==='sym'&&at.value==='('&&next===')';
     const emptyBraces=at.kind==='sym'&&at.value==='{'&&next==='}';
     const emptyBrackets=at.kind==='sym'&&at.value==='['&&next===']';
@@ -875,7 +911,8 @@ class Parser {
       (first?.kind==='id'||first?.kind==='string')&&sep?.kind==='sym'&&
       (sep.value==='='||sep.value===':'&&(at.value==='('||first.kind==='id')||
        at.value==='{'&&sep.value===':='&&first.kind==='id');
-    const kind=at.kind==='sym'&&(at.value==='.{'||at.value==='{'&&next==='|'||named)?'Record':
+    const capturedBrace=at.kind==='sym'&&at.value==='{'&&first?.value===':'&&sep?.kind==='id';
+    const kind=at.kind==='sym'&&(at.value==='.{'||at.value==='{'&&next==='|'||named||capturedBrace)?'Record':
       at.kind==='sym'&&(at.value==='.('||at.value==='('&&next==='|')?'Tuple':null;
     if(!kind)return this.readAggregateScalar(params,allowRuntime);
     if(depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: nested product depth limit',at);
@@ -957,7 +994,9 @@ class Parser {
         // Capture only already resolved compile-time scalar bindings. A
         // parameter is not a compile-time constant; do not invent its value.
         field=this.scalarConsts?.get(key);
-        if(!field)throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture needs a local const scalar',this.peek());
+        if(!field&&braceRecord&&this.aggregateLocals.get(key)?.kind==='Record')
+          field=this.closedRecordValue(this.aggregateLocals.get(key),at,depth+1);
+        if(!field)throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture needs an initialized local constexpr binding',this.peek());
       }else{
         // Record punctuation is independent of its delimiter. Keep nominal
         // Struct field grammar and positional Tuple grammar unchanged.
