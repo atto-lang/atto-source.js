@@ -422,3 +422,40 @@ test('explicit tuple element Unit shorthand preserves arity and shape',async()=>
   ['const Record r=(.);return 0;',undefined],
  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
 });
+
+test('six-field empty aggregate example retains distinct types and equivalent aliases',async()=>{
+ const example=`{|
+    a = {},      // Empty Map
+    b = .{},     // Empty Record
+    c = {||},    // Empty Record
+    d = .(),     // Empty Tuple
+    e = .(.),    // Tuple[Unit]
+    f = (||)     // Empty Tuple
+ |}`;
+ assert.equal(await run('const r='+example+';return 42+r.a.size();'),42n);
+ assert.equal(await run('const Record<infer T> r='+example+';const Record<T> s={|a={},b={||},c=.{},d=(||),e=(| (.) |),f=.()|};return 42+s.a.size();'),42n);
+ for(const body of [
+  'const r='+example.replace('e = .(.),','e = .(.)')+';return 42;',
+  'const Record<infer T> r='+example+';const Record<T> s={|a=.{},b={||},c=.{},d=(||),e=(| (.) |),f=.()|};return 42;',
+  'const Record<infer T> r='+example+';const Record<T> s={|a={},b={||},c=.{},d=(||),e=.(),f=.()|};return 42;',
+ ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'));
+});
+test('resolved structural aliases propagate empty-member expectations without guessing',async()=>{
+ for(const body of [
+  'const Record<infer R> a={|m={},r=.{} ,t=.(),u=(.),x=1|};const Record<R> b={|m={},r=(),t=(),u=(),x=42|};return b.x+b.m.size();',
+  'const Record<infer R> a=.{nested=.{r=.{},t=.(),x=5}};const Record<R> b=.{nested=.{r={},t=[],x=42}};return b.nested.x;',
+  'const Tuple<infer T> a=.(.{},.(),(.),1);const Tuple<T> b=.((),[],(),42);return b[3];',
+  'const Unit u=(.);const Unit v=();const Unit w=u;const t=.(u,v,w,42);return t[3];',
+ ])assert.equal(await run(body),42n,body);
+ for(const [body,error] of [
+  ['const Record<infer R> a=.{r=.{} };const Record<R> b=.{r=.()};return 0;',/E_TYPE_MISMATCH/],
+  ['const Record<infer R> a=.{t=.()};const Record<R> b=.{t=(.)};return 0;',/E_TYPE_MISMATCH/],
+  ['const Record<infer R> a=.{m={}};const Record<R> b=.{m=()};return 0;',/E_TYPE_MISMATCH/],
+  ['const Record<infer R> a=.{r=.{x=1}};const Record<R> b=.{r={}};return 0;',/E_TYPE_MISMATCH/],
+  ['const Record<infer R> a=.{r=.{} };const Record b=.{r={}};const Record<R> c=.{r=.()};return 0;',/E_TYPE_MISMATCH/],
+  ['const Unit u=5;return 0;',/E_TYPE_MISMATCH/],
+  ['const Unit u=.();return 0;',undefined],
+  ['const Unit u=.{};return 0;',undefined],
+  ['const Unit u=(.);return u;',/only int reads/],
+ ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
+});
