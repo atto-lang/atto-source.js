@@ -611,6 +611,66 @@ class Parser {
       this.expect(';');this.scalarConsts.set(name,value);
     }
   }
+  // Explicit Record keys: exact decoded strings, bounded constexpr subset.
+  // No arbitrary expression evaluation or runtime key conversion in this profile.
+  decodeRecordKeyText(raw, at) {
+    let out='';
+    for(let i=0;i<raw.length;i++){
+      const c=raw[i];
+      if(c!=='\\'){out+=c;continue;}
+      const e=raw[++i];
+      if(e==='n')out+='\n';
+      else if(e==='r')out+='\r';
+      else if(e==='t')out+='\t';
+      else if(e==='u'){
+        const hex=raw.slice(i+1,i+5);
+        if(!/^[0-9a-fA-F]{4}$/.test(hex))throw new CompileError('E_RECORD_KEY_ESCAPE',at);
+        out+=String.fromCharCode(Number.parseInt(hex,16));i+=4;
+      }else if(e!==undefined&&"\\'\"\x60$".includes(e))out+=e;
+      else throw new CompileError('E_RECORD_KEY_ESCAPE: unsupported escape',at);
+    }
+    return out;
+  }
+  checkRecordKey(key, at) {
+    // Explicit bounded scalar profile: preserve exact UTF-16/scalar spelling.
+    // Control and bidi keys are deliberately outside this initial subset.
+    if(key.length>1024||/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(key))
+      throw new CompileError('E_RECORD_KEY_DOMAIN: key outside scalar profile',at);
+    return key;
+  }
+  constRecordKeyName(name, at) {
+    const field=this.scalarConsts?.get(name);
+    if(field?.type!=='string'||!field.value?.parts||field.value.kind!=='string')
+      throw new CompileError('E_RECORD_KEY_CONST: initialized const string required',at);
+    return this.decodeRecordKeyText(field.value.parts[0].raw,at);
+  }
+  readRecordKeyLiteral() {
+    const token=this.peek();
+    if(!['string','template'].includes(token.kind))
+      throw new CompileError('E_RECORD_KEY_TYPE: string key required',token);
+    let key='';
+    for(const part of token.value.parts){
+      if(part.kind==='text')key+=this.decodeRecordKeyText(part.raw,token);
+      else {
+        const name=part.source.trim();
+        if(!isIdentifier(name))throw new CompileError('E_RECORD_KEY_CONST: simple const string interpolation required',token);
+        key+=this.constRecordKeyName(name,token);
+      }
+      if(key.length>1024)throw new CompileError('E_RECORD_KEY_DOMAIN: key budget',token);
+    }
+    this.pos++;
+    return this.checkRecordKey(key,token);
+  }
+  readRecordKeyOperand() {
+    const token=this.peek();
+    if(token.kind==='string'||token.kind==='template')return this.readRecordKeyLiteral();
+    if(token.kind==='id'){
+      const key=this.constRecordKeyName(token.value,token);
+      this.pos++;
+      return this.checkRecordKey(key,token);
+    }
+    throw new CompileError('E_RECORD_KEY_TYPE: const string operand required',token);
+  }
   readStaticPairKey(){
     const token=this.peek();
     if(token.kind!=='string')throw new CompileError('E_PAIR_KEY_TYPE: static string required',token);
@@ -720,7 +780,10 @@ class Parser {
         const source=this.readConstRecordOperand();
         for(const [key,field] of source.fields){
           if(explicit.has(key))throw new CompileError('E_RECORD_SPREAD: spread overrides explicit field '+key,this.peek());
-          if(fields.has(key))spreadConflicts.add(key);
+          if(fields.has(key)){
+            if(explicitDot)throw new CompileError('E_DUPLICATE_FIELD: '+key,this.peek());
+            spreadConflicts.add(key);
+          }
           fields.set(key,field);
           if(fields.size>64)throw new CompileError('aggregate field limit',this.peek());
         }
@@ -734,9 +797,22 @@ class Parser {
         throw new CompileError('E_RECORD_CAPTURE: capture requires a lexical identifier',this.peek());
       const capture=colonCapture||(marker&&this.peek().kind==='id'&&
         [',',close].includes(this.ts[this.pos+1]?.value));
-      const quotedField=this.peek().kind==='string';
+      const quotedField=['string','template'].includes(this.peek().kind);
+      const computedField=explicitDot&&this.peek().value==='[';
       let key;
       if(kind==='Tuple')key=String(fields.size);
+      else if(computedField){
+        this.expect('[');key=this.readRecordKeyOperand();this.expect(']');
+      }else if(kind==='Record'&&explicitDot&&quotedField){
+        key=this.readRecordKeyLiteral();
+      }else if(kind==='Record'&&marker&&quotedField){
+        const label=this.peek();
+        if(label.kind==='template'&&label.value.parts.some(p=>p.kind==='interpolation'))
+          throw new CompileError('E_RECORD_KEY_CONST: normalized computed key outside profile',label);
+        key=this.readRecordKeyLiteral();
+        if(!isIdentifier(key)||key.length>128||AGGREGATE_RESERVED_WORDS.has(key)||key==='infer')
+          throw new CompileError('E_RECORD_LABEL: invalid static identifier',label);
+      }
       else if(kind==='Record'&&this.peek().kind==='string'){
         const label=this.peek();
         if(!label.value.raw.startsWith('"'))throw new CompileError('E_RECORD_LABEL: ordinary double-quoted identifier required',label);
@@ -744,7 +820,7 @@ class Parser {
         if(!isIdentifier(key)||key.length>128||AGGREGATE_RESERVED_WORDS.has(key)||key==='infer')
           throw new CompileError('E_RECORD_LABEL: invalid static identifier',label);
       }else key=this.aggregateIdentifier();
-      if(explicit.has(key))throw new CompileError('E_DUPLICATE_FIELD: '+key,this.peek());
+      if(explicit.has(key)||(explicitDot&&fields.has(key)))throw new CompileError('E_DUPLICATE_FIELD: '+key,this.peek());
       explicit.add(key);spreadConflicts.delete(key);
       let field,pairEntry=false;
       if(capture){
@@ -811,6 +887,8 @@ class Parser {
       if(index.kind!=='int'||!/^(0|[1-9][0-9]*)$/.test(index.value))
         throw new CompileError('tuple projection requires a static index',index);
       key=index.value;this.pos++;this.expect(']');
+    }else if(aggregate.kind==='Record'&&this.match('[')){
+      key=this.readRecordKeyOperand();this.expect(']');
     }else{
       this.expect('.');key=this.aggregateIdentifier();
     }
