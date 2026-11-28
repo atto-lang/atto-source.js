@@ -36,7 +36,7 @@ let effectSeq = 0;
 const pending = new Set();
 
 function track(node) {
-  if (tracking) tracking.sources.set(node, node.version);
+  if (tracking && !tracking.sources.has(node)) tracking.sources.set(node, node.version);
 }
 
 function notify(node) {
@@ -61,6 +61,10 @@ function runTracked(node, fn) {
   tracking = node;
   try {
     return fn();
+  } catch (error) {
+    // A failed evaluation cannot acknowledge new versions or replace subscriptions.
+    node.sources = prevSources;
+    throw error;
   } finally {
     tracking = prevTracking;
     for (const src of prevSources.keys()) if (!node.sources.has(src)) src.observers.delete(node);
@@ -80,13 +84,13 @@ function sourcesChanged(node) {
 function refresh(c) {
   if (c.evaluating) throw new ReactiveError('E_REACTIVE_CYCLE', 'computed depends on itself');
   if (c.initialized && !c.notified) return;
-  if (c.initialized && !sourcesChanged(c)) {
-    c.notified = false;
-    return;
-  }
   c.evaluating = true;
   computing++;
   try {
+    if (c.initialized && !sourcesChanged(c)) {
+      c.notified = false;
+      return;
+    }
     const next = runTracked(c, c.fn);
     if (!c.initialized || !Object.is(next, c.value)) {
       c.value = next;
@@ -119,8 +123,12 @@ function flush() {
 }
 
 function runEffect(e) {
-  if (typeof e.cleanup === 'function') e.cleanup();
+  const cleanup = e.cleanup;
+  e.cleanup = undefined;
+  if (typeof cleanup === 'function') untracked(cleanup);
   e.cleanup = runTracked(e, e.fn);
+  // Writes during an initial run or a newly tracked read must not be lost.
+  if (sourcesChanged(e)) pending.add(e);
 }
 
 export function signal(initial) {
@@ -161,13 +169,25 @@ export function computed(fn) {
 
 export function effect(fn) {
   const node = { kind: 'effect', fn, sources: new Map(), cleanup: undefined, disposed: false, seq: effectSeq++ };
-  runEffect(node);
+  batchDepth++;
+  try {
+    runEffect(node);
+    batchDepth--;
+    try { flush(); } catch (error) { batchDepth++; throw error; }
+  } catch (error) {
+    batchDepth--;
+    node.disposed = true;
+    pending.delete(node);
+    unsubscribe(node);
+    if (typeof node.cleanup === 'function') untracked(node.cleanup);
+    throw error;
+  }
   return function dispose() {
     if (node.disposed) return;
     node.disposed = true;
     pending.delete(node);
     unsubscribe(node);
-    if (typeof node.cleanup === 'function') node.cleanup();
+    if (typeof node.cleanup === 'function') untracked(node.cleanup);
   };
 }
 
@@ -224,6 +244,7 @@ function lisIndices(seq) {
 function assertUnique(keys, label) {
   const seen = new Set();
   for (const k of keys) {
+    if (k === null) throw new ReactiveError('E_REACTIVE_NULL_KEY', 'null is reserved as the append anchor');
     if (seen.has(k)) throw new ReactiveError('E_REACTIVE_DUPLICATE_KEY', `duplicate key ${String(k)} in ${label} list`);
     seen.add(k);
   }
@@ -251,15 +272,18 @@ export function diffKeyed(oldKeys, newKeys) {
 
 /** Reference applier (also what a host renderer must be equivalent to). */
 export function applyKeyedOps(list, ops) {
+  assertUnique(list, 'input');
   const out = list.slice();
+  // Map/Set use SameValueZero; indexOf does not find NaN.
+  const index = (key) => out.findIndex((item) => item === key || Object.is(item, key));
   for (const o of ops) {
     if (o.op === 'remove' || o.op === 'move') {
-      const at = out.indexOf(o.key);
+      const at = index(o.key);
       if (at < 0) throw new ReactiveError('E_REACTIVE_BAD_OP', `${o.op} of missing key ${String(o.key)}`);
       out.splice(at, 1);
       if (o.op === 'remove') continue;
     }
-    const at = o.before === null ? out.length : out.indexOf(o.before);
+    const at = o.before === null ? out.length : index(o.before);
     if (at < 0) throw new ReactiveError('E_REACTIVE_BAD_OP', `anchor ${String(o.before)} missing`);
     out.splice(at, 0, o.key);
   }

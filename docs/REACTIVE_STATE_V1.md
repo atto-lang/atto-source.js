@@ -33,16 +33,19 @@ of old and new values.
 **Fail closed:** a self-dependency gives `E_REACTIVE_CYCLE`. A write inside a
 computed gives `E_REACTIVE_WRITE_IN_COMPUTED` (computeds must be pure). Effects
 re-triggering for more than 100 rounds give `E_REACTIVE_EFFECT_LOOP`; the
-system stays usable afterwards.
+system stays usable afterwards. Failed computed evaluations do not acknowledge
+source versions or return stale cached values. Writes during an initial effect
+are rechecked after its dependencies are registered.
 
 ### Keyed lists
 `diffKeyed(oldKeys, newKeys)` emits renderer-neutral `remove`, `insert` and
 `move` ops (`before` anchor or `null`). Items on a longest increasing
 subsequence stay put, so the number of moves is minimal. `applyKeyedOps` is
 the reference applier a host must be equivalent to. Duplicate keys give
-`E_REACTIVE_DUPLICATE_KEY`.
+`E_REACTIVE_DUPLICATE_KEY`. Key equality is SameValueZero (including `NaN`);
+`null` is reserved as the append anchor and rejected with `E_REACTIVE_NULL_KEY`.
 
-## Tests: `tests/reactive-state-v1.test.mjs` (10 cases)
+## Tests: `tests/reactive-state-v1.test.mjs` (13 cases)
 Diamond glitch freedom, laziness and memoization with equality cutoff,
 dynamic re-tracking, cleanup and dispose, nested batch ordering, untracked
 reads, the fail-closed matrix, **500 randomized keyed diffs** that check both

@@ -132,3 +132,31 @@ test('signals drive a keyed view end to end', () => {
   assert.deepEqual(rendered, [3, 2]);
   assert.deepEqual(opLog, [3, 1, 1]);
 });
+
+test('computed failure does not acknowledge versions or return stale values', () => {
+  const source = signal(0);
+  const value = computed(() => { if (source.get() === 1) throw new Error('bad'); return 42; });
+  assert.equal(value.get(), 42);
+  source.set(1);
+  assert.throws(() => value.get(), /bad/);
+  assert.throws(() => value.get(), /bad/);
+  source.set(2);
+  assert.equal(value.get(), 42);
+});
+test('initial effect writes are observed and runaway initial effects fail closed', () => {
+  const s = signal(0), seen = [];
+  const stop = effect(() => { const n = s.get(); seen.push(n); if (n < 2) s.set(n + 1); });
+  assert.deepEqual(seen, [0, 1, 2]);
+  stop();
+  const ping = signal(0);
+  assert.equal(code(() => effect(() => ping.set(ping.get() + 1))), 'E_REACTIVE_EFFECT_LOOP');
+  ping.set(0);
+});
+test('key identity matches SameValueZero and reserves null as the append sentinel', () => {
+  assert.deepEqual(applyKeyedOps([NaN], diffKeyed([NaN], [])), []);
+  const result = applyKeyedOps([NaN], diffKeyed([NaN], ['a', NaN]));
+  assert.equal(result[0], 'a');
+  assert.equal(Number.isNaN(result[1]), true);
+  assert.equal(code(() => diffKeyed([null], ['a', null])), 'E_REACTIVE_NULL_KEY');
+  assert.equal(code(() => diffKeyed([], [null])), 'E_REACTIVE_NULL_KEY');
+});
