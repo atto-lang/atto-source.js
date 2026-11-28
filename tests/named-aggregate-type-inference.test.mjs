@@ -49,7 +49,7 @@ test('lexically captured const Record and explicit Struct scalar projections exe
   assert.equal(await run('const age=42; const Record r=(:age); return r.age;'),42n);
   assert.equal(await run('const age=42; const z=(age:age); return z.age;'),42n);
 });
-test('capture resolves only initialized lexical scalar constants and preserves type boundaries',()=>{
+test('capture resolves initialized lexical constants and preserves type boundaries',()=>{
   for(const body of [
     'const z=(:missing); return 0;',
     'const age=42; const z=(:age,age=5); return 0;',
@@ -61,7 +61,6 @@ test('capture resolves only initialized lexical scalar constants and preserves t
     'const name="Alice"; const z={:name}; return z.name;',
     'const age=42; const age=5; return age;',
     'const z={:age}; const age=42; return 0;',
-    'const age=42; const z=(:age); const w=(:z); return 0;',
   ]) assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
   assert.throws(()=>compileToIR('pub fnc f(int age):int{const z=(:age);return z.age;}'));
   assert.throws(()=>compileToIR('fnc f():int{const age=42;return age;} pub fnc main():int{const z=(:age);return z.age;}'));
@@ -715,6 +714,7 @@ test('lexical capture agrees across Record delimiters, including recursive paren
     assert.equal(await run('const v=.{x:42};const r=.{nested='+inner+'};return r.nested.v.x;'),42n,inner);
   }
   assert.equal(await run('const v=.{x:42};const r=(:v);const s=(:r,:v);return s.r.v.x+s.v.x-42;'),42n);
+  assert.equal(await run('const age=42; const z=(:age); const w=(:z); return w.z.age;'),42n);
 });
 test('capture requires one lexical identifier and never creates a value expression or implicit spread',()=>{
   for(const body of [
