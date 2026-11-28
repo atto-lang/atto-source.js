@@ -311,6 +311,10 @@ class Parser {
       this.pos++;type='bool';value=token.value==='true';
     }else if(token.kind==='string'){
       this.pos++;type='string';value=token.value;
+    }else if(token.kind==='id'&&this.aggregateLocals?.has(token.value)&&this.ts[this.pos+1]?.value==='.'){
+      // Only a closed constexpr Pair key may enter the scalar String metadata
+      // path. Do not enable runtime String expressions or arbitrary projections.
+      return this.readConstPairKeyProjection();
     }else if(token.kind==='id'&&this.scalarConsts?.has(token.value)){
       this.pos++;return this.scalarConsts.get(token.value);
     }else if(allowRuntime&&token.kind==='id'&&params.includes(token.value)){
@@ -757,6 +761,27 @@ class Parser {
       if(key.length>4096)throw new CompileError('E_RECORD_LABEL: static label length limit',at);
     }while(this.match('+'));
     this.expect(']');return key;
+  }
+  readConstPairKeyProjection(){
+    const at=this.peek();let aggregate=this.aggregateLocals.get(at.value);
+    this.pos++;
+    for(let depth=0;depth<24;depth++){
+      if(!['Record','Pair'].includes(aggregate?.kind))
+        throw new CompileError('E_PAIR_KEY_UNSUPPORTED: closed constexpr Pair projection required',at);
+      this.expect('.');
+      const field=this.aggregateIdentifier();
+      if(aggregate.kind==='Pair'&&field==='key'){
+        // Reuse the existing recursive constexpr/budget checks before making
+        // any String metadata observable. Keep the decoded key unchanged.
+        const pair=this.closedCaptureValue(aggregate,at,depth);
+        const raw=JSON.stringify(pair.aggregate.key);
+        return {type:'string',value:{raw,parts:[{kind:'text',raw:raw.slice(1,-1)}]}};
+      }
+      const child=aggregate.fields.get(field);
+      if(!child)throw new CompileError('E_NO_FIELD: '+field,at);
+      aggregate=child.aggregate;
+    }
+    throw new CompileError('E_AGGREGATE_DEPTH: Pair key projection limit',at);
   }
   readStaticPairKey(){
     const token=this.peek();
