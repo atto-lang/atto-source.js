@@ -915,7 +915,9 @@ class Parser {
     // The proposed comma-marker/Pair revision has not been ratified.
     const capturedRecord=at.kind==='sym'&&['{','('].includes(at.value)&&
       first?.kind==='sym'&&first.value===':'&&sep?.kind==='id';
-    const kind=at.kind==='sym'&&(at.value==='.{'||at.value==='{'&&next==='|'||named||capturedRecord)?'Record':
+    const markedRecord=at.kind==='sym'&&at.value==='('&&first?.value===':'&&
+      [',',')'].includes(sep?.value);
+    const kind=at.kind==='sym'&&(at.value==='.{'||at.value==='{'&&next==='|'||named||capturedRecord||markedRecord)?'Record':
       at.kind==='sym'&&(at.value==='.('||at.value==='('&&next==='|')?'Tuple':null;
     if(!kind)return this.readAggregateScalar(params,allowRuntime);
     if(depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: nested product depth limit',at);
@@ -934,7 +936,7 @@ class Parser {
   }
   readAggregateLiteral(kind,params,at,allowRuntime,base,nominal,depth,expected=null){
     const open=this.peek().value;
-    let close=')', tupleOuter=false, explicitTuple=false, explicitRecord=false, groupedBracket=false;
+    let close=')', tupleOuter=false, explicitTuple=false, explicitRecord=false, groupedBracket=false, normalizedMarker=false;
     if(open==='.{'||open==='.('){
       if(nominal||kind!==(open==='.{'?'Record':'Tuple'))
         throw new CompileError('E_AGGREGATE_KIND: explicit dot aggregate kind mismatch',at);
@@ -943,6 +945,13 @@ class Parser {
     }else if(kind==='struct'){this.expect('{');close='}';}
     else if(kind==='Record'&&(open==='{'||open==='(')){
       this.pos++;close=open==='{'?'}':')';
+      if(open==='('&&this.peek().value===':'&&[',',')'].includes(this.ts[this.pos+1]?.value)){
+        if(nominal)throw new CompileError('E_RECORD_SUBTYPE_LITERAL: explicit structural Record cannot construct nominal subtype',at);
+        this.expect(':');
+        normalizedMarker=true;
+        if(this.match(',')&&this.peek().value===')')
+          throw new CompileError('E_LITERAL_KIND: empty marked Record uses (:)',this.peek());
+      }
       if(open==='{'&&this.match('|')){
         if(nominal)throw new CompileError('E_RECORD_SUBTYPE_LITERAL: explicit Record cannot construct nominal Record subtype',at);
         explicitRecord=true;close='|';
@@ -978,7 +987,9 @@ class Parser {
         continue;
       }
       if(explicit.size>=64)throw new CompileError('aggregate field limit',this.peek());
-      const capture=kind!=='Tuple'&&this.peek().kind==='sym'&&this.match(':');
+      const capture=kind!=='Tuple'&&(
+        this.peek().kind==='sym'&&this.match(':')||
+        normalizedMarker&&this.peek().kind==='id'&&[',',')'].includes(this.ts[this.pos+1]?.value));
       if(capture&&this.peek().kind!=='id')
         throw new CompileError('E_RECORD_CAPTURE: capture requires a lexical identifier',this.peek());
       const quotedLabel=kind==='Record'&&this.peek().kind==='string';
@@ -1008,7 +1019,7 @@ class Parser {
         if(kind==='Record'){
           if((explicitRecord||depth>0&&open==='{')&&quotedLabel){
             if(!this.match('='))throw new CompileError('E_LITERAL_KIND: explicit/nested Record quoted labels require equals, not Map entries',this.peek());
-          }else if(open==='('&&!allowRuntime){
+          }else if(normalizedMarker||open==='('&&!allowRuntime){
             if(!this.match(':')&&!this.match('='))throw new CompileError('E_LITERAL_KIND: inferred parenthesized Record requires colon or equals fields',this.peek());
           }else if(this.match(':='))pairEntry=true;
           else if(!this.match(':'))this.expect('=');
