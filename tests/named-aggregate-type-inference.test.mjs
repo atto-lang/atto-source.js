@@ -177,7 +177,7 @@ test('revised syntax rejects invalid shapes and separately fences unsupported re
   for(const [body,error] of [
     ['const r={}; return 0;',/E_EMPTY_AGGREGATE/],
     ['const r=(a=1,2); return 0;',/identifier/],
-    ['const r=(a:1,b=2); return 0;',/E_LITERAL_KIND/],
+    ['const r=(a:1,b=2,3); return 0;',/identifier/],
     ['const r=(a:1,b:=2); return 0;',/E_LITERAL_KIND/],
     ['const r={"a":1,a:=2}; return 0;',/E_DUPLICATE_FIELD/],
     ['const r={"a-b":1}; return 0;',/E_RECORD_LABEL/],
