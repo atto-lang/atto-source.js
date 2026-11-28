@@ -168,16 +168,14 @@ test('revised declaration-local product grammar preserves supported scalar value
     'const r={five:=40,six=2}; return r.five+r.six;',
     'const p=(a:=42); return p.value;',
     'const p=("a":=42); return p.value;',
-    'const t=(40,2); return t[0]+t[1];',
-    'const t=(42,); return t[0];',
+    'const t=(|40,2|); return t[0]+t[1];',
+    'const t=(|42|); return t[0];',
     'const empty=(); const Record r=(); const Record s={}; return 42;',
   ])assert.equal(await run(body),42n,body);
 });
 test('revised syntax rejects invalid shapes and separately fences unsupported recursive products',()=>{
   for(const [body,error] of [
-    ['const r={}; return 0;',/E_EMPTY_AGGREGATE/],
-    ['const r=(a=1); return 0;',/E_RECORD_CONTEXT/],
-    ['const r=(a:1,b=2); return 0;',/E_LITERAL_KIND/],
+    ['const t=(1,2); return 0;',/E_TUPLE_CONTEXT/],
     ['const r=(a:1,b:=2); return 0;',/E_LITERAL_KIND/],
     ['const r={"a":1,a:=2}; return 0;',/E_DUPLICATE_FIELD/],
     ['const r={"a-b":1}; return 0;',/E_RECORD_LABEL/],
@@ -204,11 +202,10 @@ test('empty product kind and exact shape cannot be silently changed',()=>{
     ['const Record<infer R> r=(); const Record<R> s={a:1}; return 0;',/E_TYPE_MISMATCH/],
     ['const Tuple<infer T> t=(1,2); const Tuple<T> u=(); return 0;',/E_TYPE_MISMATCH/],
     ['const t=(); const r={...t,a:42}; return r.a;',/E_RECORD_SPREAD/],
-    ['const t=(); return t[0];',/E_NO_FIELD/],
+    ['const t=(||); return t[0];',/E_NO_FIELD/],
     ['const Record r=(); return r.a;',/E_NO_FIELD/],
     ['const Record r=(); return r[0];',/expected/],
-    ['const t=(); return t.a;',/expected/],
-    ['const r={}; return 0;',/E_EMPTY_AGGREGATE/],
+    ['const t=(||); return t.a;',/expected/],
     ['const struct s={}; return 0;',/E_EMPTY_AGGREGATE/],
     ['const t=(); const Record r=t; return 0;',/expected/]
   ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
@@ -228,3 +225,35 @@ test('untyped grouped scalar remains scalar and is not implicitly wrapped',async
   assert.throws(()=>compileToIR('pub fnc main():int{const x=(42);return x[0];}'));
   assert.throws(()=>compileToIR('pub fnc main():int{const x=(42);const Tuple t=x;return 0;}'));
 });
+
+ test('v3 local literals distinguish Unit, empty Tuple and empty Record',async()=>{
+  for(const body of [
+    'const u=(); const v=(.); const t=(||); const r={}; const s=r with {x:42}; return s.x;',
+    'const t=(|42|); return t[0];',
+    'const t=(|40,2|); return t[0]+t[1];',
+    'const foo=7; const r=(foo=42); return r.foo+foo-7;',
+    'const r=("foo"=42); return r.foo;',
+    'const r=(foo:40,bar=2); return r.foo+r.bar;',
+    'const Tuple t=[40,2]; return t[0]+t[1];',
+    'const Tuple t=|40,2|; return t[0]+t[1];',
+    'const Tuple t=([40,2]); return t[0]+t[1];',
+    'const Tuple t=(|40,2|); return t[0]+t[1];',
+    'const Tuple t=||; const Tuple s=[]; return 42;',
+    'const Record<infer T> r={a:(.),b:42}; const Record<T> s={a:(),b:42}; return s.b;',
+  ])assert.equal(await run(body),42n,body);
+ });
+ test('v3 typed shape boundaries reject instead of reinterpreting explicit Unit',()=>{
+  for(const body of [
+    'const t=(1,2); return 0;',
+    'const t=(1,); return 0;',
+    'const u=(); const () as t=u; return 0;',
+    'const u=(.); const () as t=u; return 0;',
+    'const Record r=(.); return 0;',
+    'const Tuple t=(.); return 0;',
+    'const r=(foo=1,"foo"=2); return 0;',
+    'const r=("foo-bar"=1); return 0;',
+    'const r=(foo=1,2); return 0;',
+    'const t=(|1,,2|); return 0;',
+    'const t=(|1,2); return 0;',
+  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
+ });
