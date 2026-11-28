@@ -128,7 +128,7 @@ function lex(src) {
       add(literal.kind,literal,loc);
     }else if(src.startsWith('.(',i)||src.startsWith('.{',i)){add('sym',src.slice(i,i+2),loc);advance();advance();}
     else if(src.startsWith('...',i)){add('sym','...',loc);advance();advance();advance();}
-    else if(src.startsWith('->',i)||src.startsWith('<-',i)||src.startsWith('::',i)||src.startsWith(':=',i)){add('sym',src.slice(i,i+2),loc);advance();advance();}
+    else if(src.startsWith('->',i)||src.startsWith('=>',i)||src.startsWith('<-',i)||src.startsWith('::',i)||src.startsWith(':=',i)){add('sym',src.slice(i,i+2),loc);advance();advance();}
     else if(src[i]==='%')throw new CompileError("'%' is reserved and is not AttoLang source syntax; use Integer.rem(a, b) or Integer.mod(a, b)",loc);
     else if(src[i]==='^')throw new CompileError(src.startsWith('^^',i)?"'^^' is reserved and is not AttoLang source syntax; use Xor(a, b)":"'^' is reserved and is not AttoLang source syntax; use Integer.bitXor(a, b)",loc);
     else if('(){}[]:,;+-*/=.!<>@•|'.includes(src[i])){add('sym',src[i],loc);advance();}
@@ -407,7 +407,11 @@ class Parser {
       if(token.kind!=='string'||!token.value.raw.startsWith('"'))throw new CompileError('E_MAP_SUBTYPE_KEY: plain double-quoted string required',token);
       const key=this.readStaticPairKey();
       if(keys.has(key))throw new CompileError('E_MAP_SUBTYPE_KEY: duplicate key',token);
-      keys.add(key);this.expect(':');
+      keys.add(key);
+      // This existing scalar Map admission proves only static keys, integer
+      // payloads and cardinality. Both Entry arrows preserve that subset;
+      // quoted-colon compatibility remains, and no generic Entry ABI is added.
+      if(!this.match(':')&&!this.match('->'))this.expect('=>');
       const field=this.readAggregateScalar(params,false);
       if(field.type!=='int')throw new CompileError('E_MAP_SUBTYPE_VALUE: integer literal required',at);
       if(!this.match(','))break;
@@ -583,7 +587,10 @@ class Parser {
       this.aggregateConst(params);return;
     }
     const nominal=this.nominalRecords.get(next);
-    if(nominal?.kind==='map'||(next==='Map'&&[...this.nominalRecords.values()].some(d=>d.kind==='map'))){this.localMap(params,nominal);return;}
+    const scalarMapType=next==='Map'&&this.ts[this.pos+2]?.value==='<'&&
+      ['String','string'].includes(this.ts[this.pos+3]?.value)&&this.ts[this.pos+4]?.value===','&&
+      this.ts[this.pos+5]?.value==='int'&&this.ts[this.pos+6]?.value==='>';
+    if(nominal?.kind==='map'||scalarMapType||(next==='Map'&&[...this.nominalRecords.values()].some(d=>d.kind==='map'))){this.localMap(params,nominal);return;}
     if(nominal){
       this.expect('const');this.expect(next);
       const name=this.aggregateIdentifier();
