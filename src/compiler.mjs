@@ -778,12 +778,13 @@ class Parser {
     }else this.expect('(');
     const fields=new Map(base?.fields), explicit=new Set(), spreadConflicts=new Set();
     let entryCount=0;
-    if(base&&open!=='{')throw new CompileError('E_RECORD_SPREAD: with requires braces',at);
+    const braceRecord=kind==='Record'&&(open==='{'||open==='.{');
+    if(base&&!braceRecord)throw new CompileError('E_RECORD_SPREAD: with requires braces',at);
     if(this.peek().value===close && kind==='struct')
       throw new CompileError('E_EMPTY_AGGREGATE: empty Struct not admitted in scalar profile',at);
     while(this.peek().value!==close){
       if(++entryCount>64)throw new CompileError('aggregate entry limit',this.peek());
-      if(kind==='Record'&&open==='{'&&this.match('...')){
+      if(braceRecord&&this.match('...')){
         if(depth>0)throw new CompileError('E_RECORD_SPREAD: nested spread not admitted in scalar profile',at);
         if(nominal)throw new CompileError('E_RECORD_SUBTYPE_LITERAL: spread into nominal Record not admitted',at);
         const source=this.readConstRecordOperand();
@@ -836,7 +837,7 @@ class Parser {
       if(fields.size>64)throw new CompileError('aggregate field limit',this.peek());
       if(!this.match(',')){
         // Only a complete inline Pair entry may use a newline separator.
-        if(open==='{'&&pairEntry&&this.peek().kind==='id'&&this.peek().line>this.ts[this.pos-1].endLine)continue;
+        if(braceRecord&&pairEntry&&this.peek().kind==='id'&&this.peek().line>this.ts[this.pos-1].endLine)continue;
         break;
       }
       if(this.peek().value===close)break;
