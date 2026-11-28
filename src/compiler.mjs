@@ -661,7 +661,7 @@ class Parser {
     this.pos++;
     return this.checkRecordKey(key,token);
   }
-  readRecordKeyOperand() {
+  readRecordKeyAtom() {
     const token=this.peek();
     if(token.kind==='string'||token.kind==='template')return this.readRecordKeyLiteral();
     if(token.kind==='id'){
@@ -670,6 +670,15 @@ class Parser {
       return this.checkRecordKey(key,token);
     }
     throw new CompileError('E_RECORD_KEY_TYPE: const string operand required',token);
+  }
+  readRecordKeyOperand() {
+    const at=this.peek();
+    let key=this.readRecordKeyAtom(), terms=1;
+    while(this.match('+')){
+      if(++terms>64)throw new CompileError('E_RECORD_KEY_DOMAIN: too many key terms',at);
+      key=this.checkRecordKey(key+this.readRecordKeyAtom(),at);
+    }
+    return key;
   }
   readStaticPairKey(){
     const token=this.peek();
@@ -798,17 +807,18 @@ class Parser {
       const capture=colonCapture||(marker&&this.peek().kind==='id'&&
         [',',close].includes(this.ts[this.pos+1]?.value));
       const quotedField=['string','template'].includes(this.peek().kind);
-      const computedField=explicitDot&&this.peek().value==='[';
+      const computedField=(explicitDot||marker)&&!capture&&this.peek().value==='[';
       let key;
       if(kind==='Tuple')key=String(fields.size);
       else if(computedField){
+        const label=this.peek();
         this.expect('[');key=this.readRecordKeyOperand();this.expect(']');
+        if(marker&&(!isIdentifier(key)||key.length>128||AGGREGATE_RESERVED_WORDS.has(key)||key==='infer'))
+          throw new CompileError('E_RECORD_LABEL: invalid static identifier',label);
       }else if(kind==='Record'&&explicitDot&&quotedField){
         key=this.readRecordKeyLiteral();
       }else if(kind==='Record'&&marker&&quotedField){
         const label=this.peek();
-        if(label.kind==='template'&&label.value.parts.some(p=>p.kind==='interpolation'))
-          throw new CompileError('E_RECORD_KEY_CONST: normalized computed key outside profile',label);
         key=this.readRecordKeyLiteral();
         if(!isIdentifier(key)||key.length>128||AGGREGATE_RESERVED_WORDS.has(key)||key==='infer')
           throw new CompileError('E_RECORD_LABEL: invalid static identifier',label);
