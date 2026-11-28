@@ -80,3 +80,27 @@ test('bounded exhaustive key quote equivalence and exact identity',async()=>{
   }
   assert.equal(unique.length,183);
 });
+
+test('bounded constexpr string concatenation and normalized computed label refinement',async()=>{
+  const prefix='const foo="xyz";const tail="_key";const Record r=';
+  const forms=['(:, xyz_key=42)','(:,[foo+tail]=42)','(:,`${foo}_key`=42)','.{[foo+"_key"]=42}','.{`${foo}_key`=42}'];
+  const baseline=compileToIR(src(prefix+forms[0]+';return r.xyz_key;'));
+  for(const form of forms){
+    const body=prefix+form+';return r.xyz_key;';
+    assert.deepEqual(compileToIR(src(body)),baseline,form);
+    assert.equal(await run(body),42n,form);
+  }
+  assert.equal(await run('const foo="first";const r=.{[foo+" name"]=42};return r[foo+" name"];'),42n);
+  assert.equal(await run('const foo="x";const r=(:,[foo+"y"]:42);return r.xy;'),42n);
+  for(const [body,diagnostic] of [
+    ['const foo="first name";const r=(:,[foo]=1);return 0;',/E_RECORD_LABEL/],
+    ['const foo="first name";const r=(:,`${foo}`=1);return 0;',/E_RECORD_LABEL/],
+    ['const foo="return";const r=(:,[foo]=1);return 0;',/E_RECORD_LABEL/],
+    ['const foo="x";const r=(:,[foo+"y"]=1,xy=2);return 0;',/E_DUPLICATE_FIELD/],
+    ['const foo="x";const r=(:,`${foo}y`=1,[foo+"y"]=2);return 0;',/E_DUPLICATE_FIELD/],
+    ['const foo="x";const r=.{[foo+42]=1};return 0;',/E_RECORD_KEY_TYPE/],
+    ['const foo="x";const r=.{[foo+missing]=1};return 0;',/E_RECORD_KEY_CONST/],
+    ['const r=.{['+Array(65).fill('"a"').join('+')+']=1};return 0;',/E_RECORD_KEY_DOMAIN/],
+    ['const r=.{["'+'a'.repeat(1024)+'"+"x"]=1};return 0;',/E_RECORD_KEY_DOMAIN/],
+  ])assert.throws(()=>compileToIR(src(body)),e=>e instanceof CompileError&&diagnostic.test(e.message),body);
+});
