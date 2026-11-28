@@ -729,6 +729,8 @@ class Parser {
       }
       if(explicit.size>=64)throw new CompileError('aggregate field limit',this.peek());
       const capture=kind!=='Tuple'&&this.match(':');
+      if(capture&&this.peek().kind!=='id')
+        throw new CompileError('E_RECORD_CAPTURE: capture requires a lexical identifier',this.peek());
       let key;
       if(kind==='Tuple')key=String(fields.size);
       else if(kind==='Record'&&this.peek().kind==='string'){
