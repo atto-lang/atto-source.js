@@ -774,6 +774,12 @@ class Parser {
       ['<-','•'].includes(this.tokens[this.i+1]?.value);
     if(!fnc&&!routine&&!returnFirst)fail('unsupported declaration',start,'E_TOPLEVEL');
     if(returnFirst){this.i+=2;}
+    const angleReturn=!returnFirst&&(fnc||routine)&&this.eat('<');
+    let angleType;
+    if(angleReturn){
+      angleType=this.eat('void')?'void':this.valueType(true);
+      this.expect('>');
+    }
     const kind=routine?'routine':'fnc',name=this.name();
     // The program-v2 ESM slice has no once-only, reachability-scoped
     // startup state machine. Never emit init as a normal callable/export.
@@ -797,13 +803,14 @@ class Parser {
     }
     // Bound source-level control flow to explicitly returning value functions;
     // pure void functions may fall through. No general effect lowering yet.
-    let arrow=returnFirst?false:this.eat('->');
-    if(!returnFirst&&!arrow)this.expect(':');
-    let returnType=returnFirst?requestedReturnType:this.eat('void')?'void':this.eat('infer')?'infer':this.valueType(true);
+    const hasPrefix=returnFirst||angleReturn;
+    let arrow=hasPrefix?false:this.eat('->');
+    if(!hasPrefix&&!arrow)this.expect(':');
+    let returnType=angleReturn?angleType:returnFirst?requestedReturnType:this.eat('void')?'void':this.eat('infer')?'infer':this.valueType(true);
     // Post-type arrow is part of the canonical name-first header.
-    if(!returnFirst&&!arrow)arrow=this.eat('->');
-    if(returnFirst && ['->',':'].includes(this.peek().value))
-      fail('return-first callable has a duplicate return annotation',this.peek(),'E_RETURN_ANNOTATION');
+    if(!hasPrefix&&!arrow)arrow=this.eat('->');
+    if(hasPrefix && ['->',':'].includes(this.peek().value))
+      fail('prefix callable has a duplicate return annotation',this.peek(),'E_RETURN_ANNOTATION');
     let throws;
     if(this.eat('throws')){
       this.expect('(');
