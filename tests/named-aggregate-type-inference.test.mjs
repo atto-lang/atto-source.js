@@ -219,3 +219,28 @@ test('closed conversion rejects unsupported values, ambiguous keys, and kind mis
   assert.throws(()=>compileToIR('pub fnc main(int Tuple):int{const t=Tuple.of(a := 1); return 0;}'),/E_PRODUCT_SHADOW/);
   assert.throws(()=>compileToIR('pub fnc main():int{const t=Tuple.of(a := 1); return 0;} fnc Tuple():int{return 1;}'),/E_PRODUCT_SHADOW/);
 });
+
+test('stored Pair inputs and tuple projections retain nominal keys and types',async()=>{
+  for(const body of [
+    'const a:=40; const b:=2; const t=Tuple.of(a,b); const r=t.to_record(); return r.a+r.b;',
+    'const p=Pair.of("five",40); const r=Record.of(p,three:=2); return r.five+r.three;',
+    'const p="a-b":=42; const t=Tuple.of(p); const Pair<int> q=t[0]; return q.value;',
+    'const t=Tuple.of("a" := 40,a:=2); const r=t.to_record(duplicates=#last); return t[0].value+r.a;',
+    'const t=Tuple.of(five:=42,five:=0); const Pair<int> p=t[0]; const r=Record.of(p); return r.five;',
+    'const r=Record.of(five:=42); const t=r.to_tuple(); const Pair<int> p=t[0]; const s=Record.of(p); return s.five;'
+  ])assert.equal(await run(body),42n,body);
+});
+test('Pair projection and conversion fail closed on invalid nominal shape',()=>{
+  for(const [body,error] of [
+    ['const p="a-b":=42; const t=Tuple.of(p); const r=t.to_record(); return 0;',/E_RECORD_KEY/],
+    ['const p="a-b":=42; const r=Record.of(p); return 0;',/E_RECORD_KEY/],
+    ['const t=Tuple.of(a:=1,a:=2); const Pair<int> p=t[2]; return 0;',/E_PAIR_TYPE/],
+    ['const t=Tuple.of(a:=true); const Pair<int> p=t[0]; return 0;',/E_PAIR_TYPE/],
+    ['const t=(42,); const Pair<int> p=t[0]; return 0;',/E_PAIR_TYPE/],
+    ['const r=Record.of(a:=42); const Pair<int> p=r[0]; return 0;',/E_PAIR_TYPE/],
+    ['const p=42; const r=Record.of(p); return 0;',/E_RECORD_KEY/],
+    ['const p={value:42}; const r=Record.of(p); return 0;',/E_RECORD_KEY/],
+    ['const t=Tuple.of(a:=42); const Pair<int> p=t[00]; return 0;',/E_PAIR_TYPE/],
+    ['const p:=42; const Pair<int> q=p[0]; return 0;',/E_PAIR_TYPE/]
+  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
+});
