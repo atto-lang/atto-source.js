@@ -565,6 +565,18 @@ class Parser {
   localConst(params){
     const at=this.peek(), next=this.ts[this.pos+1]?.value;
     if(this.emptyTypedMapAhead()){this.localEmptyTypedMap(params);return;}
+    if(next==='Unit'){
+      this.expect('const');this.expect('Unit');
+      const name=this.aggregateIdentifier();
+      if(params.includes(name)||this.aggregateLocals.has(name)||this.scalarConsts.has(name)||
+         this.aggregateTypes.has(name)||this.nominalRecords.has(name))
+        throw new CompileError('duplicate local binding '+name,at);
+      if(this.aggregateLocals.size+this.scalarConsts.size>=64)throw new CompileError('aggregate binding limit',at);
+      this.expect('=');
+      const unit=this.readAggregateScalar([],false);
+      if(unit.type!=='Unit')throw new CompileError('E_TYPE_MISMATCH: expected Unit',at);
+      this.expect(';');this.scalarConsts.set(name,unit);return;
+    }
     if(['(','{','.(','.{'].includes(next)){this.localDestructureCapture(params);return;}
     if(next==='[')throw new CompileError('E_DESTRUCTURE_ARRAY_UNSUPPORTED: array capture requires typed layout',at);
     if(['Record','Tuple','struct'].includes(next)){
@@ -753,12 +765,13 @@ class Parser {
     this.readAggregateFields(kind,name,alias,binder,params,at,true,base);
   }
   readAggregateFields(kind,name,alias,binder,params,at,allowRuntime,base=null,nominal=null){
-    const fields=this.readAggregateLiteral(kind,params,at,allowRuntime,base,nominal,0);
+    const expected=alias!==null&&!binder?this.aggregateTypes.get(alias):null;
+    if(expected&&expected.kind!==kind)throw new CompileError('E_AGGREGATE_KIND: '+alias,at);
+    const fields=this.readAggregateLiteral(kind,params,at,allowRuntime,base,nominal,0,expected);
     this.expect(';');
-    const shape={kind,fields:new Map([...fields].map(([k,v])=>[k,v.type]))};
-    if(alias!==null&&!binder){
-      const expected=this.aggregateTypes.get(alias);
-      if(expected.kind!==kind)throw new CompileError('E_AGGREGATE_KIND: '+alias,at);
+    const shape={kind,fields:new Map([...fields].map(([k,v])=>[k,v.type])),
+      members:new Map([...fields].map(([k,v])=>[k,{type:v.type,shape:v.shape}]))};
+    if(expected){
       if(expected.fields.size!==shape.fields.size||
           [...expected.fields].some(([k,v])=>shape.fields.get(k)!==v))
         throw new CompileError('E_TYPE_MISMATCH: '+alias,at);
@@ -775,9 +788,20 @@ class Parser {
   // Nested products are closed constexpr metadata, not runtime aggregate
   // allocation. A structural type key includes every nested field name/type;
   // record names are sorted only for shape comparison, not value evaluation.
-  readNestedAggregate(params,allowRuntime,depth){
+  readNestedAggregate(params,allowRuntime,depth,expected=null){
     const at=this.peek(), next=this.ts[this.pos+1]?.value;
-    if(at.value==='{'&&next==='}'){
+    // Context is supplied only by an already resolved structural alias.
+    // Never infer an expected member from an open Record or a value's size.
+    const emptyParens=at.kind==='sym'&&at.value==='('&&next===')';
+    const emptyBraces=at.kind==='sym'&&at.value==='{'&&next==='}';
+    const emptyBrackets=at.kind==='sym'&&at.value==='['&&next===']';
+    const contextualKind=(expected?.type==='Record{}'&&(emptyParens||emptyBraces))?'Record':
+      (expected?.type==='Tuple{}'&&(emptyParens||emptyBrackets))?'Tuple':null;
+    if(contextualKind){
+      this.pos+=2;
+      return {type:expected.type,shape:expected.shape,aggregate:{kind:contextualKind,fields:new Map()}};
+    }
+    if(emptyBraces){
       this.expect('{');this.expect('}');
       const map=this.emptyMapMetadata();
       return {type:map.type,aggregate:map};
@@ -786,7 +810,8 @@ class Parser {
       at.value==='.('||at.value==='('&&next==='|'?'Tuple':null;
     if(!kind)return this.readAggregateScalar(params,allowRuntime);
     if(depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: nested product depth limit',at);
-    const fields=this.readAggregateLiteral(kind,[],at,false,null,null,depth+1);
+    const fields=this.readAggregateLiteral(kind,[],at,false,null,null,depth+1,
+      expected?.shape?.kind===kind?expected.shape:null);
     const entries=[...fields];
     if(kind==='Record')entries.sort(([a],[b])=>a<b?-1:a>b?1:0);
     let type=kind+'{';
@@ -795,9 +820,10 @@ class Parser {
       if(type.length>16384)throw new CompileError('E_AGGREGATE_SHAPE_LIMIT',at);
     }
     type+='}';
-    return {type,aggregate:{kind,fields}};
+    const shape={kind,members:new Map(entries.map(([k,v])=>[k,{type:v.type,shape:v.shape}]))};
+    return {type,shape,aggregate:{kind,fields}};
   }
-  readAggregateLiteral(kind,params,at,allowRuntime,base,nominal,depth){
+  readAggregateLiteral(kind,params,at,allowRuntime,base,nominal,depth,expected=null){
     const open=this.peek().value;
     let close=')', tupleOuter=false, explicitTuple=false, explicitRecord=false, groupedBracket=false;
     if(open==='.{'||open==='.('){
@@ -878,7 +904,7 @@ class Parser {
            [',',close].includes(this.ts[this.pos+1]?.value)){
           this.pos++;field={type:'Unit',value:null};
         }else field=nominal||kind==='struct'?this.readAggregateScalar(params,allowRuntime):
-          this.readNestedAggregate(params,allowRuntime,depth);
+          this.readNestedAggregate(params,allowRuntime,depth,expected?.members?.get(key));
       }
       fields.set(key,field);
       if(fields.size>64)throw new CompileError('aggregate field limit',this.peek());
