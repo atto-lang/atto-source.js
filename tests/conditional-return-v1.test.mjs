@@ -38,3 +38,14 @@ test('invalid conditional return programs fail closed',()=>{
     assert.throws(()=>compileProgramV2('pub fnc main(): int { '+body+' }'),/error:/,body);
   }
 });
+
+test('conditional marker and ternary are lexically distinct; actual ESM',async()=>{
+  for(const [body,expected] of [["return true ? 42 : 7;",42],["return? true ? 42 : 0; return 7;",42],["^? false ? 99 : 0; return 42;",42],["return?=[42,99] true ? 42 : 0; return 7;",42],["^?=0 false ? 42 : 0; return 7;",0],["^? true?42:0; return 7;",42],["^?/* comment */ true ? 42 : 0; return 7;",42],["return? false ? 9 : true ? 42 : 0; return 7;",42],["^? false ? 1 / 0 : 42; return 7;",42],["return? true ? 0 : 1 / 0; return 42;",42],["return?=[1,42] false ? 42 : 7; return 42;",42],["return true ? 0 : 42;",0]]){
+    const mod=await guest('pub fnc main(): int { '+body+' }');
+    assert.equal(mod.main(),BigInt(expected),body);
+  }
+});
+test('whitespace and comments never construct a conditional marker',()=>{
+  for(const body of ["return /* gap */ ? true ? 42 : 0; return 1;","^/* gap */? true ? 42 : 0; return 1;","return\n? true ? 42 : 0; return 1;","^\t? true ? 42 : 0; return 1;","return? /* gap */ =42 42; return 1;","^?/* gap */=42 42; return 1;","^? true ? 42; return 1;","return? true ? 42 : false; return 1;","val x = return? 42; return x;","^?= [1,true] true ? 42 : 0; return 1;"])
+    assert.throws(()=>compileProgramV2('pub fnc main(): int { '+body+' }'),/error:/,body);
+});
