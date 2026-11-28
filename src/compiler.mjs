@@ -130,7 +130,7 @@ function lex(src) {
     else if(src.startsWith('->',i)||src.startsWith('<-',i)||src.startsWith('::',i)||src.startsWith(':=',i)){add('sym',src.slice(i,i+2),loc);advance();advance();}
     else if(src[i]==='%')throw new CompileError("'%' is reserved and is not AttoLang source syntax; use Integer.rem(a, b) or Integer.mod(a, b)",loc);
     else if(src[i]==='^')throw new CompileError(src.startsWith('^^',i)?"'^^' is reserved and is not AttoLang source syntax; use Xor(a, b)":"'^' is reserved and is not AttoLang source syntax; use Integer.bitXor(a, b)",loc);
-    else if('(){}[]:,;+-*/=.!<>@•'.includes(src[i])){add('sym',src[i],loc);advance();}
+    else if('(){}[]:,;+-*/=.!<>@•|'.includes(src[i])){add('sym',src[i],loc);advance();}
     else throw new CompileError('unsupported character',loc);
   }
   out.push({kind:'eof',value:'<eof>',line,col});
@@ -295,6 +295,10 @@ class Parser {
   // evaluation, aggregate values or runtime reflection in this bootstrap path.
   readAggregateScalar(params, allowRuntime) {
     const token=this.peek();let type,value;
+    if(token.value==='('&&[')', '.'].includes(this.ts[this.pos+1]?.value)){
+      this.expect('(');this.match('.');this.expect(')');
+      return {type:'Unit',value:null};
+    }
     if(token.kind==='int'||token.value==='-'){
       const negative=this.match('-'), number=this.peek();
       if(number.kind!=='int')throw new CompileError('E_TYPE_INFER_AMBIGUOUS: scalar integer required',number);
@@ -580,7 +584,11 @@ class Parser {
     const open=this.peek().value;
     if(open==='('){
       const first=this.ts[this.pos+1], sep=this.ts[this.pos+2];
-      if(first?.value===')'){
+      if(first?.value===')'||first?.value==='.'){
+        const value=this.readAggregateScalar([],false);
+        this.expect(';');this.scalarConsts.set(name,value);return;
+      }
+      if(first?.value==='|'){
         this.readAggregateFields('Tuple',name,null,false,params,at,false);return;
       }
       if(['id','string'].includes(first?.kind)&&sep?.value===':='){
@@ -606,10 +614,8 @@ class Parser {
         this.expect('(');const value=this.readAggregateScalar([],false);
         this.expect(')');this.expect(';');this.scalarConsts.set(name,value);return;
       }
-      if(first?.value!==':' && sep?.value!==':'){
-        if(sep?.value==='=')throw new CompileError('E_RECORD_CONTEXT: inferred parenthesized Record fields require colon',sep);
-        // Only the existing bounded scalar tuple profile is extended here.
-        this.readAggregateFields('Tuple',name,null,false,params,at,false);return;
+      if(first?.value!==':' && sep?.value!==':' && sep?.value!=='='){
+        throw new CompileError('E_TUPLE_CONTEXT: anonymous tuple requires (|...|)',first);
       }
     }
     if(open==='{'||open==='('||open==='struct'){
@@ -701,14 +707,21 @@ class Parser {
   }
   readAggregateFields(kind,name,alias,binder,params,at,allowRuntime,base=null,nominal=null){
     const open=this.peek().value;
-    if(kind==='struct')this.expect('{');
-    else if(kind==='Record'&&(open==='{'||open==='('))this.pos++;
-    else this.expect('(');
-    const close=open==='{'?'}':')', fields=new Map(base?.fields), explicit=new Set(), spreadConflicts=new Set();
+    let close=')', tupleOuter=false, explicitTuple=false, groupedBracket=false;
+    if(kind==='struct'){this.expect('{');close='}';}
+    else if(kind==='Record'&&(open==='{'||open==='(')){
+      this.pos++;close=open==='{'?'}':')';
+    }else if(kind==='Tuple'){
+      if(this.match('(')){
+        if(this.match('|')){close='|';tupleOuter=true;explicitTuple=true;}
+        else if(allowRuntime&&this.match('[')){close=']';groupedBracket=true;}
+      }else if(allowRuntime&&this.match('['))close=']';
+      else if(allowRuntime&&this.match('|'))close='|';
+      else throw new CompileError('E_TUPLE_CONTEXT: expected tuple literal',at);
+    }else this.expect('(');
+    const fields=new Map(base?.fields), explicit=new Set(), spreadConflicts=new Set();
     let entryCount=0;
     if(base&&open!=='{')throw new CompileError('E_RECORD_SPREAD: with requires braces',at);
-    if(this.peek().value===close && kind==='Record'&&!allowRuntime&&!base)
-      throw new CompileError('E_EMPTY_AGGREGATE: untyped empty braces are ambiguous',at);
     if(this.peek().value===close && kind==='struct')
       throw new CompileError('E_EMPTY_AGGREGATE: empty Struct not admitted in scalar profile',at);
     while(this.peek().value!==close){
@@ -751,7 +764,7 @@ class Parser {
         // Struct field grammar and positional Tuple grammar unchanged.
         if(kind==='Record'){
           if(open==='('&&!allowRuntime){
-            if(!this.match(':'))throw new CompileError('E_LITERAL_KIND: inferred parenthesized Record requires colon fields',this.peek());
+            if(!this.match(':')&&!this.match('='))throw new CompileError('E_LITERAL_KIND: inferred parenthesized Record requires colon or equals fields',this.peek());
           }else if(this.match(':='))pairEntry=true;
           else if(!this.match(':'))this.expect('=');
         }else if(kind==='struct')this.expect(':');
@@ -768,9 +781,11 @@ class Parser {
     }
     // A concrete Tuple declaration supplies context for a singleton without
     // a comma. Uncontextualized scalar grouping never reaches this branch.
-    if(kind==='Tuple'&&!allowRuntime&&fields.size===1&&this.ts[this.pos-1]?.value!==',')
-      throw new CompileError('E_TUPLE_ARITY: singleton tuple requires trailing comma',at);
-    this.expect(close);this.expect(';');
+    if(kind==='Tuple'&&!allowRuntime&&!explicitTuple)
+      throw new CompileError('E_TUPLE_CONTEXT: anonymous tuple requires (|...|)',at);
+    this.expect(close);
+    if(tupleOuter||groupedBracket)this.expect(')');
+    this.expect(';');
     if(spreadConflicts.size)throw new CompileError('E_RECORD_SPREAD: unresolved spread overlap',at);
     const shape={kind,fields:new Map([...fields].map(([k,v])=>[k,v.type]))};
     if(alias!==null&&!binder){
