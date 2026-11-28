@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {compileToIR,compileIR} from '../src/compiler.mjs';
+import {CompileError,compileToIR,compileIR} from '../src/compiler.mjs';
 const src=body=>'pub fnc main(): int { '+body+' }';
 async function run(body){
   const js=compileIR(compileToIR(src(body)));
@@ -14,6 +14,17 @@ test('scalar captures, explicit marker and dot Record preserve field values',asy
   assert.equal(await run('const Record r={}; const a=.{}; const b=(:); return 42;'),42n);
 });
 test('bare capture fragments and duplicate or reflective Pair fields reject',()=>{
-  for(const expr of [':v','{v: :v}','(:,)','(:, :v,v:1)','.{:v,v:1}','.{v:=1}'])
-    assert.throws(()=>compileToIR(src('const v=42; const z='+expr+'; return 0;')),undefined,expr);
+  for(const [expr,diagnostic] of [
+    [':v',/E_TYPE_INFER_AMBIGUOUS/],
+    ['{v: :v}',/E_TYPE_INFER_AMBIGUOUS/],
+    ['(:,)',/E_RECORD_FIELD/],
+    ['(:, :v,v:1)',/E_DUPLICATE_FIELD/],
+    ['.{:v,v:1}',/E_DUPLICATE_FIELD/],
+    ['.{v:=1}',/E_LITERAL_KIND/],
+    ['.{:missing}',/E_TYPE_INFER_AMBIGUOUS/],
+    ['. {:v}',/expected \(, found \./],
+    ['.{:v,:v}',/E_DUPLICATE_FIELD/],
+    ['(:, :v,:v)',/E_DUPLICATE_FIELD/],
+  ]) assert.throws(()=>compileToIR(src('const v=42; const z='+expr+'; return 0;')),
+    error=>error instanceof CompileError&&diagnostic.test(error.message),expr);
 });
