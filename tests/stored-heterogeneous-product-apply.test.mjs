@@ -12,7 +12,7 @@ test('heterogeneous immutable Tuple and Record preserve typed slots in actual ES
  ['const t=Tuple.of(4,true,2);return choose.apply(t);',42n],
  ['const r=Record.of(b:=2,gate:=false,a:=4);return choose.apply(r);',24n],
  ['const r=Record.of(gate:=true,a:=4,b:=2);return choose.apply(r)+choose.apply(r);',84n],
- ['const b=false;const t=Tuple.of(4,b,2);return choose.apply(t);',24n],
+ ['const bool b=false;const t=Tuple.of(4,b,2);return choose.apply(t);',24n],
  ])assert.equal(await execute(src(body)),want,body);
  const ir=compileToProgramIRV2(src('const t=Tuple.of(4,true,2);return choose.apply(t);'));
  assert.ok(JSON.stringify(ir).includes('"kind":"boolLocal"'));
