@@ -837,7 +837,7 @@ class Parser {
     };
     return visit(record,depth);
   }
-  readNestedAggregate(params,allowRuntime,depth,expected=null,allowPair=true){
+  readNestedAggregate(params,allowRuntime,depth,expected=null,allowPair=true,allowRecordReference=false){
     const at=this.peek(), next=this.ts[this.pos+1]?.value;
     const pairAhead=['id','string'].includes(at.kind)&&next===':=';
     if(pairAhead){
@@ -860,7 +860,7 @@ class Parser {
     }
     // Context is supplied only by an already resolved structural alias.
     // Never infer an expected member from an open Record or a value's size.
-    if(at.kind==='id'&&this.aggregateLocals.get(at.value)?.kind==='Record'&&
+    if(allowRecordReference&&at.kind==='id'&&this.aggregateLocals.get(at.value)?.kind==='Record'&&
        [',','}',')',']','|'].includes(next)){
       const field=this.closedRecordValue(this.aggregateLocals.get(at.value),at,depth);
       this.pos++;
@@ -1012,7 +1012,7 @@ class Parser {
            [',',close].includes(this.ts[this.pos+1]?.value)){
           this.pos++;field={type:'Unit',value:null};
         }else field=nominal||kind==='struct'?this.readAggregateScalar(params,allowRuntime):
-          this.readNestedAggregate(params,allowRuntime,depth,expected?.members?.get(key));
+          this.readNestedAggregate(params,allowRuntime,depth,expected?.members?.get(key),true,kind==='Record');
       }
       fields.set(key,field);
       if(fields.size>64)throw new CompileError('aggregate field limit',this.peek());
