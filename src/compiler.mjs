@@ -728,9 +728,11 @@ class Parser {
         continue;
       }
       if(explicit.size>=64)throw new CompileError('aggregate field limit',this.peek());
-      const capture=kind!=='Tuple'&&this.match(':');
-      if(capture&&this.peek().kind!=='id')
+      const colonCapture=kind!=='Tuple'&&this.match(':');
+      if(colonCapture&&this.peek().kind!=='id')
         throw new CompileError('E_RECORD_CAPTURE: capture requires a lexical identifier',this.peek());
+      const capture=colonCapture||(marker&&this.peek().kind==='id'&&
+        [',',close].includes(this.ts[this.pos+1]?.value));
       let key;
       if(kind==='Tuple')key=String(fields.size);
       else if(kind==='Record'&&this.peek().kind==='string'){

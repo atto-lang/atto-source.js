@@ -32,3 +32,10 @@ test('bare capture fragments and duplicate or reflective Pair fields reject',()=
   ]) assert.throws(()=>compileToIR(src('const v=42; const z='+expr+'; return 0;')),
     error=>error instanceof CompileError&&diagnostic.test(error.message),expr);
 });
+
+test('marked bare capture preserves lexical identity',async()=>{
+  for(const expr of ['(:,v)','(:,v,:w)','(:, :v,w)'])
+    assert.equal(await run('const v=42; const w=2; const r='+expr+'; return r.v;'),42n,expr);
+  for(const expr of ['(:,v,:v)','(:,42)','(:,v.value)','(:,missing)'])
+    assert.throws(()=>compileToIR(src('const v=42; const r='+expr+'; return 0;')),undefined,expr);
+});
