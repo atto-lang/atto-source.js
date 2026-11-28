@@ -710,6 +710,46 @@ class Parser {
     this.readAggregateFields(kind,name,alias,binder,params,at,true,base);
   }
   readAggregateFields(kind,name,alias,binder,params,at,allowRuntime,base=null,nominal=null){
+    const fields=this.readAggregateLiteral(kind,params,at,allowRuntime,base,nominal,0);
+    this.expect(';');
+    const shape={kind,fields:new Map([...fields].map(([k,v])=>[k,v.type]))};
+    if(alias!==null&&!binder){
+      const expected=this.aggregateTypes.get(alias);
+      if(expected.kind!==kind)throw new CompileError('E_AGGREGATE_KIND: '+alias,at);
+      if(expected.fields.size!==shape.fields.size||
+          [...expected.fields].some(([k,v])=>shape.fields.get(k)!==v))
+        throw new CompileError('E_TYPE_MISMATCH: '+alias,at);
+    }
+    if(binder&&alias===name)throw new CompileError('E_DUPLICATE_TYPE: '+alias,at);
+    if(binder)this.aggregateTypes.set(alias,shape);
+    if(nominal){
+      if(fields.size!==nominal.fields.size||[...nominal.fields].some(([key,type])=>fields.get(key)?.type!==type))
+        throw new CompileError('E_RECORD_SUBTYPE_SHAPE: expected exact nominal Record fields',at);
+      this.aggregateLocals.set(name,{kind:'NominalRecord',fields,nominal});return;
+    }
+    this.aggregateLocals.set(name,{kind,fields});
+  }
+  // Nested products are closed constexpr metadata, not runtime aggregate
+  // allocation. A structural type key includes every nested field name/type;
+  // record names are sorted only for shape comparison, not value evaluation.
+  readNestedAggregate(params,allowRuntime,depth){
+    const at=this.peek(), next=this.ts[this.pos+1]?.value;
+    const kind=at.value==='{'&&(next==='|'||next==='}')?'Record':
+      at.value==='('&&next==='|'?'Tuple':null;
+    if(!kind)return this.readAggregateScalar(params,allowRuntime);
+    if(depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: nested product depth limit',at);
+    const fields=this.readAggregateLiteral(kind,[],at,false,null,null,depth+1);
+    const entries=[...fields];
+    if(kind==='Record')entries.sort(([a],[b])=>a<b?-1:a>b?1:0);
+    let type=kind+'{';
+    for(const [key,field] of entries){
+      type+=JSON.stringify(key)+':'+field.type+',';
+      if(type.length>16384)throw new CompileError('E_AGGREGATE_SHAPE_LIMIT',at);
+    }
+    type+='}';
+    return {type,aggregate:{kind,fields}};
+  }
+  readAggregateLiteral(kind,params,at,allowRuntime,base,nominal,depth){
     const open=this.peek().value;
     let close=')', tupleOuter=false, explicitTuple=false, explicitRecord=false, groupedBracket=false;
     if(kind==='struct'){this.expect('{');close='}';}
@@ -735,6 +775,7 @@ class Parser {
     while(this.peek().value!==close){
       if(++entryCount>64)throw new CompileError('aggregate entry limit',this.peek());
       if(kind==='Record'&&open==='{'&&this.match('...')){
+        if(depth>0)throw new CompileError('E_RECORD_SPREAD: nested spread not admitted in scalar profile',at);
         if(nominal)throw new CompileError('E_RECORD_SUBTYPE_LITERAL: spread into nominal Record not admitted',at);
         const source=this.readConstRecordOperand();
         for(const [key,field] of source.fields){
@@ -779,7 +820,8 @@ class Parser {
           }else if(this.match(':='))pairEntry=true;
           else if(!this.match(':'))this.expect('=');
         }else if(kind==='struct')this.expect(':');
-        field=this.readAggregateScalar(params,allowRuntime);
+        field=nominal||kind==='struct'?this.readAggregateScalar(params,allowRuntime):
+          this.readNestedAggregate(params,allowRuntime,depth);
       }
       fields.set(key,field);
       if(fields.size>64)throw new CompileError('aggregate field limit',this.peek());
@@ -797,38 +839,23 @@ class Parser {
     this.expect(close);
     if(tupleOuter||groupedBracket)this.expect(')');
     if(explicitRecord)this.expect('}');
-    this.expect(';');
     if(spreadConflicts.size)throw new CompileError('E_RECORD_SPREAD: unresolved spread overlap',at);
-    const shape={kind,fields:new Map([...fields].map(([k,v])=>[k,v.type]))};
-    if(alias!==null&&!binder){
-      const expected=this.aggregateTypes.get(alias);
-      if(expected.kind!==kind)throw new CompileError('E_AGGREGATE_KIND: '+alias,at);
-      if(expected.fields.size!==shape.fields.size||
-          [...expected.fields].some(([k,v])=>shape.fields.get(k)!==v))
-        throw new CompileError('E_TYPE_MISMATCH: '+alias,at);
-    }
-    if(binder&&alias===name)throw new CompileError('E_DUPLICATE_TYPE: '+alias,at);
-    if(binder)this.aggregateTypes.set(alias,shape);
-    if(nominal){
-      if(fields.size!==nominal.fields.size||[...nominal.fields].some(([key,type])=>fields.get(key)?.type!==type))
-        throw new CompileError('E_RECORD_SUBTYPE_SHAPE: expected exact nominal Record fields',at);
-      this.aggregateLocals.set(name,{kind:'NominalRecord',fields,nominal});return;
-    }
-    this.aggregateLocals.set(name,{kind,fields});
+    return fields;
   }
-  aggregateProjection(){
-    const at=this.peek(), aggregate=this.aggregateLocals.get(at.value);
-    this.pos++;
-    let key;
+  readAggregateProjectionKey(aggregate){
     if(aggregate.kind==='Tuple'){
       this.expect('[');
       const index=this.peek();
       if(index.kind!=='int'||!/^(0|[1-9][0-9]*)$/.test(index.value))
         throw new CompileError('tuple projection requires a static index',index);
-      key=index.value;this.pos++;this.expect(']');
-    }else{
-      this.expect('.');key=this.aggregateIdentifier();
+      this.pos++;this.expect(']');return index.value;
     }
+    this.expect('.');return this.aggregateIdentifier();
+  }
+  aggregateProjection(){
+    const at=this.peek(), aggregate=this.aggregateLocals.get(at.value);
+    this.pos++;
+    let key=this.readAggregateProjectionKey(aggregate);
     if(aggregate.kind==='ScalarMap'){
       if(key==='size'){this.expect('(');this.expect(')');return {...aggregate.mapSize};}
       const method=aggregate.nominal?.methods.get(key);
@@ -863,8 +890,13 @@ class Parser {
       if(count!==method.arity)throw new CompileError('E_RECORD_SUBTYPE_ARITY: missing arguments',at);
       return {kind:'call',name:method.target,args};
     }
-    const field=aggregate.fields.get(key);
+    let field=aggregate.fields.get(key);
     if(!field)throw new CompileError('E_NO_FIELD: '+key,at);
+    while(field.aggregate){
+      key=this.readAggregateProjectionKey(field.aggregate);
+      field=field.aggregate.fields.get(key);
+      if(!field)throw new CompileError('E_NO_FIELD: '+key,at);
+    }
     if(field.type!=='int')throw new CompileError('JS scalar aggregate profile supports only int projections',at);
     return typeof field.value==='bigint' ? {kind:'int',n:field.value} : {...field.value};
   }
