@@ -1,0 +1,31 @@
+name: Explicit Record constexpr string keys JS guest
+on:
+  pull_request:
+    paths:
+      - 'src/compiler.mjs'
+      - 'src/string-literal-syntax.mjs'
+      - 'tests/explicit-record-constexpr-keys.test.mjs'
+      - '.github/workflows/explicit-record-constexpr-keys.yml'
+permissions:
+  contents: read
+jobs:
+  scalar-guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify source and execute actual JS guests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          git log -1 --format='%H %T'
+          node --test tests/explicit-record-constexpr-keys.test.mjs tests/colon-capture-record-marker.test.mjs tests/named-aggregate-type-inference.test.mjs
