@@ -1788,6 +1788,21 @@ class Parser {
     while(!this.eat('}')){
       if(steps.length>=64)fail('E_SYNC_TASK_PROFILE: task statement budget',this.peek());
       if(tail!==null)fail('E_SYNC_TASK_PROFILE: unreachable task statement',this.peek());
+      if(this.peek().value==='if'||(this.peek().value==='do'&&this.tokens[this.i+1]?.value==='if')){
+        // Terminal read-only branch sequence. Use the established function
+        // statement parser but reject any effect/mutation before lowering.
+        if(!explicit||scalarOnly||steps.some(x=>x.kind!=='bind'||x.taskRebind))
+          fail('E_INLINE_TASK: branching requires explicit read-only task',this.peek());
+        const stmts=this.statementSequence(['}'],1);
+        const admit=ss=>{for(const st of ss){
+          if(st.kind==='return')continue;
+          if(st.kind==='branch'){admit(st.yes);admit(st.no);continue;}
+          fail('E_INLINE_TASK: branch admits only returns and read-only conditionals',this.peek());
+        }};
+        admit(stmts);
+        if(!this.returnsOnAllPaths(stmts))fail('E_INLINE_TASK: branch requires explicit return on every path',this.peek());
+        tail=this.lowerStatements(stmts,null);continue;
+      }
       if(this.eat('return')||this.eat('^')){tail=this.expression();this.expect(';');continue;}
       if(this.peek().value==='val'||this.peek().value==='let'){
         const mutable=this.eat('let');if(!mutable)this.expect('val');this.expect('int');
@@ -1824,9 +1839,10 @@ class Parser {
     const pure=(e,d=0)=>{
       if(d>MAX_DEPTH)fail('E_TASK_UNSUPPORTED: task expression depth');
       switch(e.kind){
-        case 'int':case 'variable':return true;
-        case 'inlineScalarTask':case 'neg':return pure(e.inner,d+1);
-        case 'binary':return pure(e.left,d+1)&&pure(e.right,d+1);
+        case 'int':case 'bool':case 'variable':return true;
+        case 'inlineScalarTask':case 'neg':case 'not':return pure(e.inner,d+1);
+        case 'binary':case 'compare':return pure(e.left,d+1)&&pure(e.right,d+1);
+        case 'if':return pure(e.condition,d+1)&&pure(e.yes,d+1)&&pure(e.no,d+1);
         case 'local':return pure(e.init,d+1)&&pure(e.body,d+1);
         default:return false;
       }
@@ -2619,9 +2635,10 @@ function resolveProgram(parsed) {
         const admit=(e,d=0)=>{
           if(d>MAX_DEPTH)fail('E_TASK_UNSUPPORTED: task expression depth');
           switch(e.kind){
-            case 'int':case 'variable':return;
-            case 'inlineScalarTask':case 'neg':admit(e.inner,d+1);return;
-            case 'binary':admit(e.left,d+1);admit(e.right,d+1);return;
+            case 'int':case 'bool':case 'variable':return;
+            case 'inlineScalarTask':case 'neg':case 'not':admit(e.inner,d+1);return;
+            case 'binary':case 'compare':admit(e.left,d+1);admit(e.right,d+1);return;
+            case 'if':admit(e.condition,d+1);admit(e.yes,d+1);admit(e.no,d+1);return;
             case 'local':admit(e.init,d+1);admit(e.body,d+1);return;
             default:fail('E_TASK_UNSUPPORTED: inline scalar task cannot admit '+e.kind);
           }
