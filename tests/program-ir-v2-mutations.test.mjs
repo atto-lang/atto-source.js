@@ -15,7 +15,7 @@ const lit=()=>({kind:'int',value:'1'});
 const arm=value=>({value,body:lit()});
 const cases=[
  x=>{x.schemaVersion=999;},
- x=>{x.sourceNamespace='bad.dotted';},
+ x=>{x.sourceNamespace='bad..dotted';},
  x=>{x.modules.push('math');},
  x=>{x.modules[0]='bad.name';},
  x=>{x.badProperty=true;},
