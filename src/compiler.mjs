@@ -320,30 +320,6 @@ class Parser {
     }else throw new CompileError('E_TYPE_INFER_AMBIGUOUS: literal or immutable int parameter required',token);
     return {type,value};
   }
-  // Closed immutable arrays in structural Records. Compiler metadata only.
-  readStaticRecordArray(params,allowRuntime,budget,depth=0){
-    const at=this.peek();
-    if(depth>=23||--budget.left<0)throw new CompileError('E_AGGREGATE_DEPTH: static array budget',at);
-    this.expect('[');
-    const items=[];
-    if(this.peek().value===']')throw new CompileError('E_TYPE_INFER_AMBIGUOUS: empty Record array requires element type',at);
-    let element=null;
-    do{
-      if(items.length>=64||--budget.left<0)throw new CompileError('E_SOURCE_LIMIT: static Record array budget',at);
-      const field=this.peek().value==='['
-        ?this.readStaticRecordArray(params,allowRuntime,budget,depth+1)
-        :this.readAggregateScalar(params,allowRuntime);
-      if(!['int','bool','string','array'].includes(field.type))
-        throw new CompileError('E_TYPE_MISMATCH: unsupported Record array element',at);
-      const type=field.type==='array'?'array:'+field.shape:field.type;
-      if(element!==null&&element!==type)throw new CompileError('E_TYPE_MISMATCH: incompatible Record array elements',at);
-      element=type;items.push(field);
-      if(!this.match(','))break;
-      if(this.peek().value===']')break;
-    }while(true);
-    this.expect(']');
-    return {type:'array',shape:element,items};
-  }
   // Bounded source-local nominal Record declarations. All fields are immutable
   // i64 slots; methods lower to private scalar IR functions with explicit slots.
   // No aggregate ABI, allocation claim, mutation, generic or Map subclass yet.
@@ -858,8 +834,47 @@ class Parser {
   recordCaptureField(key,at){
     const row=this.aggregateLocals.get(key);
     if(row?.kind!=='Record')return undefined;
-    const shape=this.checkedRecordShape(row.fields,at);
-    return {type:'record',value:row,shape:JSON.stringify(shape)};
+    this.checkedRecordShape(row.fields,at);
+    return {type:'record',value:row,shape:this.staticRecordShape(row.fields)};
+  }
+  // Static-only aggregate tree. A length-framed descriptor avoids recursive
+  // escaping amplification; leaves are constants or immutable parameter reads.
+  staticFieldType(field){
+    return field.type==='record'?'record:'+field.shape:
+      field.type==='array'?'array:'+field.shape:field.type;
+  }
+  staticRecordShape(fields){
+    const entries=[...fields].sort(([a],[b])=>a<b?-1:a>b?1:0);
+    const frame=x=>x.length+':'+x;
+    return 'R'+entries.length+':'+entries.map(([k,v])=>frame(k)+frame(this.staticFieldType(v))).join('');
+  }
+  readRecordTreeValue(params,allowRuntime,depth,budget){
+    const at=this.peek();
+    if(depth>32||--budget.left<0)throw new CompileError('E_SOURCE_LIMIT: Record value nesting limit or tree budget',at);
+    if(at.value==='['){
+      if(depth>=23)throw new CompileError('E_AGGREGATE_DEPTH: static array nesting limit',at);
+      this.pos++;
+      const items=[];
+      if(this.peek().value===']')throw new CompileError('E_TYPE_INFER_AMBIGUOUS: empty Record array needs element type',at);
+      do{
+        if(items.length>=64)throw new CompileError('E_SOURCE_LIMIT: Record array element limit',at);
+        items.push(this.readRecordTreeValue(params,allowRuntime,depth+1,budget));
+        if(!this.match(','))break;
+        if(this.peek().value===']')break;
+      }while(true);
+      this.expect(']');
+      const types=new Set(items.map(x=>this.staticFieldType(x)));
+      if(types.size!==1&&!items.every(x=>x.type==='record'))
+        throw new CompileError('E_TYPE_MISMATCH: incompatible Record array elements',at);
+      const elem=types.size===1?[...types][0]:'OpenRecord';
+      return {type:'array',value:items,shape:elem.length+':'+elem};
+    }
+    if(at.value==='{'||(at.value==='('&&this.ts[this.pos+1]?.kind==='string'&&this.ts[this.pos+2]?.value===':')){
+      const nested=this.readAggregateFields('Record',null,null,false,params,at,allowRuntime,null,null,depth+1,budget);
+      const shape=this.staticRecordShape(nested.fields);
+      return {type:'record',value:nested,shape,inlineTree:true};
+    }
+    return this.readAggregateScalar(params,allowRuntime);
   }
   readConstRecordOperand(){
     const at=this.peek(),name=this.aggregateIdentifier();
@@ -923,7 +938,8 @@ class Parser {
     }
     this.readAggregateFields(kind,name,alias,binder,params,at,true,base);
   }
-  readAggregateFields(kind,name,alias,binder,params,at,allowRuntime,base=null,nominal=null){
+  readAggregateFields(kind,name,alias,binder,params,at,allowRuntime,base=null,nominal=null,depth=0,budget={left:4096}){
+    if(depth>32||--budget.left<0)throw new CompileError('E_SOURCE_LIMIT: Record value nesting limit or tree budget',at);
     const dot=this.peek(),brace=this.ts[this.pos+1];
     const explicitDot=kind==='Record'&&dot.value==='.'&&brace?.value==='{'&&
       dot.line===brace.line&&dot.col+1===brace.col;
@@ -937,7 +953,6 @@ class Parser {
     else this.expect('(');
     const close=open==='{'?'}':')', fields=new Map(base?.fields), explicit=new Set(), spreadConflicts=new Set();
     let entryCount=0,marker=false;
-    const arrayBudget={left:4096};
     if(kind==='Record'&&open==='('&&this.peek().value===':'&&
        [')',','].includes(this.ts[this.pos+1]?.value)){
       if(nominal)throw new CompileError('E_AGGREGATE_KIND: explicit Record cannot construct nominal receiver',at);
@@ -953,6 +968,7 @@ class Parser {
     while(this.peek().value!==close){
       if(++entryCount>64)throw new CompileError('aggregate entry limit',this.peek());
       if(kind==='Record'&&open==='{'&&this.match('...')){
+        if(depth)throw new CompileError('E_RECORD_SPREAD: nested spread outside static profile',at);
         if(nominal)throw new CompileError('E_RECORD_SUBTYPE_LITERAL: spread into nominal Record not admitted',at);
         const source=this.readConstRecordOperand();
         for(const [key,field] of source.fields){
@@ -970,6 +986,7 @@ class Parser {
       }
       if(explicit.size>=64)throw new CompileError('aggregate field limit',this.peek());
       const colonCapture=kind!=='Tuple'&&this.match(':');
+      if(depth&&colonCapture)throw new CompileError('E_RECORD_CAPTURE: nested lexical capture outside static tree profile',at);
       if(colonCapture&&this.peek().kind!=='id')
         throw new CompileError('E_RECORD_CAPTURE: capture requires a lexical identifier',this.peek());
       const capture=colonCapture||(marker&&this.peek().kind==='id'&&
@@ -990,6 +1007,10 @@ class Parser {
         key=this.readRecordKeyLiteral();
         if(!isIdentifier(key)||key.length>128||AGGREGATE_RESERVED_WORDS.has(key)||key==='infer')
           throw new CompileError('E_RECORD_LABEL: invalid static identifier',label);
+      }
+      else if(kind==='Record'&&depth&&open==='('){
+        if(this.peek().kind!=='string'||!this.peek().value.raw.startsWith('\"'))throw new CompileError('E_RECORD_LABEL: nested parenthesized keys must be quoted',this.peek());
+        key=this.readRecordKeyLiteral();
       }
       else if(kind==='Record'&&this.peek().kind==='string'){
         const label=this.peek();
@@ -1022,13 +1043,12 @@ class Parser {
         }else if(kind==='struct')this.expect(':');
         const rhs=this.peek();
         const next=this.ts[this.pos+1];
-        if(kind==='Record'&&!nominal&&!pairEntry&&rhs.kind==='id'&&[',',close].includes(next?.value)){
+        if(!depth&&kind==='Record'&&!nominal&&!pairEntry&&rhs.kind==='id'&&[',',close].includes(next?.value)){
           field=this.recordCaptureField(rhs.value,at);
           if(field)this.pos++;
         }
-        if(!field)field=kind==='Record'&&!nominal&&!base&&!pairEntry&&this.peek().value==='['
-          ?this.readStaticRecordArray(params,allowRuntime,arrayBudget)
-          :this.readAggregateScalar(params,allowRuntime);
+        if(!field)field=kind==='Record'&&!nominal&&!pairEntry&&!base
+          ?this.readRecordTreeValue(params,allowRuntime,depth,budget):this.readAggregateScalar(params,allowRuntime);
       }
       fields.set(key,field);
       if(fields.size>64)throw new CompileError('aggregate field limit',this.peek());
@@ -1039,17 +1059,19 @@ class Parser {
       }
       if(this.peek().value===close)break;
     }
-    // A concrete Tuple declaration supplies context for a singleton.
-    // Anonymous scalar grouping is handled separately before aggregate parsing.
+    // Inferred singleton Tuples require a comma. Explicit Tuple context
+    // selects product kind; inferred closed scalar grouping is handled above.
     if(kind==='Tuple'&&!allowRuntime&&fields.size===1&&this.ts[this.pos-1]?.value!==',')
       throw new CompileError('E_TUPLE_ARITY: singleton tuple requires trailing comma',at);
-    this.expect(close);this.expect(';');
+    this.expect(close);if(!depth)this.expect(';');
     if(spreadConflicts.size)throw new CompileError('E_RECORD_SPREAD: unresolved spread overlap',at);
-    if([...fields.values()].some(f=>f.type==='record')){
+    if(depth)return {kind,fields};
+    if([...fields.values()].some(f=>f.type==='record'||f.type==='array')){
       if(nominal||kind!=='Record')throw new CompileError('E_AGGREGATE_KIND: nested Record metadata only in structural Record',at);
-      this.checkedRecordShape(fields,at);
+      // Existing captured Records retain their stricter constexpr validation.
+      this.checkedRecordShape(new Map([...fields].filter(([,field])=>field.type==='record'&&!field.inlineTree)),at);
     }
-    const shape={kind,fields:new Map([...fields].map(([k,v])=>[k,v.type==='record'?'record:'+v.shape:v.type==='array'?'array:'+v.shape:v.type]))};
+    const shape={kind,fields:new Map([...fields].map(([k,v])=>[k,this.staticFieldType(v)]))};
     if(alias!==null&&!binder){
       const expected=this.aggregateTypes.get(alias);
       if(expected.kind!==kind)throw new CompileError('E_AGGREGATE_KIND: '+alias,at);
@@ -1122,18 +1144,19 @@ class Parser {
     }
     let depth=0;
     while(field.type==='record'||field.type==='array'){
-      if(++depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: recursive projection budget',at);
+      if(++depth>64)throw new CompileError('E_AGGREGATE_DEPTH: recursive projection budget',at);
       if(field.type==='array'){
         this.expect('[');
         const index=this.peek();
         if(index.kind!=='int'||!/^(0|[1-9][0-9]*)$/.test(index.value))
-          throw new CompileError('E_ARRAY_INDEX: static nonnegative integer index required',index);
+          throw new CompileError('E_ARRAY_INDEX: aggregate projection requires a static index',index);
         this.pos++;this.expect(']');
         const n=BigInt(index.value);
-        if(n>=BigInt(field.items.length))throw new CompileError('E_ARRAY_BOUNDS: static index outside array',index);
-        field=field.items[Number(n)];
+        if(n>=BigInt(field.value.length))throw new CompileError('E_ARRAY_BOUNDS: Record array index outside bounds',index);
+        field=field.value[Number(n)];
       }else{
-        this.expect('.');key=this.aggregateIdentifier();
+        if(this.match('[')){key=this.readRecordKeyOperand();this.expect(']');}
+        else{this.expect('.');key=this.aggregateIdentifier();}
         field=field.value.fields.get(key);
         if(!field)throw new CompileError('E_NO_FIELD: '+key,at);
       }
