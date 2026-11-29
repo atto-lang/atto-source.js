@@ -848,7 +848,7 @@ class Parser {
   // escaping amplification; leaves are constants or immutable parameter reads.
   staticFieldType(field){
     return field.type==='record'?'record:'+field.shape:
-      field.type==='array'?'array:'+field.shape:field.type;
+      field.type==='array'?'array:'+field.shape:field.type==='tuple'?'tuple:'+field.shape:field.type;
   }
   staticRecordShape(fields){
     const entries=[...fields].sort(([a],[b])=>a<b?-1:a>b?1:0);
@@ -876,7 +876,17 @@ class Parser {
       const elem=types.size===1?[...types][0]:'OpenRecord';
       return {type:'array',value:items,shape:elem.length+':'+elem};
     }
-    if(at.value==='{'||(at.value==='('&&this.ts[this.pos+1]?.kind==='string'&&this.ts[this.pos+2]?.value===':')){
+    const next=this.ts[this.pos+1];
+    const adjacent=at.value==='.'&&at.line===next?.line&&at.col+1===next.col;
+    if(at.value==='('&&next?.value==='.'&&this.ts[this.pos+2]?.value===')'){
+      this.pos+=3;return {type:'unit',value:null};
+    }
+    if((adjacent&&next.value==='(')||(at.value==='('&&next?.value==='|')){
+      const nested=this.readAggregateFields('Tuple',null,null,false,params,at,allowRuntime,null,null,depth+1,budget);
+      const shape=[...nested.fields.values()].map(v=>{const t=this.staticFieldType(v);return t.length+':'+t;}).join('');
+      return {type:'tuple',value:nested,shape};
+    }
+    if(at.value==='{'||(adjacent&&next.value==='{')||(at.value==='('&&next?.kind==='string'&&this.ts[this.pos+2]?.value===':')){
       const nested=this.readAggregateFields('Record',null,null,false,params,at,allowRuntime,null,null,depth+1,budget);
       const shape=this.staticRecordShape(nested.fields);
       return {type:'record',value:nested,shape,inlineTree:true};
@@ -886,7 +896,7 @@ class Parser {
   readConstRecordOperand(){
     const at=this.peek(),name=this.aggregateIdentifier();
     const record=this.aggregateLocals.get(name);
-    if(record?.kind!=='Record'||[...record.fields.values()].some(f=>f.type==='record'||f.type==='array'||f.type==='int'&&typeof f.value!=='bigint'))
+    if(record?.kind!=='Record'||[...record.fields.values()].some(f=>f.type==='record'||f.type==='array'||f.type==='tuple'||f.type==='int'&&typeof f.value!=='bigint'))
       throw new CompileError('E_RECORD_SPREAD: requires an initialized compile-time scalar Record',at);
     return record;
   }
@@ -952,6 +962,8 @@ class Parser {
     const explicitDot=kind==='Record'&&adjacentDot&&brace?.value==='{';
     const tupleDot=kind==='Tuple'&&adjacentDot&&brace?.value==='(';
     const tupleBar=kind==='Tuple'&&dot.value==='('&&brace?.value==='|';
+    const recordBar=kind==='Record'&&dot.value==='{'&&brace?.value==='|';
+    if(recordBar&&(nominal||base))throw new CompileError('E_AGGREGATE_KIND: explicit Record cannot construct nominal or update receiver',dot);
     const explicitTuple=tupleDot||tupleBar;
     if(tupleDot)this.pos++;
     if(explicitDot){
@@ -962,10 +974,10 @@ class Parser {
     if(kind==='struct')this.expect('{');
     else if(kind==='Record'&&(open==='{'||open==='('))this.pos++;
     else this.expect('(');
-    if(tupleBar)this.expect('|');
-    const close=tupleBar?'|':open==='{'?'}':')', fields=new Map(base?.fields), explicit=new Set(), spreadConflicts=new Set();
+    if(tupleBar||recordBar)this.expect('|');
+    const close=tupleBar||recordBar?'|':open==='{'?'}':')', fields=new Map(base?.fields), explicit=new Set(), spreadConflicts=new Set();
     let entryCount=0,marker=false;
-    const braceMarker=kind==='Record'&&open==='{'&&!explicitDot&&this.peek().value===':'&&
+    const braceMarker=kind==='Record'&&open==='{'&&!explicitDot&&!recordBar&&this.peek().value===':'&&
       ['}',','].includes(this.ts[this.pos+1]?.value);
     if(braceMarker&&base)throw new CompileError('E_RECORD_SPREAD: explicit Record marker cannot update receiver',at);
     if(braceMarker||(kind==='Record'&&open==='('&&this.peek().value===':'&&
@@ -976,7 +988,7 @@ class Parser {
         throw new CompileError('E_RECORD_FIELD: expected item after Record marker',this.peek());
     }
     if(base&&open!=='{')throw new CompileError('E_RECORD_SPREAD: with requires braces',at);
-    if(this.peek().value===close && kind==='Record'&&!allowRuntime&&!base&&!explicitDot&&!marker)
+    if(this.peek().value===close && kind==='Record'&&!allowRuntime&&!base&&!explicitDot&&!marker&&!recordBar)
       throw new CompileError('E_EMPTY_AGGREGATE: untyped empty braces are ambiguous',at);
     if(this.peek().value===close && kind==='struct')
       throw new CompileError('E_EMPTY_AGGREGATE: empty Struct not admitted in scalar profile',at);
@@ -1007,7 +1019,7 @@ class Parser {
       const capture=colonCapture||(marker&&this.peek().kind==='id'&&
         [',',close].includes(this.ts[this.pos+1]?.value));
       const quotedField=['string','template'].includes(this.peek().kind);
-      const computedField=(explicitDot||marker)&&!capture&&this.peek().value==='[';
+      const computedField=(explicitDot||marker||recordBar)&&!capture&&this.peek().value==='[';
       let key;
       if(kind==='Tuple')key=String(fields.size);
       else if(computedField){
@@ -1015,7 +1027,7 @@ class Parser {
         this.expect('[');key=this.readRecordKeyOperand();this.expect(']');
         if(marker&&!braceMarker&&(!isIdentifier(key)||key.length>128||AGGREGATE_RESERVED_WORDS.has(key)||key==='infer'))
           throw new CompileError('E_RECORD_LABEL: invalid static identifier',label);
-      }else if(kind==='Record'&&explicitDot&&quotedField){
+      }else if(kind==='Record'&&(explicitDot||recordBar)&&quotedField){
         key=this.readRecordKeyLiteral();
       }else if(braceMarker&&quotedField){
         key=this.readRecordKeyLiteral();
@@ -1049,13 +1061,13 @@ class Parser {
         // Record punctuation is independent of its delimiter. Keep nominal
         // Struct field grammar and positional Tuple grammar unchanged.
         if(kind==='Record'){
-          if(braceMarker&&(quotedField||computedField)){
+          if((braceMarker||recordBar)&&(quotedField||computedField)){
             if(!this.match('=')||this.peek().value==='>')throw new CompileError('E_RECORD_FIELD: marked brace string key requires equals',this.peek());
           }else if(open==='('&&!allowRuntime&&!marker){
             if(!this.match(':')&&(quotedField||!this.match('=')))
               throw new CompileError('E_LITERAL_KIND: inferred parenthesized Record requires identifier colon or equals fields',this.peek());
           }else if(this.match(':=')){
-            if(explicitDot)throw new CompileError('E_LITERAL_KIND: reflective Pair field requires typed lowering',this.peek());
+            if(explicitDot||recordBar)throw new CompileError('E_LITERAL_KIND: reflective Pair field requires typed lowering',this.peek());
             pairEntry=true;
           }
           else if(!this.match(':'))this.expect('=');
@@ -1087,10 +1099,10 @@ class Parser {
     // selects product kind; inferred closed scalar grouping is handled above.
     if(kind==='Tuple'&&!explicitTuple&&!allowRuntime&&fields.size===1&&this.ts[this.pos-1]?.value!==',')
       throw new CompileError('E_TUPLE_ARITY: singleton tuple requires trailing comma',at);
-    this.expect(close);if(tupleBar)this.expect(')');if(!depth)this.expect(';');
+    this.expect(close);if(tupleBar)this.expect(')');if(recordBar)this.expect('}');if(!depth)this.expect(';');
     if(spreadConflicts.size)throw new CompileError('E_RECORD_SPREAD: unresolved spread overlap',at);
     if(depth)return {kind,fields};
-    if([...fields.values()].some(f=>f.type==='record'||f.type==='array')){
+    if([...fields.values()].some(f=>f.type==='record'||f.type==='array'||f.type==='tuple')){
       if(nominal||kind!=='Record')throw new CompileError('E_AGGREGATE_KIND: nested Record metadata only in structural Record',at);
       // Existing captured Records retain their stricter constexpr validation.
       this.checkedRecordShape(new Map([...fields].filter(([,field])=>field.type==='record'&&!field.inlineTree)),at);
@@ -1167,17 +1179,18 @@ class Parser {
       this.expect('.');this.expect('value');field=field.payload;
     }
     let depth=0;
-    while(field.type==='record'||field.type==='array'){
+    while(field.type==='record'||field.type==='array'||field.type==='tuple'){
       if(++depth>64)throw new CompileError('E_AGGREGATE_DEPTH: recursive projection budget',at);
-      if(field.type==='array'){
+      if(field.type==='array'||field.type==='tuple'){
         this.expect('[');
         const index=this.peek();
         if(index.kind!=='int'||!/^(0|[1-9][0-9]*)$/.test(index.value))
           throw new CompileError('E_ARRAY_INDEX: aggregate projection requires a static index',index);
         this.pos++;this.expect(']');
         const n=BigInt(index.value);
-        if(n>=BigInt(field.value.length))throw new CompileError('E_ARRAY_BOUNDS: Record array index outside bounds',index);
-        field=field.value[Number(n)];
+        const length=field.type==='array'?field.value.length:field.value.fields.size;
+        if(n>=BigInt(length))throw new CompileError('E_ARRAY_BOUNDS: static aggregate index outside bounds',index);
+        field=field.type==='array'?field.value[Number(n)]:field.value.fields.get(String(n));
       }else{
         if(this.match('[')){key=this.readRecordKeyOperand();this.expect(']');}
         else{this.expect('.');key=this.aggregateIdentifier();}
