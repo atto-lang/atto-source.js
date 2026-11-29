@@ -1361,6 +1361,11 @@ class Parser {
     if (this.eat('use')) {
       this.expect('namespace');
       namespace = this.name();
+      let segments=1;
+      while(this.eat('.')) {
+        if(++segments>8)fail('namespace component budget exceeded',this.peek());
+        namespace+='.'+this.name();
+      }
       this.expect(';');
     } else if (this.eat('namespace')) {
       namespace = this.name();
