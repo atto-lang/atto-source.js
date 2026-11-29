@@ -109,3 +109,43 @@ test('a correctly pinned artifact with wrong declared arity fails namespace admi
  await writeFile(join(a.expect.directory,'manifest.json'),raw);
  await assert.rejects(loadTrustedNodePackage({...a.expect,expectedManifestSha256:hash(raw),expectedModuleSha256:hash(module)}),/arity differs/);
 }));
+
+import {spawnSync} from 'node:child_process';
+import {pathToFileURL} from 'node:url';
+
+test('same source bytes and declared compiler produce byte-identical packages across directories',()=>scratch(async dir=>{
+  const code='pub fnc main(): int { return 42; }';
+  for(const schemaVersion of [1,2]){
+    const a=await build(dir,'repro-a-'+schemaVersion,code,schemaVersion);
+    const b=await build(dir,'repro-b-'+schemaVersion,code,schemaVersion);
+    for(const name of ['module.mjs','manifest.json']){
+      assert.deepEqual(await readFile(join(a.expect.directory,name)),await readFile(join(b.expect.directory,name)),name);
+    }
+    assert.equal(a.m.sourceSha256,hash(code));
+    assert.deepEqual(a.m,b.m);
+  }
+}));
+
+test('source byte identity is distinct from scalar interface identity',()=>scratch(async dir=>{
+  const code='pub fnc main(): int { return 42; }';
+  const a=await build(dir,'lf',code+'\n');
+  const b=await build(dir,'crlf',code+'\r\n');
+  assert.equal(a.m.sourceSha256,hash(code+'\n'));
+  assert.equal(b.m.sourceSha256,hash(code+'\r\n'));
+  assert.notEqual(a.m.sourceSha256,b.m.sourceSha256);
+  assert.equal(a.m.interfaceSha256,b.m.interfaceSha256);
+}));
+
+test('compiler-produced scalar ESM runs alone in a fresh Node process',()=>scratch(async dir=>{
+  const a=await build(dir,'compile','pub fnc main(): int { return 42; }');
+  const runtime=await mkdtemp(join(dir,'runtime-'));
+  const modulePath=join(runtime,'module.mjs');
+  await writeFile(modulePath,await readFile(join(a.expect.directory,'module.mjs')),{flag:'wx'});
+  // No compiler, loader, source or manifest is copied into the runtime directory.
+  const child=spawnSync(process.execPath,['--input-type=module','-e',
+    'const m=await import(process.argv[1]); if(m.main()!==42n) process.exit(1);',
+    pathToFileURL(modulePath).href],{cwd:runtime,encoding:'utf8',timeout:10000,env:{}});
+  assert.ifError(child.error);
+  assert.equal(child.signal,null);
+  assert.equal(child.status,0,child.stderr);
+}));
