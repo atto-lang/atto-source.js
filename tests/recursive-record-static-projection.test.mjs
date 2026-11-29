@@ -20,7 +20,7 @@ test('nested immutable Record array projections compile and execute generated sc
 test('recursive projections fail before artifact for missing fields, bounds, unproven indexes and shape mismatch',()=>{
   for(const [body,diagnostic] of [
     ['const Record r={x:[{a:1},{b:2}]};return r.x[1].a;',/E_NO_FIELD/],
-    ['const Record r={x:[1,2,3]};return r.x[3];',/E_BOUNDS/],
+    ['const Record r={x:[1,2,3]};return r.x[3];',/E_ARRAY_BOUNDS/],
     ['const Record r={x:[1,2,3]};return r.x[n];',/static index/],
     ['const Record r={x:[1,true]};return 0;',/E_TYPE_MISMATCH/],
     ['const Record r={x:[]};return 0;',/E_TYPE_INFER_AMBIGUOUS/],
@@ -34,8 +34,8 @@ test('recursive projections fail before artifact for missing fields, bounds, unp
 });
 
 test('deep admitted Record array shapes do not amplify descriptor encoding',async()=>{
-  const open='['.repeat(28),close=']'.repeat(28);
-  assert.equal(await run('const Record r={x:'+open+'42'+close+'};return r.x'+'[0]'.repeat(28)+';'),42n);
+  const open='['.repeat(23),close=']'.repeat(23);
+  assert.equal(await run('const Record r={x:'+open+'42'+close+'};return r.x'+'[0]'.repeat(23)+';'),42n);
 });
 
 test('captured and inline Records share structural shape without permitting runtime capture',async()=>{

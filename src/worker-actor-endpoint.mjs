@@ -54,6 +54,12 @@ export function installWorkerActorEndpoint({subscribe,post}) {
           reply({kind:'result',id:frame.id,ok:true,
             value:frame.reply?response:null});
         }catch(error){
+          // A metered scalar module is permanently exhausted; revoke only its worker.
+          // Do not invoke a guest error code getter when classifying termination.
+          let fuelExhausted=false;
+          try{fuelExhausted=error!==null&&(typeof error==='object'||typeof error==='function')&&Object.getOwnPropertyDescriptor(error,'code')?.value==='ATTO_GUEST_FUEL_EXHAUSTED';}
+          catch{fail('invalid actor handler error');break;}
+          if(fuelExhausted){fail('actor guest execution fuel exhausted');break;}
           if(!terminal){
             try{reply({kind:'result',id:frame.id,ok:false,error:errorText(error)});}
             catch{fail('actor result transport failure');}

@@ -244,3 +244,38 @@ test('Pair projection and conversion fail closed on invalid nominal shape',()=>{
     ['const p:=42; const Pair<int> q=p[0]; return 0;',/E_PAIR_TYPE/]
   ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
 });
+
+test('explicit singleton Tuple context and inferred grouping preserve scalar identity',async()=>{
+  for(const body of [
+    'const Tuple t=(42);return t[0];',
+    'const Tuple t=(42,);return t[0];',
+    'const Tuple<infer T> t=(1);const Tuple<T> u=(42,);return u[0];',
+    'const x=(42);return x;',
+    'const x=(-42);return 0-x;',
+    'const x=42;const y=(x);return y;',
+    'const t=(42,);return t[0];',
+    'const x=(true);return 42;',
+    'const x=("foo");return 42;',
+  ])assert.equal(await run(body),42n,body);
+  for(const body of [
+    'const x=(42);return x[0];',
+    'const Tuple<infer T> t=(1,2);const Tuple<T> u=(42);return 0;',
+    'const x=(unknown);return 0;',
+    'const x=(1+2);return x;',
+    'const x=(1);const x=2;return x;',
+  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
+});
+test('closed singleton aggregate and grouping erase to the scalar artifact',()=>{
+  const source=body=>'pub fnc main():int{'+body+'}';
+  const baseline=compileIR(compileToIR(source('return 42;')));
+  for(const body of [
+    'const Tuple t=(42);return t[0];',
+    'const Tuple t=(42,);return t[0];',
+    'const Tuple<infer T> t=(1);const Tuple<T> u=(42,);return u[0];',
+    'const x=(42);return x;',
+    'const x=42;const y=(x);return y;',
+    'const t=(42,);return t[0];',
+    'const x=(true);return 42;',
+    'const x=("foo");return 42;',
+  ])assert.equal(compileIR(compileToIR(source(body))),baseline,body);
+});

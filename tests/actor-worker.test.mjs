@@ -54,7 +54,7 @@ test('checked i64 overflow carries supervisor-ready actor panic metadata without
     });
     return true;
   });
-  assert.equal((await actor.on_route(message(0))).stdout,'9223372036854775807\n');
+  await assert.rejects(actor.on_route(message(0)),/E_ACTOR_TERMINATED/);
 });
 test('strict actor subset rejects unsupported effects, injections, extra actors and malformed AST',()=>{
   const rejects=[

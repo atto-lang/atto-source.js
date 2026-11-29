@@ -5,6 +5,7 @@ import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
 import {scanStringLiteral} from './string-literal-syntax.mjs';
 import {preflightCoreFutureOwnership} from './core-future-ownership.mjs';
+import {ENTRY_METERING_PRELUDE} from './entry-metering-v1.mjs';
 /** Experimental fail-closed Oreslang scalar-to-ESM compiler. */
 const MAX_BYTES = 262144;
 const I64_MAX = (1n << 63n) - 1n;
@@ -609,8 +610,7 @@ class Parser {
         this.expect(')');this.expect(';');
         this.aggregateLocals.set(name,{kind:'Pair',key,fields:new Map([['value',field]])});return;
       }
-      // Current-main recovery #347/#348: a complete untyped scalar
-      // grouping preserves scalar identity, never a singleton Tuple.
+      // A complete untyped scalar grouping is not a singleton Tuple.
       const negative=first?.kind==='sym'&&first.value==='-';
       const leaf=this.ts[this.pos+(negative?2:1)];
       const end=this.ts[this.pos+(negative?3:2)];
@@ -852,6 +852,7 @@ class Parser {
     const at=this.peek();
     if(depth>32||--budget.left<0)throw new CompileError('E_SOURCE_LIMIT: Record value nesting limit or tree budget',at);
     if(at.value==='['){
+      if(depth>=23)throw new CompileError('E_AGGREGATE_DEPTH: static array nesting limit',at);
       this.pos++;
       const items=[];
       if(this.peek().value===']')throw new CompileError('E_TYPE_INFER_AMBIGUOUS: empty Record array needs element type',at);
@@ -1148,10 +1149,10 @@ class Parser {
         this.expect('[');
         const index=this.peek();
         if(index.kind!=='int'||!/^(0|[1-9][0-9]*)$/.test(index.value))
-          throw new CompileError('aggregate projection requires a static index',index);
+          throw new CompileError('E_ARRAY_INDEX: aggregate projection requires a static index',index);
         this.pos++;this.expect(']');
         const n=BigInt(index.value);
-        if(n>=BigInt(field.value.length))throw new CompileError('E_BOUNDS: Record array index outside bounds',index);
+        if(n>=BigInt(field.value.length))throw new CompileError('E_ARRAY_BOUNDS: Record array index outside bounds',index);
         field=field.value[Number(n)];
       }else{
         if(this.match('[')){key=this.readRecordKeyOperand();this.expect(']');}
@@ -1498,7 +1499,11 @@ export function compileIR(input) {
 }
 // Canonical checked IR includes exact function slots and call target indices.
 // Full source and IR validation precede reuse; exports are rebuilt every time.
-function emitValidated(input,prior) {
+// Metered and trusted emission have distinct memo keys; trusted output is unchanged.
+export function compileIRUntrusted(input) {
+  return emitValidated(input,new Map(),true).code;
+}
+function emitValidated(input,prior,metered=false) {
   const ir = validateScalarIR(input);
   const next=new Map();let emitted=0,reused=0;
   const fns = ir.functions;
@@ -1530,12 +1535,13 @@ function emitValidated(input,prior) {
     '// Oreslang JS scalar subset. Signed i64 wrapping is PROVISIONAL, not proven Java parity.',
     'function _int(v){if(typeof v!=="bigint"||v<-(1n<<63n)||v>(1n<<63n)-1n)throw new TypeError("Oreslang int requires a signed i64 BigInt");return v;}',
   ];
+  if(metered) out.push(...ENTRY_METERING_PRELUDE);
   fns.forEach((f,i) => {
-    const key=JSON.stringify([i,f]);
+    const key=JSON.stringify([metered,i,f]);
     let body=prior.get(key);
     if(body===undefined){
       const params=f.params.map((_,j)=>'_p'+j);
-      body=['function _f'+i+'('+params.join(',')+'){',...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
+      body=['function _f'+i+'('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
       emitted++;
     }else reused++;
     next.set(key,body);out.push(body);
@@ -1557,6 +1563,9 @@ export class IncrementalSession {
 }
 export function compile(source) {
   return compileIR(compileToIR(source));
+}
+export function compileUntrusted(source) {
+  return compileIRUntrusted(compileToIR(source));
 }
 export function check(source) {
   compile(source);

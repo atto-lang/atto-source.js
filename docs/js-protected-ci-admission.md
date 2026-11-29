@@ -122,3 +122,7 @@ References:
 - `.github/private-ci-approved-repositories.txt` has **zero active destination approvals**. Security incident `oreslang-platform-conformance#22` is still open, including its independent resume-approval gate. **NO_TRANSFER** until both governance requirements are actually satisfied; private destination status alone is insufficient.
 - Five clean mainline integrations are under review as #262 (ESM tests), #263 (scheduler cooperation), #264 (this document), #265 (Worker receipt/ownership hardening) and #266 (generation-fence authentication/closure). They have focused local/identity evidence only; the code PRs require exact-head executable tests and independent approvals before merging.
 - Before enabling required checks, first restore one trusted checkout-free CI smoke workflow with an allocated runner and recorded steps, then execute the full required Node 22/Worker/browser matrix, and only then pin the verified check identities. Review of the policy document itself can proceed independently of code execution.
+
+## Historical carrier record
+
+The archived [JS52 candidate](security/legacy-js52-carrier-candidate.json) describes the old repository and remains NO_TRANSFER. It grants no authority for the current public atto-lang repository, activates no private destinations, and cannot substitute for enforced branch protection or fresh review. Current allowlist policy is unchanged.
