@@ -3,7 +3,7 @@
 // caller executable text enters the public portable compiler API.
 // A valid HMAC is not proof of compiler provenance against a malicious signer.
 import {createHash} from 'node:crypto';
-import {SCALAR_CONVERSION_SNAPSHOT} from './scalar-conversion-cache-internal.mjs';
+import {SCALAR_CONVERSION_SNAPSHOT,SCALAR_EMISSION_SNAPSHOT} from './scalar-conversion-cache-internal.mjs';
 import {compileToIR,prepareScalarConsumer,IncrementalSemanticScalarSession} from './compiler.mjs';
 import {emitValidated} from './scalar-emission-internal.mjs';
 import {installationDigest} from './compiler-cache-identity.node.mjs';
@@ -28,6 +28,9 @@ function decodeMemo(bytes){
 // numeric fragment cache. Only authenticated, compiler-produced generations.
 function decodeSymbolicMemo(bytes){
  const entries=parseStrictJsonReport(new TextDecoder('utf-8',{fatal:true}).decode(bytes),LIMIT,'symbolic template generation');
+ return admitSymbolicEntries(entries);
+}
+function admitSymbolicEntries(entries){
  if(!Array.isArray(entries)||entries.length>512)throw Error('E_CACHE_FRAGMENT: invalid symbolic generation');
  const prior=new Map();
  let references=0;
@@ -59,6 +62,9 @@ export function compileCachedRelocatableScalarFragments({root,source,owner,unit,
 // and numeric slots are deliberately absent. Emission uses a fresh memo.
 function decodeConversionSnapshot(bytes){
  const entries=parseStrictJsonReport(new TextDecoder('utf-8',{fatal:true}).decode(bytes),LIMIT,'scalar conversion snapshot');
+ return admitConversionEntries(entries);
+}
+function admitConversionEntries(entries){
  if(!Array.isArray(entries)||entries.length>512)throw Error('E_CACHE_CONVERSION: invalid snapshot');
  const seen=new Set();
  for(const e of entries){
@@ -89,6 +95,50 @@ export function compileCachedSemanticScalar({root,source,owner,unit,expectedComp
  const bytes=Buffer.from(JSON.stringify(session[SCALAR_CONVERSION_SNAPSHOT]()),'utf8');
  let retained=false,admissible=bytes.length<=LIMIT;
  if(admissible){try{decodeConversionSnapshot(bytes);}catch{admissible=false;}}
+ if(admissible){
+   try{
+     if(hit===null||!hit.equals(bytes))store.publish(key,bytes,...auth);
+     retained=true;
+   }catch(e){if(!String(e.message).startsWith('E_CACHE_BUSY:'))throw e;}
+ }
+ return Object.freeze({...result,key,retained});
+}
+// A generation is published once, only after both conversion and emission
+// complete. One bounded authenticated payload, not two independently updated
+// slots. A cache miss (including eviction) never changes compilation semantics.
+// The conversion relation is checked anew; executable templates still require
+// the existing trusted compiler/signer provenance assumption.
+function decodeUnifiedGeneration(bytes){
+ const value=parseStrictJsonReport(new TextDecoder('utf-8',{fatal:true}).decode(bytes),LIMIT,'unified scalar generation');
+ if(!Array.isArray(value)||value.length!==3||value[0]!==1)
+   throw Error('E_CACHE_GENERATION: invalid version or shape');
+ return {conversion:admitConversionEntries(value[1]),emission:admitSymbolicEntries(value[2])};
+}
+const ordered=entries=>entries.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+export function compileCachedUnifiedScalar({root,source,owner,unit,expectedCompilerSha256,
+ scope,ledgerRecord,ledgerPin,master,cold=false,metered=false}={}){
+ if(typeof cold!=='boolean'||typeof metered!=='boolean')throw Error('E_CACHE_INPUT: invalid unified options');
+ const admitted=admitLedgerRecord(scope,ledgerRecord,ledgerPin,master);admitted.fill(0);
+ const compiler=installationDigest('scalar');
+ if(compiler!==expectedCompilerSha256)throw Error('E_CACHE_COMPILER: installation digest mismatch');
+ const key=encodeCacheKey({stage:'scalar-unified-generation-v1',owner,unitKind:'source-unit',unit,compiler,
+   toolchain:hash(JSON.stringify([process.versions,process.platform,process.arch])),
+   target:hash('node-esm'),configuration:hash(metered?'metered-scalar-i64-wrap-v1':'closed-scalar-i64-wrap-v1'),
+   sources:hash('generation-by-verified-conversion-and-symbolic-template-v1'),bindings:hash('no-imports'),generated:null,dependencies:[]});
+ const store=new TrustedArtifactStore(root),auth=[scope,ledgerRecord,ledgerPin,master];
+ const hit=cold?null:store.load(key,...auth);
+ const session=new IncrementalSemanticScalarSession();
+ if(hit!==null){
+   const prior=decodeUnifiedGeneration(hit);
+   session[SCALAR_CONVERSION_SNAPSHOT](prior.conversion);
+   session[SCALAR_EMISSION_SNAPSHOT](prior.emission);
+ }
+ const result=session.build(source,{cold,metered});
+ const bytes=Buffer.from(JSON.stringify([1,
+   ordered(session[SCALAR_CONVERSION_SNAPSHOT]()),
+   ordered(session[SCALAR_EMISSION_SNAPSHOT]())]),'utf8');
+ let retained=false,admissible=bytes.length<=LIMIT;
+ if(admissible){try{decodeUnifiedGeneration(bytes);}catch{admissible=false;}}
  if(admissible){
    try{
      if(hit===null||!hit.equals(bytes))store.publish(key,bytes,...auth);
