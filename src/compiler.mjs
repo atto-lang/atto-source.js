@@ -137,7 +137,7 @@ function lex(src) {
     else if(src.startsWith('->',i)||src.startsWith('<-',i)||src.startsWith('::',i)||src.startsWith(':=',i)){add('sym',src.slice(i,i+2),loc);advance();advance();}
     else if(src[i]==='%')throw new CompileError("'%' is reserved and is not AttoLang source syntax; use Integer.rem(a, b) or Integer.mod(a, b)",loc);
     else if(src[i]==='^')throw new CompileError(src.startsWith('^^',i)?"'^^' is reserved and is not AttoLang source syntax; use Xor(a, b)":"'^' is reserved and is not AttoLang source syntax; use Integer.bitXor(a, b)",loc);
-    else if('(){}[]:,;+-*/=.!<>@•'.includes(src[i])){add('sym',src[i],loc);advance();}
+    else if('(){}[]:,;+-*/=.!<>@•|'.includes(src[i])){add('sym',src[i],loc);advance();}
     else throw new CompileError('unsupported character',loc);
   }
   out.push({kind:'eof',value:'<eof>',line,col});
@@ -595,8 +595,15 @@ class Parser {
       this.expect('with');this.readAggregateFields('Record',name,null,false,params,at,false,base);return;
     }
     const open=this.peek().value;
+    if((open==='.'&&this.ts[this.pos+1]?.value==='(')||(open==='('&&this.ts[this.pos+1]?.value==='|')){
+      this.readAggregateFields('Tuple',name,null,false,params,at,false);return;
+    }
     if(open==='('){
       const first=this.ts[this.pos+1], sep=this.ts[this.pos+2];
+      if(first?.value==='.'&&sep?.value===')'){
+        this.expect('(');this.expect('.');this.expect(')');this.expect(';');
+        this.scalarConsts.set(name,{type:'unit',value:null});return;
+      }
       if(first?.value===')'){
         this.readAggregateFields('Tuple',name,null,false,params,at,false);return;
       }
@@ -941,8 +948,12 @@ class Parser {
   readAggregateFields(kind,name,alias,binder,params,at,allowRuntime,base=null,nominal=null,depth=0,budget={left:4096}){
     if(depth>32||--budget.left<0)throw new CompileError('E_SOURCE_LIMIT: Record value nesting limit or tree budget',at);
     const dot=this.peek(),brace=this.ts[this.pos+1];
-    const explicitDot=kind==='Record'&&dot.value==='.'&&brace?.value==='{'&&
-      dot.line===brace.line&&dot.col+1===brace.col;
+    const adjacentDot=dot.value==='.'&&dot.line===brace?.line&&dot.col+1===brace.col;
+    const explicitDot=kind==='Record'&&adjacentDot&&brace?.value==='{';
+    const tupleDot=kind==='Tuple'&&adjacentDot&&brace?.value==='(';
+    const tupleBar=kind==='Tuple'&&dot.value==='('&&brace?.value==='|';
+    const explicitTuple=tupleDot||tupleBar;
+    if(tupleDot)this.pos++;
     if(explicitDot){
       if(nominal||base)throw new CompileError('E_AGGREGATE_KIND: explicit Record cannot construct nominal or update receiver',dot);
       this.pos++;
@@ -951,7 +962,8 @@ class Parser {
     if(kind==='struct')this.expect('{');
     else if(kind==='Record'&&(open==='{'||open==='('))this.pos++;
     else this.expect('(');
-    const close=open==='{'?'}':')', fields=new Map(base?.fields), explicit=new Set(), spreadConflicts=new Set();
+    if(tupleBar)this.expect('|');
+    const close=tupleBar?'|':open==='{'?'}':')', fields=new Map(base?.fields), explicit=new Set(), spreadConflicts=new Set();
     let entryCount=0,marker=false;
     const braceMarker=kind==='Record'&&open==='{'&&!explicitDot&&this.peek().value===':'&&
       ['}',','].includes(this.ts[this.pos+1]?.value);
@@ -1054,6 +1066,11 @@ class Parser {
           field=this.recordCaptureField(rhs.value,at);
           if(field)this.pos++;
         }
+        if(!field&&explicitTuple&&rhs.value==='.'&&[',',close].includes(next?.value)){
+          this.pos++;field={type:'unit',value:null};
+        }else if(!field&&explicitTuple&&rhs.value==='('&&next?.value==='.'&&this.ts[this.pos+2]?.value===')'){
+          this.pos+=3;field={type:'unit',value:null};
+        }
         if(!field)field=kind==='Record'&&!nominal&&!pairEntry&&!base
           ?this.readRecordTreeValue(params,allowRuntime,depth,budget):this.readAggregateScalar(params,allowRuntime);
       }
@@ -1068,9 +1085,9 @@ class Parser {
     }
     // Inferred singleton Tuples require a comma. Explicit Tuple context
     // selects product kind; inferred closed scalar grouping is handled above.
-    if(kind==='Tuple'&&!allowRuntime&&fields.size===1&&this.ts[this.pos-1]?.value!==',')
+    if(kind==='Tuple'&&!explicitTuple&&!allowRuntime&&fields.size===1&&this.ts[this.pos-1]?.value!==',')
       throw new CompileError('E_TUPLE_ARITY: singleton tuple requires trailing comma',at);
-    this.expect(close);if(!depth)this.expect(';');
+    this.expect(close);if(tupleBar)this.expect(')');if(!depth)this.expect(';');
     if(spreadConflicts.size)throw new CompileError('E_RECORD_SPREAD: unresolved spread overlap',at);
     if(depth)return {kind,fields};
     if([...fields.values()].some(f=>f.type==='record'||f.type==='array')){
