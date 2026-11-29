@@ -70,3 +70,22 @@ test('static Record array erasure produces the direct scalar artifact',async()=>
     assert.equal(await run(body),42n,body);
   }
 });
+
+test('all 64 admitted array slots erase to exact scalar code without narrowing aliases',async()=>{
+ const literal=Array.from({length:64},(_,i)=>String(i+1)).join(',');
+ for(let i=0;i<64;i++){
+  const body='const Record r={x:['+literal+']};return r.x['+i+'];';
+  const code=compileIR(compileToIR(source(body)));
+  assert.equal(code,compileIR(compileToIR(source('return '+(i+1)+';'))),body);
+  const mod=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+  assert.equal(mod.main(40n),BigInt(i+1),body);
+ }
+});
+test('static array bounds are checked before host index conversion',()=>{
+ const literal=Array.from({length:64},(_,i)=>String(i+1)).join(',');
+ for(const index of ['64','65','9007199254740992','9007199254740993','9223372036854775807','18446744073709551616']){
+  const body='const Record r={x:['+literal+']};return r.x['+index+'];';
+  assert.throws(()=>compileToIR(source(body)),/E_ARRAY_BOUNDS/,body);
+ }
+ assert.throws(()=>compileToIR(source('const Record r={x:['+literal+',65]};return r.x[0];')),/Record array element limit/);
+});
