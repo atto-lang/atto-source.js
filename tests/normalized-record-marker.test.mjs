@@ -169,6 +169,151 @@ test('Pair capture, typed alias and key projection erase aggregate metadata',asy
   assert.equal(cases,432);
 });
 
+test('explicit brace-colon Record preserves captures, exact keys and nested empty types',async()=>{
+  for(const body of [
+  "const name=\"Alice\";const age=22;const r={:, :name,:age};return r.age+20;",
+  "const name=\"Alice\";const age=22;const r={:,name,age};return r.age+20;",
+  "const name=\"Alice\";const age=22;const r={:,name,:age};return r.age+20;",
+  "const name=\"Alice\";const age=22;const r={:,name:name,age:age};return r.age+20;",
+  "const name=\"Alice\";const age=22;const r={:,name,age:22};return r.age+20;",
+  "const name=\"Alice\";const age=22;const r={:name,:age};return r.age+20;",
+  "const p=other:=42;const r={:,p};return r.p.value;",
+  "const p=other:=42;const r={:, :p};const k=r.p.key;const a={:,[k]=42};return a.other;",
+  "const r={:,\"first-name\"=42};return r[\"first-name\"];",
+  "const key=\"first-name\";const r={:,[key]=42};return r[\"first-name\"];",
+  "const Record<infer R> a={:};const Record<R> b={};return 42;",
+  "const Record<infer R> a={empty:{:},x:42};const Record<R> b={empty:.{},x:42};return b.x;",
+  "const Record<infer R> a={empty:{:},x:42};const Record<R> b={empty:{},x:42};return b.x;",
+  "const r={:,outer:{:,x:42}};return r.outer.x;",
+  "const Record<infer R> a={empty:{:}};const Record<R> b={empty:{||}};return 42;"
+]){
+    const js=compileIR(compileToIR(source(body)));
+    const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    assert.equal(mod.main(),42n,body);
+  }
+});
+
+test('brace-colon commitment rejects malformed fields, duplicates and mismatched kinds',()=>{
+  for(const [body,diagnostic] of [
+  [
+    "const name=42;const r={:name,name};return 0;",
+    "E_DUPLICATE_FIELD"
+  ],
+  [
+    "const name=42;const r={:,name,:name};return 0;",
+    "E_DUPLICATE_FIELD"
+  ],
+  [
+    "const r={:,};return 0;",
+    "E_LITERAL_KIND"
+  ],
+  [
+    "const r={:,42};return 0;",
+    "expected identifier"
+  ],
+  [
+    "const r={:,missing};return 0;",
+    "E_TYPE_INFER_AMBIGUOUS"
+  ],
+  [
+    "const r={:,\"x\":42};return 0;",
+    "E_LITERAL_KIND"
+  ],
+  [
+    "const r={:,x=>42};return 0;",
+    "expected =, found =>"
+  ],
+  [
+    "const Tuple r={:};return 0;",
+    "E_TUPLE_CONTEXT"
+  ]
+])
+    assert.throws(()=>compileToIR(source(body)),e=>e.name==='CompileError'&&e.message.includes(diagnostic),body);
+});
+
+// Closed constexpr brace-colon construction must erase all aggregate metadata.
+// The signed scalar baseline isolates the representation from unary negation.
+function* braceColonErasureCases(){
+ for(const key of ["other","first-name","Name","name","a b",""])
+  for(const form of ["{:,p}","{:, :p}","{:,p:p}","{:p}","{:,\n p,\n}","{:,\n :p,\n}"])
+   for(const value of ["0","42","-7"])
+    for(const alias of [false,true]){
+     const q=JSON.stringify(key),binding=alias?"const original="+q+":="+value+";const Pair<int> p=original;":"const p="+q+":="+value+";";
+     const prefix=binding+"const a="+form+";";
+     yield {body:prefix+"const k=a.p.key;const r={:,[k]="+value+"};return r["+q+"];",value};
+     yield {body:prefix+"return a.p.value;",value};
+    }
+}
+test('brace-colon Pair capture and exact keys erase aggregate metadata',async()=>{
+  let cases=0;
+  for(const {body,value} of braceColonErasureCases()){
+    const baseline=compileToIR(source('const scalar='+value+';return scalar;'));
+    const ir=compileToIR(source(body));
+    assert.deepEqual(ir,baseline,body);
+    const js=compileIR(ir);
+    assert.equal(js,compileIR(baseline),body);
+    const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    assert.equal(mod.main(),BigInt(value),body);
+    ++cases;
+  }
+  assert.equal(cases,432);
+});
+
+// Cross-delimiter nesting: compare actual scalar IR and complete emitted JS.
+// All captures preserve the intermediate Record layer and its field names.
+test('brace-colon nested whole-value erasure',async()=>{
+  const baseline=compileToIR(source('const scalar=42;return scalar;'));
+  let cases=0;
+  for(const form of ["{:,v}","{:,:v}","{:,v:v}","{:v}","(:,v)","(:v)",".{:v}","{|:v|}"])
+    for(const input of ["const v=.{x:42};","const v={:,x:42};","const v=(:,x:42);"])
+      for(const outer of ["{:,r}","{:,:r}","{:,r:r}","{:r}"]){
+        const body=input+"const r="+form+";const s="+outer+";return s.r.v.x;";
+        const ir=compileToIR(source(body));
+        assert.deepEqual(ir,baseline,body);
+        const js=compileIR(ir);
+        assert.equal(js,compileIR(baseline),body);
+        const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+        assert.equal(mod.main(),42n,body);
+        ++cases;
+      }
+  assert.equal(cases,96);
+});
+
+// Runtime-valued typed Record, confined to immutable scalar parameters.
+// This is scalar replacement, not a general runtime Record ABI.
+test('typed Record parameter captures erase to scalar IR and preserve runtime results',async()=>{
+  const paramSource=body=>'pub fnc main(int a,int b):int{'+body+'}';
+  const baseline=compileToIR(paramSource('return a+b;'));
+  const baseJs=compileIR(baseline);
+  const values=[0n,1n,-1n,42n,-42n,9223372036854775807n,-9223372036854775808n];
+  let executions=0;
+  for(const form of ["{:,a,b}","{:,:a,:b}","{:,a,:b}","{:,a:a,b:b}","{:a,:b}","{a:a,b:b}","(:,a,b)","(:a,:b)","(:,a:a,b:b)"]){
+    const ir=compileToIR(paramSource('const Record r='+form+';return r.a+r.b;'));
+    assert.deepEqual(ir,baseline,form);
+    const js=compileIR(ir);
+    assert.equal(js,baseJs,form);
+    const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    for(const a of values)for(const b of values){
+      // Existing provisional JS scalar arithmetic: signed i64 wrapping.
+      // This assertion is not a cross-backend checked-arithmetic contract.
+      assert.equal(mod.main(a,b),BigInt.asIntN(64,a+b),form);
+      ++executions;
+    }
+  }
+  assert.equal(executions,441);
+});
+test('runtime scalar capture does not admit aggregate escape or constexpr promotion',()=>{
+  for(const body of [
+    'const Record r={:,missing};return 0;',
+    'const Record r={:,a,:a};return 0;',
+    'const r={:,a};return 0;',
+    'const Record r={:,a};const s={:,r};return 0;',
+    'const Record r={:,a};const s={...r};return 0;',
+    'const Record r={:,a};return r;'
+  ]) assert.throws(()=>compileToIR('pub fnc main(int a,int b):int{'+body+'}'),
+    e=>e.name==='CompileError',body);
+});
+
 test('explicit brace-colon Record preserves brace key domain and whole captures',async()=>{
   for(const body of [
   "const name=\"Alice\";const age=22;const r={:, :name, :age};return r.age+20;",
