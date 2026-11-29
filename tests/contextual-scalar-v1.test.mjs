@@ -77,6 +77,28 @@ test('stored named context slots map by schema while evaluating in source order'
   assert.throws(()=>compileProgramV2(multi(body)),undefined,body);
 });
 
+test('named context failure precedes ordinary argument and preserves lexical order',async()=>{
+  const prefix='let zero = 0; let maximum = 9223372036854775807; let one = 1; ';
+  const cases=[
+    ['return Scale::(offset=maximum + one,factor=1 / zero).apply(7);','integer_overflow'],
+    ['return Scale::(factor=1 / zero,offset=maximum + one).apply(7);','division_by_zero'],
+    ['const x = Scale::(offset=maximum + one,factor=1 / zero); return x.apply(7);','integer_overflow'],
+    ['const x = Scale::(factor=1 / zero,offset=maximum + one); return x.apply(7);','division_by_zero'],
+    ['return Scale::(offset=maximum + one,factor=5).apply(1 / zero);','integer_overflow']
+  ];
+  for(const [body,code] of cases){
+    const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(multi(prefix+body))));
+    assert.throws(()=>mod.main(),error=>error.code===code,body);
+  }
+});
+
+test('scalar profile excludes contextual construction member names',()=>{
+  for(const name of ['new','make']){
+    const src=source('return Scale::(6).apply(7);').replace('fnc apply::','fnc '+name+'::').replace('.apply(','.'+name+'(');
+    assert.throws(()=>compileProgramV2(src),undefined,src);
+  }
+});
+
 test('context and invocation traps preserve source evaluation order',async()=>{
   const overflow='(9223372036854775807 + 1)', zero='(1 / 0)';
   const cases=[

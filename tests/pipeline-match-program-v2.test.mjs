@@ -188,3 +188,30 @@ test('owner exact mixed Pattern[] syntax preserves checked guest dispatch',async
     'pub fnc main():int { return match true over in ps -> 42, on _ -> 0 end; }'
   ])assert.throws(()=>compileProgramV2(prefix+tail),/error:/,tail);
 });
+
+test('terminal imperative scalar switches execute actual generated ESM',async()=>{
+  const cases=[
+    ['do switch v over case 7, 8: return 42; case v < 5: return 17; default: return 23; end;',[42n,17n,23n]],
+    ['switch v over { case v >= 5: return 42; case 7, 8: return 0; default: return 17; }',[42n,17n,42n]]
+  ];
+  for(const [body,expected] of cases){
+    const g=await load('pub fnc classify(int v): int { '+body+' }');
+    assert.deepEqual([g.classify(7n),g.classify(4n),g.classify(5n)],expected);
+  }
+  const nested=await load('pub fnc main():int { do switch 7 over case 7: switch 8 over { case 8: return 42; default: return 0; } default: return 0; end; }');
+  assert.equal(nested.main(),42n);
+});
+test('imperative switch malformed, nonterminal and dead-arm errors fail closed',()=>{
+  for(const body of [
+    'switch v over case 7: return 42; default: return 0; end;',
+    'do switch v over case 7, 7: return 42; default: return 0; end;',
+    'do switch v over case 0, -0: return 42; default: return 0; end;',
+    'do switch v over case 7: return 42; end;',
+    'do switch v over default: return 0; case 7: return 42; end;',
+    'switch v over { case 7: return 42; default: return 0; end; }',
+    'do switch v over case 7: return 42; case v < 5, 8: return 0; default: return 0; end;',
+    'do switch v over case 7: return 42; case v < true: return 0; default: return 0; end;',
+    'do switch v over case 7: return 42; default: return true; end;',
+    'do switch v over case 7: return 42; default: return 0; end; return 0;'
+  ])assert.throws(()=>compileProgramV2('pub fnc classify(int v):int { '+body+' }'),/error:/,body);
+});
