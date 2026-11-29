@@ -76,12 +76,12 @@ export function buildCachedScalarGraphFragments({root,source,providers,owner,uni
 
 // Exact-source checked IR for a canonical verified package dependency plan.
 export function buildCachedCheckedScalarGraphIR({root,source,providers,owner,unit,expectedCompilerSha256,
- scope,ledgerRecord,ledgerPin,master,cold=false}={}){
+ scope,ledgerRecord,ledgerPin,master,cold=false,fragments=false}={}){
  if(typeof cold!=='boolean')throw Error('E_CACHE_INPUT: invalid cold flag');
  providers=snapshotIRData(providers,()=>{throw Error('E_CACHE_GRAPH: invalid provider metadata');},{maxNodes:100000,maxDepth:8,requireEnumerableArrayElements:true});
  const plan=planScalarGraph({source,providers});
  const entries=checkedScalarProviderEntries(scalarGraphExternalEntries(plan));
- const {code,publicInterface,...result}=persistChecked({root,source,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered:false,entries,graphPlan:plan,
+ const {code,publicInterface,...result}=persistChecked({root,source,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered:false,entries,graphPlan:plan,fragments,
    finalize:compiled=>checkedArtifact(assembleScalarGraph(source,plan,compiled),source,plan)});
  return Object.freeze(result);
 }

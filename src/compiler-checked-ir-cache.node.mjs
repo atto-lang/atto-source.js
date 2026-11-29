@@ -21,21 +21,37 @@ function readChecked(bytes,sourceDigest){
  if(!canonical.equals(bytes))throw Error('E_CHECKED_IR: noncanonical snapshot');
  return ir;
 }
+// A single authenticated generation keeps IR and symbolic fragments together.
+function readGeneration(bytes){
+ const value=parseStrictJsonReport(new TextDecoder('utf-8',{fatal:true}).decode(bytes),LIMIT,'checked fragment generation');
+ if(!value||Object.keys(value).sort().join(',')!=='fragments,ir,schema,sourceDigest'||
+    value.schema!==1||typeof value.sourceDigest!=='string'||!/^[a-f0-9]{64}$/.test(value.sourceDigest)||
+    !Array.isArray(value.fragments)||value.fragments.length>512)throw Error('E_CHECKED_IR: invalid combined generation');
+ const ir=validateScalarIR(value.ir),prior=new Map();
+ for(const e of value.fragments){
+   if(!Array.isArray(e)||e.length!==2||typeof e[0]!=='string'||typeof e[1]!=='string'||prior.has(e[0]))
+     throw Error('E_CHECKED_IR: invalid combined fragment');
+   prior.set(e[0],e[1]);
+ }
+ if(!Buffer.from(JSON.stringify({schema:1,sourceDigest:value.sourceDigest,ir,fragments:[...prior]}),'utf8').equals(bytes))
+   throw Error('E_CHECKED_IR: noncanonical combined generation');
+ return {sourceDigest:value.sourceDigest,ir,prior};
+}
 export function compileCachedCheckedScalarIR({root,source,owner,unit,expectedCompilerSha256,
- scope,ledgerRecord,ledgerPin,master,cold=false,metered=false}={}){
- return persistChecked({root,source,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered});
+ scope,ledgerRecord,ledgerPin,master,cold=false,metered=false,fragments=false}={}){
+ return persistChecked({root,source,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered,fragments});
 }
 export function compileCachedCheckedScalarConsumerIR({root,source,providerEntries,owner,unit,expectedCompilerSha256,
- scope,ledgerRecord,ledgerPin,master,cold=false}={}){
+ scope,ledgerRecord,ledgerPin,master,cold=false,fragments=false}={}){
  const entries=checkedScalarProviderEntries(providerEntries);
- const {code,publicInterface,...stats}=persistChecked({root,source,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered:false,entries});
+ const {code,publicInterface,...stats}=persistChecked({root,source,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered:false,entries,fragments});
  return Object.freeze({...stats,moduleSource:code,publicInterface});
 }
 // Internal trusted-module adapter for graph integration. The graph wrapper owns
 // canonical plan creation and manifest admission; no arbitrary guest memo input.
 export function persistChecked({root,source,owner,unit,expectedCompilerSha256,
- scope,ledgerRecord,ledgerPin,master,cold,metered,entries=null,graphPlan=null,finalize=null}){
- if(typeof cold!=='boolean'||typeof metered!=='boolean')throw Error('E_CACHE_INPUT: invalid checked IR options');
+ scope,ledgerRecord,ledgerPin,master,cold,metered,entries=null,graphPlan=null,finalize=null,fragments=false}){
+ if(typeof cold!=='boolean'||typeof metered!=='boolean'||typeof fragments!=='boolean')throw Error('E_CACHE_INPUT: invalid checked IR options');
  if(typeof source!=='string'||!source.isWellFormed()||source.length>262144||Buffer.byteLength(source)>262144)
    throw Error('E_CACHE_INPUT: invalid source');
  const admitted=admitLedgerRecord(scope,ledgerRecord,ledgerPin,master);admitted.fill(0);
@@ -44,11 +60,12 @@ export function persistChecked({root,source,owner,unit,expectedCompilerSha256,
  const sourceDigest=hash(source);
  const externalCount=entries?.length??0;
  const bindings=graphPlan?graphPlan.sha256:entries?hash(JSON.stringify(entries)):hash('no-imports');
- const key=encodeCacheKey({stage:graphPlan?'checked-scalar-graph-ir-v1':entries?'checked-scalar-consumer-ir-v1':'checked-scalar-ir-v1',owner,unitKind:graphPlan?'namespace':'source-unit',unit,compiler,
+ const key=encodeCacheKey({stage:fragments?(graphPlan?'checked-graph-fragments-v1':entries?'checked-consumer-fragments-v1':'checked-closed-fragments-v1'):graphPlan?'checked-scalar-graph-ir-v1':entries?'checked-scalar-consumer-ir-v1':'checked-scalar-ir-v1',owner,unitKind:graphPlan?'namespace':'source-unit',unit,compiler,
    toolchain:hash(JSON.stringify([process.versions,process.platform,process.arch])),
    target:hash(graphPlan?'edge-js':'node-esm'),configuration:hash(graphPlan?'bound-scalar-i64-wrap-v1':entries?'consumer-scalar-i64-wrap-v1':metered?'metered-scalar-i64-wrap-v1':'closed-scalar-i64-wrap-v1'),
-   sources:sourceDigest,bindings,generated:null,dependencies:graphPlan?graphPlan.dependencies.map(d=>({identity:d.packageId,digest:d.interfaceSha256})):[]});
- function emit(ir){
+   sources:fragments?hash('checked-ir-symbolic-fragment-generation-v1'):sourceDigest,bindings,generated:null,dependencies:graphPlan?graphPlan.dependencies.map(d=>({identity:d.packageId,digest:d.interfaceSha256})):[]});
+ let nextMemo;
+ function emit(ir,prior=new Map()){
    let publicInterface;
    if(entries){
      const headers=ir.functions.slice(0,externalCount).map(({name,params,resultType})=>({name,params,resultType}));
@@ -56,12 +73,30 @@ export function persistChecked({root,source,owner,unit,expectedCompilerSha256,
      publicInterface=Object.freeze(ir.functions.slice(externalCount).filter(f=>f.pub).map(({name,params,resultType})=>Object.freeze({name,params:Object.freeze([...params]),resultType})));
      if(!publicInterface.length)throw Error('E_CHECKED_IR: missing public entrypoint');
    }
-   const code=emitValidated(ir,new Map(),metered,externalCount).code;
+   const lowered=emitValidated(ir,prior,metered,externalCount,fragments);
+   const code=lowered.code;nextMemo=lowered.next;
    const artifact=finalize?finalize({moduleSource:code,publicInterface}):null;
-   return {code,...(entries?{publicInterface}:{}),...(finalize?{artifact}:{})};
+   return {code,...(fragments?{emitted:lowered.emitted,reused:lowered.reused}:{}),...(entries?{publicInterface}:{}),...(finalize?{artifact}:{})};
  }
  const store=new TrustedArtifactStore(root),auth=[scope,ledgerRecord,ledgerPin,master];
  const hit=cold?null:store.load(key,...auth);
+ if(fragments){
+   const old=hit===null?null:readGeneration(hit);
+   const exact=old!==null&&old.sourceDigest===sourceDigest;
+   const ir=exact?old.ir:entries?prepareScalarConsumer(source,entries).ir:compileToIR(source);
+   const result=emit(ir,old?.prior??new Map());
+   const bytes=Buffer.from(JSON.stringify({schema:1,sourceDigest,ir,fragments:[...nextMemo]}),'utf8');
+   let retained=false;
+   if(bytes.length<=LIMIT){
+     let cacheable=true;
+     try{readGeneration(bytes);}catch{cacheable=false;}
+     if(cacheable){
+       try{if(hit===null||!hit.equals(bytes))store.publish(key,bytes,...auth);retained=true;}
+       catch(e){if(!String(e.message).startsWith('E_CACHE_BUSY:'))throw e;}
+     }
+   }
+   return Object.freeze({key,...result,frontendRuns:exact?0:1,checkedIRHits:exact?1:0,retained});
+ }
  if(hit!==null){
    const ir=readChecked(hit,sourceDigest);
    return Object.freeze({key,...emit(ir),frontendRuns:0,checkedIRHits:1,retained:true});

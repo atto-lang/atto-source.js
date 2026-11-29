@@ -53,3 +53,31 @@ test('checked graph IR restarts with canonical plan and actual guest',async()=>{
    assert.deepEqual(snap(root),before);
  });
 });
+
+test('combined graph generation reuses checked IR and stable emission across restart and edit',async()=>{
+ const first='fnc f(x:int):int{return answer(x);} pub fnc main():int{return f(40);}';
+ const second='pub fnc main():int{return f(40);} fnc f(x:int):int{return answer(x);}';
+ const edited=second.replace('f(40)','f(41)');
+ const cfg={...base,source:first,providers:[p,unused],expectedCompilerSha256:installationDigest('graph'),fragments:true};
+ const counts=r=>[r.frontendRuns,r.checkedIRHits,r.emitted,r.reused];
+ if(process.env.ATTO_COMBINED_GRAPH_CHILD){
+   const opts={...cfg,root:process.env.ATTO_COMBINED_GRAPH_CHILD,source:second};
+   const r=graph(opts);assert.deepEqual(counts(r),[0,1,0,2]);assert.deepEqual(r.artifact,buildScalarGraph(opts));
+   assert.equal((await load(r.artifact.moduleSource)).bindProvider([x=>x+2n,x=>x+2n]).main(),42n);
+   console.log('COMBINED_GRAPH_RESTART');return;
+ }
+ await scratch(async root=>{
+   const opts={...cfg,root},a=graph(opts);assert.deepEqual(counts(a),[1,0,2,0]);assert.equal(a.retained,true);
+   const b=graph({...opts,source:second});assert.equal(a.key,b.key);assert.deepEqual(counts(b),[1,0,0,2]);assert.deepEqual(b.artifact,buildScalarGraph({...opts,source:second}));
+   const env={...process.env,ATTO_COMBINED_GRAPH_CHILD:root};delete env.NODE_TEST_CONTEXT;
+   const child=spawnSync(process.execPath,['--test','--test-name-pattern=combined graph generation',new URL(import.meta.url).pathname],{env,encoding:'utf8',timeout:60000});
+   assert.equal(child.status,0,child.stdout+child.stderr);assert.match(child.stdout,/COMBINED_GRAPH_RESTART/);
+   const c=graph({...opts,source:edited});assert.deepEqual(counts(c),[1,0,1,1]);assert.deepEqual(c.artifact,buildScalarGraph({...opts,source:edited}));
+   assert.equal((await load(c.artifact.moduleSource)).bindProvider([x=>x+2n,x=>x+2n]).main(),43n);
+   const before=snap(root);assert.throws(()=>graph({...opts,source:edited.replace('f(41)','missing(41)')}));
+   assert.deepEqual(snap(root),before);assert.deepEqual(counts(graph({...opts,source:edited})),[0,1,0,2]);
+   const changed=graph({...opts,source:edited,providers:[{...p,packageId:'pkg@2'},unused]});
+   assert.notEqual(changed.key,c.key);assert.deepEqual(counts(changed),[1,0,2,0]);
+   assert.deepEqual(counts(graph({...opts,source:edited,cold:true})),[1,0,2,0]);
+ });
+});
