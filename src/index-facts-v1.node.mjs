@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {validIndexUnitPath} from './index-unit-path-v1.mjs';
 import {compileToAttoScalarIRV1,compileProgramIRV2,tokenizeCountedProfileSource} from './program-v2.mjs';
 
-const nameOK=s=>typeof s==='string'&&/^[A-Za-z_][A-Za-z0-9_]*$/.test(s);
+const nameOK=s=>typeof s==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}(?![\s\S])/.test(s);
 export function indexFactsV1(source,unit){
   if(!validIndexUnitPath(unit))throw Error('invalid logical unit');
   if(typeof source!=='string'||source.startsWith('\uFEFF')||source.includes('\0')||
