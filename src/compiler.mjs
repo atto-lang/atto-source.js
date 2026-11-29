@@ -295,6 +295,29 @@ class Parser {
     }else throw new CompileError('E_TYPE_INFER_AMBIGUOUS: literal or immutable int parameter required',token);
     return {type,value};
   }
+  // Capture the already initialized immutable value, never spread its keys.
+  // This scalar backend admits only bounded constexpr Record/DynRecord trees.
+  captureRecordValue(key, at, depth=0){
+    const scalar=this.scalarConsts?.get(key);
+    if(scalar)return scalar;
+    const record=this.aggregateLocals.get(key);
+    if(!record||!['Record','DynRecord'].includes(record.kind))
+      throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture needs an initialized constexpr Record or scalar',at);
+    let remaining=4096;
+    const check=(field,d)=>{
+      if(--remaining<0||d>=32||field.type.length>MAX_BYTES)
+        throw new CompileError('E_SOURCE_LIMIT: captured aggregate expansion',at);
+      if(field.fields){for(const child of field.fields.values())check(child,d+1);}
+      else if(field.items){for(const child of field.items)check(child,d+1);}
+      else if(field.type==='int'&&typeof field.value!=='bigint')
+        throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture cannot retain runtime parameter',at);
+    };
+    for(const field of record.fields.values())check(field,depth+1);
+    const slots=[...record.fields].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+    const type=record.kind+':'+slots.map(([k,v])=>k.length+':'+k+v.type.length+':'+v.type).join('');
+    if(type.length>MAX_BYTES)throw new CompileError('E_SOURCE_LIMIT: captured shape size',at);
+    return {type,fields:record.fields};
+  }
   // Bounded immutable literal-only tree. This is compile-time scalar
   // projection, not an escaping aggregate ABI or dynamic array lowering.
   readRecordValue(params,allowRuntime,depth=0){
@@ -318,22 +341,31 @@ class Parser {
         throw new CompileError('E_TYPE_MISMATCH: incompatible Array elements',at);
       return {type:'Array:'+types.map(t=>t.length+':'+t).join(''),items};
     }
+    const dotted=this.peek().value==='.'&&this.ts[this.pos+1]?.value==='{';
+    if(dotted)this.pos++;
     if(this.peek().value==='{'||
-       (this.peek().value==='('&&(this.ts[this.pos+1]?.value==='['||(this.ts[this.pos+1]?.kind==='string'&&[':', '='].includes(this.ts[this.pos+2]?.value))))){
+       (this.peek().value==='('&&((this.ts[this.pos+1]?.kind==='string'&&[':', '='].includes(this.ts[this.pos+2]?.value))||[':', '['].includes(this.ts[this.pos+1]?.value)))){
       const open=this.peek().value;this.pos++;
       const close=open==='{'?'}':')',fields=new Map();
       if(this.peek().value!==close)do{
         if(fields.size>=64)throw new CompileError('E_SOURCE_LIMIT: nested Record size',this.peek());
-        const key=open==='('?this.readDynRecordKey():this.aggregateIdentifier();
+        const capture=this.match(':');
+        const key=open==='('&&!capture?this.readDynRecordKey():this.aggregateIdentifier();
         if(fields.has(key))throw new CompileError('E_DUPLICATE_FIELD: '+key,this.peek());
-        if(!this.match(':'))this.expect('=');
-        fields.set(key,this.readRecordValue([],false,depth+1));
+        if(capture)fields.set(key,this.captureRecordValue(key,at,depth+1));
+        else{
+          if(!this.match(':'))this.expect('=');
+          fields.set(key,this.readRecordValue([],false,depth+1));
+        }
         if(!this.match(','))break;
         if(this.peek().value===close)break;
       }while(true);
       this.expect(close);
       const slots=[...fields].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
       return {type:(open==='('?'DynRecord:':'Record:')+slots.map(([k,v])=>k.length+':'+k+v.type.length+':'+v.type).join(''),fields};
+    }
+    if(at.kind==='id'&&this.aggregateLocals.has(at.value)){
+      this.pos++;return this.captureRecordValue(at.value,at,depth);
     }
     return this.readAggregateScalar(params,allowRuntime);
   }
@@ -360,7 +392,8 @@ class Parser {
       const base=this.readConstRecordOperand();
       this.expect('with');this.readAggregateFields('Record',name,null,false,params,at,false,base);return;
     }
-    const open=this.peek().value;
+    const dotted=this.peek().value==='.'&&this.ts[this.pos+1]?.value==='{';
+    const open=dotted?'{':this.peek().value;
     // Scalar grouping without a Tuple expectation is still scalar.
     // Recognize only the complete existing constexpr scalar leaf grammar;
     // never speculate, consume a field label, or flatten a nested product.
@@ -457,6 +490,11 @@ class Parser {
     this.readAggregateFields(kind,name,alias,binder,params,at,true,base);
   }
   readAggregateFields(kind,name,alias,binder,params,at,allowRuntime,base=null){
+    const dotted=this.peek().value==='.'&&this.ts[this.pos+1]?.value==='{';
+    if(dotted){
+      if(kind!=='Record')throw new CompileError('E_AGGREGATE_KIND: dot braces require Record',at);
+      this.pos++;
+    }
     const open=this.peek().value;
     if(kind==='struct')this.expect('{');
     else if(kind==='Record'&&(open==='{'||(open==='('&&this.ts[this.pos+1]?.value===')')))this.pos++;
@@ -466,7 +504,7 @@ class Parser {
     const close=open==='{'?'}':')', fields=new Map(base?.fields), explicit=new Set(), spreadConflicts=new Set();
     let ordinaryField=false,entryCount=0;
     if(base&&open!=='{')throw new CompileError('E_RECORD_SPREAD: with requires braces',at);
-    if(this.peek().value===close&&(kind==='struct'||base||(kind==='Record'&&open==='{'&&!allowRuntime)))
+    if(this.peek().value===close&&(kind==='struct'||base||(kind==='Record'&&open==='{'&&!allowRuntime&&!dotted)))
       throw new CompileError('E_LITERAL_KIND: empty braces require explicit Record in this profile',at);
     // An explicitly typed zero-slot Record or Tuple shares this literal
     // syntax, not its kind. Preserve the kind through shape matching.
@@ -497,7 +535,7 @@ class Parser {
         ordinaryField=true;
         // Capture only already resolved compile-time scalar bindings. A
         // parameter is not a compile-time constant; do not invent its value.
-        field=this.scalarConsts?.get(key);
+        field=['Record','DynRecord'].includes(kind)?this.captureRecordValue(key,at):this.scalarConsts?.get(key);
         if(!field)throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture needs a local const scalar',this.peek());
       }else{
         // Colon is the specified quoted-key parenthesized spelling.
