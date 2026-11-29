@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {indexFactsV1} from '../src/index-facts-v1.node.mjs';
+import {compileAttoScalarV1} from '../src/program-v2.mjs';
+const source='fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n';
+test('actual scalar compiler: common declaration corpus and exact byte identity',()=>{
+  const before=compileAttoScalarV1(source);
+  const text=indexFactsV1(source,'src/scalar_chain.atto');
+  const [header,...rows]=text.trim().split('\n').map(JSON.parse);
+  assert.equal(header.source_sha256,createHash('sha256').update(source).digest('hex'));
+  assert.equal(header.compiler,'atto-source.js');
+  assert.equal(header.unit,'src/scalar_chain.atto');
+  assert.deepEqual(rows.filter(r=>r.kind==='function').map(r=>[r.id,r.ret,r.arity]),[
+    ['increment/1','int',1],['twice/1','int',1],['main/0','int',0]]);
+  assert.deepEqual(rows.filter(r=>r.kind==='binding').map(r=>[r.id,r.param_index,r.type]),[
+    ['increment/1#input@0',0,'int'],['twice/1#input@0',0,'int']]);
+  assert.ok(rows.filter(r=>r.kind==='function').every(r=>r.coverage==='partial'&&r.gaps.length&&r.line===0));
+  assert.ok(rows.every(r=>['function','binding'].includes(r.kind)));
+  assert.equal(indexFactsV1(source,'src/scalar_chain.atto'),text);
+  assert.equal(compileAttoScalarV1(source),before);
+});
+test('reject invalid profile, source and unit identities',()=>{
+  for(const unit of ['../x.atto','/x.atto','src//x.atto','src/a::b.atto','x.ores','src\\x.atto'])
+    assert.throws(()=>indexFactsV1(source,unit));
+  for(const code of ['\uFEFF'+source,source+'\0','fnc main(): int { return missing; }',
+    'fnc main(bool b): bool { return b; }'])
+    assert.throws(()=>indexFactsV1(code,'x.atto'));
+});
+test('host CLI emits exact JSONL or no stdout on rejection',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'atto-index-js-'));
+  try{
+    const path=join(dir,'x.atto');writeFileSync(path,source);
+    const cli=fileURLToPath(new URL('../bin/oreslang-jsc.mjs',import.meta.url));
+    const run=(...args)=>spawnSync(process.execPath,[cli,'--index-facts-v1',...args],{encoding:'utf8',timeout:30000});
+    const good=run(path,'src/scalar_chain.atto');
+    assert.equal(good.status,0,good.stderr);
+    assert.equal(good.stdout,indexFactsV1(source,'src/scalar_chain.atto'));
+    for(const bad of [run(path,'../x.atto'),run(path,'x.atto','--out=x')]){
+      assert.notEqual(bad.status,0);assert.equal(bad.stdout,'');
+    }
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
