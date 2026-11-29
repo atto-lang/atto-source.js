@@ -1,0 +1,42 @@
+name: Exact package namespace admission
+on:
+  pull_request:
+    paths:
+      - 'src/build-package.mjs'
+      - 'src/package-admission.mjs'
+      - 'src/package-entrypoint.mjs'
+      - 'src/load-trusted-package.node.mjs'
+      - 'tests/package-admission-security.test.mjs'
+      - 'verification/formal/package-namespace-admission.smt2'
+      - '.github/workflows/package-namespace-admission.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Exact head and native package tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD^{tree}
+          node --test tests/package-admission-security.test.mjs tests/host-bridge.test.mjs
+      - name: Verify namespace admission proof
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          test "$(z3 -T:30 verification/formal/package-namespace-admission.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
+      - name: Full repository regression
+        run: npm test
