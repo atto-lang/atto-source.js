@@ -403,3 +403,49 @@ test('ordinary closure readiness requires all leases returned',()=>{
  const lease=l.retainOwner('a',1);assert.equal(l.close(),false);
  assert.equal(l.retirementReady,false);lease.close();l.close();assert.equal(l.retirementReady,true);
 });
+
+test('retirement request seals pinned generation and refunds logical capacity immediately',()=>{
+ const h=harness({maxOwners:2,maxReady:2,maxSuspended:4}),l=h.loop,seen=[];
+ l.attachOwner('a',1);l.attachOwner('b',1);
+ const a=l.retainOwner('a',1),a2=l.retainOwner('a',1);
+ const t=l.beginSuspension('a',1,()=>seen.push('stale'));
+ l.admitData('a',1,()=>seen.push('old'));
+ l.admitControl('a',1,()=>seen.push('old-control'));
+ l.complete(t,42);
+ assert.equal(l.requestRetireOwner('a',1),true);
+ assert.equal(l.stats.owners,2);assert.equal(l.stats.retainedOwners,2);
+ assert.equal(l.stats.ready,0);assert.equal(l.stats.control,0);assert.equal(l.stats.suspended,0);
+ assert.equal(l.admitData('a',1,()=>{}),false);assert.equal(l.admitControl('a',1,()=>{}),false);
+ assert.equal(l.requestCooperate('a',1),false);assert.equal(l.beginSuspension('a',1,()=>{}),null);
+ assert.equal(l.complete(t,1),false);assert.equal(l.cancel(t),false);
+ assert.equal(l.retainOwner('a',1),null);assert.equal(l.attachOwner('a',2),false);
+ assert.equal(l.requestRetireOwner('a',1),false);assert.equal(a.close(),true);
+ assert.equal(l.attachOwner('a',2),false);assert.equal(a2.close(),true);
+ assert.equal(l.stats.owners,1);assert.equal(l.attachOwner('a',1),false);assert.equal(l.attachOwner('a',2),true);
+ assert.equal(l.admitData('a',2,()=>seen.push('fresh')),true);
+ assert.equal(l.admitData('b',1,()=>seen.push('peer')),true);
+ h.drain();assert.deepEqual(seen,['fresh','peer']);
+});
+test('two simultaneous retirement requests preserve independent physical pins',()=>{
+ const h=harness(),l=h.loop,seen=[];
+ l.attachOwner('a',1);l.attachOwner('b',1);l.attachOwner('peer',1);
+ const b=l.retainOwner('b',1);
+ l.admitData('a',1,()=>{
+   const a=l.retainOwner('a',1);
+   seen.push(l.requestRetireOwner('a',1),l.requestRetireOwner('b',1));
+   seen.push(l.attachOwner('a',2),l.attachOwner('b',2));
+   a.close();seen.push(l.attachOwner('a',2));
+   b.close();seen.push(l.attachOwner('b',2));
+ });
+ h.step();assert.deepEqual(seen,[true,true,false,false,false,true]);
+ assert.equal(l.attachOwner('a',2),true);assert.equal(l.stats.owners,3);
+});
+test('fault after owner seal retains pin and never reopens generation',()=>{
+ const h=harness(),l=h.loop;l.attachOwner('a',1);l.attachOwner('peer',1);
+ const a=l.retainOwner('a',1);assert.equal(l.requestRetireOwner('a',1),true);
+ l.admitData('peer',1,()=>{});const cb=h.scheduled[0];h.step();cb();
+ assert.equal(l.stats.closed,true);assert.equal(l.stats.owners,1);
+ assert.equal(l.retirementReady,false);assert.equal(a.close(),true);
+ assert.equal(l.stats.owners,0);assert.equal(l.retirementReady,true);
+ assert.equal(l.attachOwner('a',2),false);
+});
