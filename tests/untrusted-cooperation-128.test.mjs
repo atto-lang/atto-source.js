@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {compile,compileUntrusted,compileIRUntrusted,compileToIR} from '../src/compiler.mjs';
+import {compile,compileUntrusted,compileIRUntrusted,compileToIR,IncrementalSession} from '../src/compiler.mjs';
 
 const source = 'pub fnc main(): int { return 7; }';
 
@@ -42,4 +42,15 @@ test('nested helper entries consume the same quota as entrypoints', async () => 
   const module = await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(output));
   for (let i=0;i<2047;++i) assert.equal(module.main(),7n);
   assert.throws(() => module.main(),error=>error?.code==='ATTO_GUEST_FUEL_EXHAUSTED');
+});
+
+test('trusted incremental emission retains byte-identical output after metered compilation', () => {
+  const session = new IncrementalSession();
+  const first=session.build(source);
+  compileUntrusted(source);
+  const second=session.build(source);
+  assert.equal(second.code,first.code);
+  assert.equal(second.code,compile(source));
+  assert.doesNotMatch(second.code,/_cooperateTicks/);
+  assert.ok(second.reused>0);
 });

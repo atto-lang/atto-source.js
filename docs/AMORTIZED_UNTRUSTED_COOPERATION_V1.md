@@ -18,3 +18,6 @@ Explicit `compileUntrusted`/`compileIRUntrusted` and CLI `--entry-metered-scalar
 Instrument emitted program-v2 loops and actor callbacks, require a worker termination deadline and never claim synchronous JavaScript can suspend a native stack.
 
 Acceptance: a pinned exact-head test run must execute real guest loops, recursion, cancellation, critical sections, 127/128/129/511/512/513 boundaries, overflow/saturation, tenant coexistence, and negative mutations where removing a checkpoint causes admission failure. Source-free or host-only tests are not guest execution evidence; steps=null/[] is runner admission failure, not a test pass or failure.
+
+
+Current reconciliation: metering mode is separate from trusted incremental memo entries. The prelude does not allocate per entry; JS engine GC, native AOT, true continuation suspension and hard isolation are not established.

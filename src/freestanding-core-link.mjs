@@ -7,7 +7,7 @@ import {checkFreestandingCore,FreestandingCoreError} from './freestanding-core.m
 const HEADER=/^import[ \t]+module[ \t]+core[ \t]+from[ \t]+"(core|std\/core)"[ \t]*;[ \t]*(?:\r?\n|$)/;
 const MAX_COMBINED_BYTES=262144;
 
-export function compileLinkedFreestandingCore({coreSource,appSource}) {
+export function compileToLinkedFreestandingIR({coreSource,appSource}) {
   if(typeof coreSource!=='string'||typeof appSource!=='string')
     throw new FreestandingCoreError('core and application sources must be strings');
   // One explicit import at the first byte, rather than magically importing
@@ -37,7 +37,11 @@ export function compileLinkedFreestandingCore({coreSource,appSource}) {
     throw new FreestandingCoreError('application may only declare pure file functions');
   if(!ir.functions.slice(count).some(f=>f.pub))
     throw new FreestandingCoreError('application requires a public entrypoint');
-  return compileProgramIRV2(ir);
+  return ir;
+}
+
+export function compileLinkedFreestandingCore(sources) {
+  return compileProgramIRV2(compileToLinkedFreestandingIR(sources));
 }
 
 export function checkLinkedFreestandingCore(sources) {

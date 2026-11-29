@@ -54,13 +54,10 @@ export function installWorkerActorEndpoint({subscribe,post}) {
           reply({kind:'result',id:frame.id,ok:true,
             value:frame.reply?response:null});
         }catch(error){
-          // Compiler-generated metered scalar budget exhaustion is terminal:
-          // never process another message using a poisoned guest module.
-          // Revocation is per Worker; the parent terminates this Worker on
-          // fatal while independent sibling actor Workers remain healthy.
-          // This does NOT replace OS sandboxing or watchdog termination.
+          // A metered scalar module is permanently exhausted; revoke only its worker.
+          // Do not invoke a guest error code getter when classifying termination.
           let fuelExhausted=false;
-          try{fuelExhausted=error?.code==='ATTO_GUEST_FUEL_EXHAUSTED';}
+          try{fuelExhausted=error!==null&&(typeof error==='object'||typeof error==='function')&&Object.getOwnPropertyDescriptor(error,'code')?.value==='ATTO_GUEST_FUEL_EXHAUSTED';}
           catch{fail('invalid actor handler error');break;}
           if(fuelExhausted){fail('actor guest execution fuel exhausted');break;}
           if(!terminal){
@@ -85,7 +82,9 @@ export function installWorkerActorEndpoint({subscribe,post}) {
     if(!frame||typeof frame!=='object'){
       fail('invalid actor frame');return;
     }
-    const protocol=frame.protocol,kind=frame.kind;
+    const protocol=frame.protocol;
+    if(terminal)return;
+    const kind=frame.kind;
     if(terminal)return;
     if(protocol!==PROTOCOL||!['init','deliver'].includes(kind)){
       fail('invalid actor frame');return;
@@ -93,8 +92,14 @@ export function installWorkerActorEndpoint({subscribe,post}) {
     if(kind==='init'){
       if(initializing||initialized){fail('duplicate initialization');return;}
       initializing=true;
-      const moduleUrl=frame.moduleUrl,exportName=frame.exportName;
-      const mode=frame.mode,pendingLimit=frame.maxPending;
+      const moduleUrl=frame.moduleUrl;
+      if(terminal)return;
+      const exportName=frame.exportName;
+      if(terminal)return;
+      const mode=frame.mode;
+      if(terminal)return;
+      const pendingLimit=frame.maxPending;
+      if(terminal)return;
       const pendingByteLimit=frame.maxPendingBytes;
       if(terminal)return;
       if(typeof moduleUrl!=='string'||!moduleUrl||
@@ -134,16 +139,23 @@ export function installWorkerActorEndpoint({subscribe,post}) {
     }
     // Bind the control identity once. Re-reading a getter here could validate
     // one ID, advance lastId using another, then reply to a third receipt.
-    const id=frame.id,replyRequested=frame.reply,payload=frame.value;
+    if(!initialized){fail('invalid or premature delivery');return;}
+    const id=frame.id;
     if(terminal)return;
-    if(!initialized||!Number.isSafeInteger(id)||id<=lastId||
-       typeof replyRequested!=='boolean'){
+    if(!Number.isSafeInteger(id)||id<=lastId){fail('invalid or premature delivery');return;}
+    const replyRequested=frame.reply;
+    if(terminal)return;
+    if(typeof replyRequested!=='boolean'){
       fail('invalid or premature delivery');return;
     }
     // Includes the one currently executing turn, not only the queued frames.
     if(inFlight>=maxPending){fail('actor mailbox capacity exceeded');return;}
     let snapshot,bytes;
-    try{({value:snapshot,bytes}=copyOwnedValueWithBytes(payload));}
+    try{
+      const payload=frame.value;
+      if(terminal)return;
+      ({value:snapshot,bytes}=copyOwnedValueWithBytes(payload));
+    }
     catch{fail('invalid actor delivery payload');return;}
     if(terminal)return;
     if(bytes>maxPendingBytes-inFlightBytes){
