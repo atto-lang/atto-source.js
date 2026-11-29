@@ -953,8 +953,11 @@ class Parser {
     else this.expect('(');
     const close=open==='{'?'}':')', fields=new Map(base?.fields), explicit=new Set(), spreadConflicts=new Set();
     let entryCount=0,marker=false;
-    if(kind==='Record'&&open==='('&&this.peek().value===':'&&
-       [')',','].includes(this.ts[this.pos+1]?.value)){
+    const braceMarker=kind==='Record'&&open==='{'&&!explicitDot&&this.peek().value===':'&&
+      ['}',','].includes(this.ts[this.pos+1]?.value);
+    if(braceMarker&&base)throw new CompileError('E_RECORD_SPREAD: explicit Record marker cannot update receiver',at);
+    if(braceMarker||(kind==='Record'&&open==='('&&this.peek().value===':'&&
+       [')',','].includes(this.ts[this.pos+1]?.value))){
       if(nominal)throw new CompileError('E_AGGREGATE_KIND: explicit Record cannot construct nominal receiver',at);
       marker=true;this.pos++;
       if(this.match(',')&&this.peek().value===close)
@@ -986,7 +989,7 @@ class Parser {
       }
       if(explicit.size>=64)throw new CompileError('aggregate field limit',this.peek());
       const colonCapture=kind!=='Tuple'&&this.match(':');
-      if(depth&&colonCapture)throw new CompileError('E_RECORD_CAPTURE: nested lexical capture outside static tree profile',at);
+      if(depth&&colonCapture&&!braceMarker)throw new CompileError('E_RECORD_CAPTURE: nested lexical capture outside static tree profile',at);
       if(colonCapture&&this.peek().kind!=='id')
         throw new CompileError('E_RECORD_CAPTURE: capture requires a lexical identifier',this.peek());
       const capture=colonCapture||(marker&&this.peek().kind==='id'&&
@@ -998,9 +1001,11 @@ class Parser {
       else if(computedField){
         const label=this.peek();
         this.expect('[');key=this.readRecordKeyOperand();this.expect(']');
-        if(marker&&(!isIdentifier(key)||key.length>128||AGGREGATE_RESERVED_WORDS.has(key)||key==='infer'))
+        if(marker&&!braceMarker&&(!isIdentifier(key)||key.length>128||AGGREGATE_RESERVED_WORDS.has(key)||key==='infer'))
           throw new CompileError('E_RECORD_LABEL: invalid static identifier',label);
       }else if(kind==='Record'&&explicitDot&&quotedField){
+        key=this.readRecordKeyLiteral();
+      }else if(braceMarker&&quotedField){
         key=this.readRecordKeyLiteral();
       }else if(kind==='Record'&&marker&&quotedField){
         const label=this.peek();
@@ -1026,13 +1031,15 @@ class Parser {
         if(nominal)throw new CompileError('E_RECORD_SUBTYPE_LITERAL: capture into nominal Record not admitted',at);
         // Capture only already resolved compile-time scalar bindings. A
         // parameter is not a compile-time constant; do not invent its value.
-        field=this.scalarConsts?.get(key)??(kind==='Record'?this.recordCaptureField(key,at):undefined);
+        field=this.scalarConsts?.get(key)??(kind==='Record'&&!depth?this.recordCaptureField(key,at):undefined);
         if(!field)throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture needs a local const scalar or closed constexpr Record',this.peek());
       }else{
         // Record punctuation is independent of its delimiter. Keep nominal
         // Struct field grammar and positional Tuple grammar unchanged.
         if(kind==='Record'){
-          if(open==='('&&!allowRuntime&&!marker){
+          if(braceMarker&&(quotedField||computedField)){
+            if(!this.match('=')||this.peek().value==='>')throw new CompileError('E_RECORD_FIELD: marked brace string key requires equals',this.peek());
+          }else if(open==='('&&!allowRuntime&&!marker){
             if(!this.match(':')&&(quotedField||!this.match('=')))
               throw new CompileError('E_LITERAL_KIND: inferred parenthesized Record requires identifier colon or equals fields',this.peek());
           }else if(this.match(':=')){
