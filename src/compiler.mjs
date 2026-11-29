@@ -821,14 +821,19 @@ class Parser {
   recordCaptureField(key,at){
     const row=this.aggregateLocals.get(key);
     if(row?.kind!=='Record')return undefined;
-    const shape=this.checkedRecordShape(row.fields,at);
-    return {type:'record',value:row,shape:JSON.stringify(shape)};
+    this.checkedRecordShape(row.fields,at);
+    return {type:'record',value:row,shape:this.staticRecordShape(row.fields)};
   }
   // Static-only aggregate tree. A length-framed descriptor avoids recursive
   // escaping amplification; leaves are constants or immutable parameter reads.
   staticFieldType(field){
     return field.type==='record'?'record:'+field.shape:
       field.type==='array'?'array:'+field.shape:field.type;
+  }
+  staticRecordShape(fields){
+    const entries=[...fields].sort(([a],[b])=>a<b?-1:a>b?1:0);
+    const frame=x=>x.length+':'+x;
+    return 'R'+entries.length+':'+entries.map(([k,v])=>frame(k)+frame(this.staticFieldType(v))).join('');
   }
   readRecordTreeValue(params,allowRuntime,depth,budget){
     const at=this.peek();
@@ -852,9 +857,7 @@ class Parser {
     }
     if(at.value==='{'||(at.value==='('&&this.ts[this.pos+1]?.kind==='string'&&this.ts[this.pos+2]?.value===':')){
       const nested=this.readAggregateFields('Record',null,null,false,params,at,allowRuntime,null,null,depth+1,budget);
-      const entries=[...nested.fields].sort(([a],[b])=>a<b?-1:a>b?1:0);
-      const frame=x=>x.length+':'+x;
-      const shape='R'+entries.length+':'+entries.map(([k,v])=>frame(k)+frame(this.staticFieldType(v))).join('');
+      const shape=this.staticRecordShape(nested.fields);
       return {type:'record',value:nested,shape,inlineTree:true};
     }
     return this.readAggregateScalar(params,allowRuntime);
@@ -1053,7 +1056,7 @@ class Parser {
     if([...fields.values()].some(f=>f.type==='record'||f.type==='array')){
       if(nominal||kind!=='Record')throw new CompileError('E_AGGREGATE_KIND: nested Record metadata only in structural Record',at);
       // Existing captured Records retain their stricter constexpr validation.
-      for(const field of fields.values())if(field.type==='record'&&!field.inlineTree)this.checkedRecordShape(field.value.fields,at);
+      this.checkedRecordShape(new Map([...fields].filter(([,field])=>field.type==='record'&&!field.inlineTree)),at);
     }
     const shape={kind,fields:new Map([...fields].map(([k,v])=>[k,this.staticFieldType(v)]))};
     if(alias!==null&&!binder){
