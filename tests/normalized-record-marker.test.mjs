@@ -168,3 +168,95 @@ test('Pair capture, typed alias and key projection erase aggregate metadata',asy
   }
   assert.equal(cases,432);
 });
+
+test('explicit brace-colon Record preserves brace key domain and whole captures',async()=>{
+  for(const body of [
+  "const name=\"Alice\";const age=22;const r={:, :name, :age};return r.age+20;",
+  "const name=\"Alice\";const age=22;const r={:, name, age};return r.age+20;",
+  "const name=\"Alice\";const age=22;const r={:,name: name,age=age};return r.age+20;",
+  "const age=42;const r={:,\n :age,\n};return r.age;",
+  "const age=42;const r={:, age};return r.age;",
+  "const age=42;const r={:age};return r.age;",
+  "const age=42;const r=(:,age);return r.age;",
+  "const age=42;const r={inner:{:,age}};return r.inner.age;",
+  "const age=42;const r={:,inner:{:,age}};return r.inner.age;",
+  "const p=other:=42;const r={:,p};return r.p.value;",
+  "const p=other:=42;const r={:,:p};return r.p.value;",
+  "const p=other:=42;const r={:,p};const k=r.p.key;const q={:,[k]=42};return q.other;",
+  "const r={:,\"first-name\"=42};return r[\"first-name\"];",
+  "const k=\"first-name\";const r={:,[k]=42};return r[\"first-name\"];",
+  "const r={:,`first-name`=42};return r[\"first-name\"];",
+  "const Record<infer R> a={:};const Record<R> b={};const r=b with {x:42};return r.x;",
+  "const Record<infer R> a={};const Record<R> b={:};const r=b with {x:42};return r.x;",
+  "const r={:};const s=r with {x:42};return s.x;",
+  "const r={:,inner:{:},x:42};return r.x;",
+  "const r={:};const s={:,r,x:42};return s.x;",
+  "const r={:,x:=42};return r.x;"
+]){
+    const js=compileIR(compileToIR(source(body)));
+    const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    assert.equal(mod.main(),42n,body);
+  }
+});
+test('brace-colon Record rejects malformed markers and does not reclassify Map or Tuple',()=>{
+  for(const [body,diagnostic] of [
+  [
+    "const r={:,};return 0;",
+    "E_LITERAL_KIND"
+  ],
+  [
+    "const r={:,42};return 0;",
+    null
+  ],
+  [
+    "const age=42;const r={:,age,:age};return 0;",
+    "E_DUPLICATE_FIELD"
+  ],
+  [
+    "const age=42;const r={:age,age};return 0;",
+    null
+  ],
+  [
+    "const age=42;const r=.{:age,age};return 0;",
+    null
+  ],
+  [
+    "const r={:,missing};return 0;",
+    "E_TYPE_INFER_AMBIGUOUS"
+  ],
+  [
+    "const r={:,\"x\":42};return 0;",
+    "E_LITERAL_KIND"
+  ],
+  [
+    "const r={:,\"x\"=>42};return 0;",
+    "E_LITERAL_KIND"
+  ],
+  [
+    "const k=\"first-name\";const r=(:,[k]=42);return 0;",
+    "E_RECORD_LABEL"
+  ],
+  [
+    "const Record<infer R> a={:};const Record<R> b={x:42};return 0;",
+    "E_TYPE_MISMATCH"
+  ],
+  [
+    "const r={};const s={:,r};return 0;",
+    null
+  ],
+  [
+    "const Tuple t={:};return 0;",
+    null
+  ],
+  [
+    "const r={:,|x=42|};return 0;",
+    null
+  ],
+  [
+    "const r={:,:};return 0;",
+    "E_RECORD_CAPTURE"
+  ]
+]){
+    assert.throws(()=>compileToIR(source(body)),e=>e.name==='CompileError'&&(!diagnostic||e.message.includes(diagnostic)),body);
+  }
+});
