@@ -33,11 +33,17 @@ test('64 fragments persist across process restart and one edit emits only one',a
    assert.throws(()=>build({...opts,source:source.replace('helper_41(1)','missing(1)')}));
    assert.deepEqual(readFileSync(file),before);
    const edited=source.replace('x+41;','x+42;'),c=build({...opts,source:edited});
-   assert.equal(c.key,a.key);assert.deepEqual([c.emitted,c.reused],[1,63]);
+   // The x+42 template already exists in helper_42; relocation may share it.
+   assert.equal(c.key,a.key);assert.deepEqual([c.emitted,c.reused],[0,64]);
    assert.equal(c.code,compile(edited));assert.equal((await load(c.code)).main(),43n);
    const renamed=edited.replaceAll('helper_41','renamed').replaceAll('int x','int z').replaceAll('return x+','return z+');
    const d=build({...opts,source:renamed});assert.deepEqual([d.emitted,d.reused],[0,64]);assert.equal(d.code,compile(renamed));
    assert.equal(build({...opts,source:renamed,cold:true}).code,d.code);
+   // A genuinely new body shape must still cause exactly one miss.
+   const uniqueOne=renamed.replace('fnc renamed(int z):int{return z+42;}','fnc renamed(int z):int{return z+1001;}');
+   assert.notEqual(uniqueOne,renamed);
+   const e=build({...opts,source:uniqueOne});assert.deepEqual([e.emitted,e.reused],[1,63]);
+   assert.equal(e.code,compile(uniqueOne));assert.equal((await load(e.code)).main(),1002n);
  });
 });
 test('tampered or malformed authenticated generations are denied, explicit cold rebuild repairs',()=>scratch(root=>{
