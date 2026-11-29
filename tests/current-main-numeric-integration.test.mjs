@@ -18,7 +18,9 @@ test('numeric integration preserves current-main guard and lazy boolean semantic
 });
 test('numeric integration does not open unsupported effect and ownership admission',()=>{
   for(const [source,diagnostic] of [
-    ['pub fnc main():int {return copy! x;}','OWNERSHIP_BANG_BACKEND_UNSUPPORTED'],
+    ['pub fnc main():int {return copy! x;}','unresolved identifier x'],
+    ['pub fnc main():int {return copy! Some(42);}','E_COPY_UNSUPPORTED_TYPE'],
+    ['pub fnc main():int {return borrow! mut x;}','OWNERSHIP_BANG_BACKEND_UNSUPPORTED'],
     ['pub fnc main():int {return trap 1;}','trap requires verified ordinary-throw effect'],
     ['pub fnc main():int {select first {} return 42;}','static select requires checked'],
     ['pub fnc main():int {return panic! Error("bad");}','EXCEPTION_BANG_BACKEND_UNSUPPORTED'],
@@ -36,6 +38,11 @@ const sharedQuotients = [
     "name": "215-checked-literal-quotient-endpoints.atto",
     "source": "// expect-exit: 42\npub fnc main(): int {\n  return (9007199254740993 / 1 eq 9007199254740993) &&\n         (-9223372036854775808 / 1 eq -9223372036854775808) &&\n         (9223372036854775807 / 2 eq 4611686018427387903)\n         ? 42 : 1;\n}\n",
     "blob": "09baea8bbd05b4a3ff9e35433214a035d4b74f65"
+  },
+  {
+    "name": "215-checked-literal-quotient-endpoints-v2.atto",
+    "source": "// expect-exit: 42\npub fnc main(): int {\n  return (9007199254740993 / 1 eq 9007199254740993) &&\n         (-9223372036854775808 / 1 eq -9223372036854775808) &&\n         (9223372036854775807 / 2 eq 4611686018427387903) &&\n         (-1 / 2 eq 0) && (1 / -2 eq 0) &&\n         (0 / -9223372036854775808 eq 0) &&\n         (-9223372036854775808 / -9223372036854775808 eq 1) &&\n         (-9223372036854775808 / 3 eq -3074457345618258602) &&\n         (9223372036854775807 / -1 eq -9223372036854775807)\n         ? 42 : 1;\n}\n",
+    "blob": "02108bee34fe4bcd051c22fbfdae0ef950e7c502"
   }
 ];
 for (const f of sharedQuotients) test('shared Rust/Forge quotient: '+f.name, async()=>{

@@ -25,13 +25,13 @@ test('external IR rejects Array subclasses and prototype-changed arrays before m
     Object.setPrototypeOf(input,Object.create(Array.prototype,{
       map:{value(){mapperCalled++;return [];},configurable:true}
     }));
-    assert.throws(()=>validateProgramIRV2(ir),/invalid array/);
+    assert.throws(()=>validateProgramIRV2(ir),/non-plain object/);
     assert.equal(mapperCalled,0,'untrusted Array.prototype.map must never run');
   }
   const ir=copy();
   class Hijack extends Array{map(){throw Error('custom map executed');}}
   ir.functions=new Hijack(...ir.functions);
-  assert.throws(()=>validateProgramIRV2(ir),/invalid array/);
+  assert.throws(()=>validateProgramIRV2(ir),/non-plain object/);
 });
 
 const fakeJava=js=>({
