@@ -609,6 +609,15 @@ class Parser {
         this.expect(')');this.expect(';');
         this.aggregateLocals.set(name,{kind:'Pair',key,fields:new Map([['value',field]])});return;
       }
+      // A grouped scalar retains its scalar identity in an inferred binding.
+      // Explicit Tuple declarations are handled separately by aggregateConst.
+      const scalarEnd=first?.value==='-'?this.ts[this.pos+3]:sep;
+      if(scalarEnd?.value===')'&&
+         (first?.kind==='int'||first?.kind==='string'||first?.value==='-'||
+          ['true','false'].includes(first?.value)||this.scalarConsts.has(first?.value))){
+        this.expect('(');const value=this.readAggregateScalar([],false);
+        this.expect(')');this.expect(';');this.scalarConsts.set(name,value);return;
+      }
       if(first?.value!==':' && sep?.value!==':' &&
          !(first?.kind==='id'&&sep?.kind==='sym'&&sep.value==='=')){
         if(sep?.value==='=')throw new CompileError('E_RECORD_CONTEXT: inferred parenthesized quoted equals fields require a Record marker',sep);
@@ -999,10 +1008,9 @@ class Parser {
       }
       if(this.peek().value===close)break;
     }
-    // A single scalar with no comma is grouping, not a singleton Tuple.
-    // The bounded aggregate parser handles only actual Tuples; reject
-    // that unsupported scalar grouping instead of silently changing shape.
-    if(kind==='Tuple'&&fields.size===1&&this.ts[this.pos-1]?.value!==',')
+    // Inferred singleton Tuples require a comma; an explicit Tuple type
+    // already selects the product kind. Grouped scalars stay scalar above.
+    if(kind==='Tuple'&&!allowRuntime&&fields.size===1&&this.ts[this.pos-1]?.value!==',')
       throw new CompileError('E_TUPLE_ARITY: singleton tuple requires trailing comma',at);
     this.expect(close);this.expect(';');
     if(spreadConflicts.size)throw new CompileError('E_RECORD_SPREAD: unresolved spread overlap',at);
