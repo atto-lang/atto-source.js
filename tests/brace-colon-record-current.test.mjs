@@ -112,3 +112,30 @@ test('explicit brace-colon Record scalar guest and existing tree regressions',as
 test('marker commits locally, preserves key domain and rejects unsupported capture/escape',()=>{
  for(const [b,d] of negative)assert.throws(()=>compileToIR(source(b)),e=>e.name==='CompileError'&&(!d||e.message.includes(d)),b);
 });
+
+test('exhaustive bounded marked field spellings refine explicit scalar fields',async()=>{
+ let checked=0, denied=0;
+ for(let n=1;n<=4;n++){
+  const ids=Array.from({length:n},(_,i)=>'v'+i);
+  const decl=ids.map((x,i)=>'const '+x+'='+(i+1)+';').join('');
+  const projection=ids.map(x=>'r.'+x).join('+');
+  const direct=compileIR(compileToIR(source(decl+'const r={'+ids.map(x=>x+':'+x).join(',')+'};return '+projection+';')));
+  for(let mask=0;mask<4**n;mask++){
+   let q=mask;
+   const fields=ids.map(x=>{const k=q%4;q=Math.floor(q/4);return [x,':'+x,x+':'+x,x+'='+x][k]});
+   for(const trailing of ['',',']){
+    const js=compileIR(compileToIR(source(decl+'const r={:,'+fields.join(',')+trailing+'};return '+projection+';')));
+    assert.equal(js,direct);
+    const m=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    assert.equal(m.main(),BigInt(n*(n+1)/2));
+    checked++;
+   }
+  }
+  for(const name of ids)for(const a of [name,':'+name,name+':'+name,name+'='+name])for(const b of [name,':'+name,name+':'+name,name+'='+name]){
+   assert.throws(()=>compileToIR(source(decl+'const r={:,'+a+','+b+'};return 0;')),e=>e.name==='CompileError'&&e.message.includes('E_DUPLICATE_FIELD'));
+   denied++;
+  }
+ }
+ assert.equal(checked,680);
+ assert.equal(denied,160);
+});
