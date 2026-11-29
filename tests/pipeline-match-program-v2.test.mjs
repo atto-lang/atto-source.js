@@ -215,3 +215,31 @@ test('imperative switch malformed, nonterminal and dead-arm errors fail closed',
     'do switch v over case 7: return 42; default: return 0; end; return 0;'
   ])assert.throws(()=>compileProgramV2('pub fnc classify(int v):int { '+body+' }'),/error:/,body);
 });
+
+test('bounded constant mask switches preserve signed membership and priority',async()=>{
+  const min=-(1n<<63n),max=(1n<<63n)-1n;
+  const groups=[-130n,-64n,-1n,0n,61n,127n,min,max-127n]
+    .map(lo=>[0n,1n,7n,31n,63n,64n,95n,127n].map(d=>lo+d));
+  groups.push([min,-128n,-64n,0n,64n,128n,256n,max]);
+  let checks=0;
+  for(const [i,labels] of groups.entries()){
+    const body='case '+labels.join(', ')+': return 42; default: return 17;';
+    const source='pub fnc classify(int v):int { '+(i%2?'switch v over { '+body+' }':'do switch v over '+body+' end;')+' }';
+    const ir=compileToProgramIRV2(source);
+    assert.equal(JSON.stringify(ir).includes('"op":">>>"'),i<8);
+    const g=await load(source),lo=labels[0],hi=labels.at(-1);
+    const probes=[...new Set([...labels,lo+2n,lo+62n,lo+65n,lo-1n,hi+1n,lo-128n,hi+128n,min,max])]
+      .filter(x=>x>=min&&x<=max);
+    for(const x of probes){
+      assert.equal(g.classify(x),labels.includes(x)?42n:17n);
+      checks++;
+    }
+  }
+  const before=await load('pub fnc classify(int v):int { do switch v over case v >= 0: return 23; case '+groups[4].join(', ')+': return 42; default: return 17; end; }');
+  assert.equal(before.classify(61n),23n); checks++;
+  const after=await load('pub fnc classify(int v):int { do switch v over case '+groups[4].join(', ')+': return 42; case v >= 0: return 23; default: return 17; end; }');
+  assert.equal(after.classify(61n),42n); checks++;
+  for(const labels of [[...groups[3],0n],[...groups[3],max+1n]])
+    assert.throws(()=>compileProgramV2('pub fnc classify(int v):int { do switch v over case '+labels.join(', ')+': return 42; default: return 17; end; }'),/error:/);
+  assert.equal(checks,143);
+});
