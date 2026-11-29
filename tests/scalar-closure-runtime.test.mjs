@@ -54,3 +54,29 @@ test('duplicate nodes and altered consumer bytes rejected',()=>scratch(async d=>
  await assert.rejects(linkTrustedScalarClosure({...p,packages:[...p.packages,p.packages[0]]}),/duplicate/);
  const c=p.packages[0];await assert.rejects(linkTrustedScalarClosure({...p,packages:[{...c,artifact:{...c.artifact,moduleSource:c.artifact.moduleSource+'//tamper'}},...p.packages.slice(1)]}),/digest or size mismatch/);
 }));
+test('descriptor getters denied and request mutation during first await cannot change later admitted records',()=>scratch(async d=>{
+ const a=await leaf(d,'snapshot','export function value(){return 20n;}');
+ const p=pins(graph(a));let reads=0;
+ const options={...a.record.options};Object.defineProperty(options,'directory',{get(){reads++;throw Error('getter ran');}});
+ await assert.rejects(linkTrustedScalarClosure({...p,packages:[...p.packages.slice(0,3),{...a.record,options}]}),/accessor/);
+ assert.equal(reads,0);
+ const request={...p,packages:[...p.packages].reverse()};
+ const linking=linkTrustedScalarClosure(request);
+ request.packages[3].artifact.moduleSource='tampered';request.expectedLockSha256='f'.repeat(64);
+ assert.equal((await linking).value(),42n);
+}));
+test('undeclared then export is denied without implicit callback execution',()=>scratch(async d=>{
+ globalThis.closureThenCalls=0;
+ try{
+  const a=await leaf(d,'then','export function value(){return 20n;} export function then(resolve){globalThis.closureThenCalls++;resolve({value:()=>99n});}');
+  await assert.rejects(linkTrustedScalarClosure(pins(graph(a))),/leaf exports mismatch/);
+  assert.equal(globalThis.closureThenCalls,0);
+ }finally{delete globalThis.closureThenCalls;}
+}));
+test('direct scalar boundary rejects non-i64 values without wire conversion',()=>scratch(async d=>{
+ for(const [i,value] of ['"42"','42','1n<<63n','undefined'].entries()){
+   const a=await leaf(d,'wrong'+i,`export function value(){return ${value};}`);
+   const api=await linkTrustedScalarClosure(pins(graph(a)));
+   assert.throws(()=>api.value(),/invalid signed i64/);
+ }
+}));

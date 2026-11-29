@@ -18,7 +18,9 @@ const i64=v=>{if(typeof v!=='bigint'||v<-(1n<<63n)||v>(1n<<63n)-1n)fail('invalid
 async function importNamespace(base64){
   const spec='data:text/javascript;base64,'+base64;
   const wrapper='export * as ns from '+JSON.stringify(spec)+';';
-  return (await import('data:text/javascript;base64,'+Buffer.from(wrapper).toString('base64'))).ns;
+  // Never resolve an async function with the target namespace itself: its
+  // callable then would be assimilated again. Return the inert wrapper.
+  return import('data:text/javascript;base64,'+Buffer.from(wrapper).toString('base64'));
 }
 function admitConsumer(p){
   if(!exact(p.artifact,'manifestJson,moduleSource')||![p.expectedManifestSha256,p.expectedModuleSha256,p.expectedDependencySha256].every(pin))fail('invalid consumer pins');
@@ -79,7 +81,7 @@ export async function linkTrustedScalarClosure(input={}){
   if(closure.lockSha256!==expectedLockSha256)fail('release lock mismatch');
   const bound=new Map();
   for(const id of closure.order){
-    const v=admitted.get(id),ns=await importNamespace(v.base64);
+    const v=admitted.get(id),{ns}=await importNamespace(v.base64);
     let api=ns;
     if(v.kind==='consumer'){
       const binder=Object.getOwnPropertyDescriptor(ns,'bindProvider')?.value;
