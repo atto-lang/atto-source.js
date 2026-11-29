@@ -104,3 +104,7 @@ signed-i64 bounds **before** invoking BigInt, including negative-minimum
 literals with long leading-zero padding. Source bytes, token count, expression
 nesting, and task count are bounded. This admission check does not implement
 cancellation or make JavaScript Workers into a secure TenantVM.
+
+## Static core import aliases
+
+The opt-in `--core-linked` profile supports canonical `atto.core/numeric` and `atto.core/numeric.atto` source imports as well as legacy `core` / `std/core`. It reuses the closed-world linker and requires explicit trusted source bytes. See [static linking](docs/JS_STATIC_CORE_LINK.md).

@@ -51,7 +51,8 @@
     "./worker-completion-capability-v1": "./src/worker-completion-capability-v1.mjs",
     "./task-future-host-v1": "./src/task-future-host-v1.mjs",
     "./scheduled-unwind-compiler": "./src/scheduled-unwind-compiler.mjs",
-    "./scheduled-unwind-runtime": "./src/scheduled-unwind-runtime.mjs"
+    "./scheduled-unwind-runtime": "./src/scheduled-unwind-runtime.mjs",
+    "./core-static-link": "./src/core-static-link.mjs"
   },
   "bin": {
     "oreslang-jsc": "./bin/oreslang-jsc.mjs"
@@ -82,6 +83,8 @@
     "test:shared-scalar50": "node --test tests/shared-scalar50-js-esm.test.mjs",
     "test:atto-canonical": "node --test tests/atto-java-llvm-source-transpilation.test.mjs",
     "test:std-time": "node --test tests/std-time-runtime.test.mjs",
-    "test:attached-struct-v1": "ATTO_ATTACHED_STRUCT_REQUIRED=1 node --test tests/attached-struct-v1.test.mjs"
+    "test:attached-struct-v1": "ATTO_ATTACHED_STRUCT_REQUIRED=1 node --test tests/attached-struct-v1.test.mjs",
+    "test:core-linked": "node --test tests/core-static-link.test.mjs",
+    "test:core-linked-browser": "node scripts/browser-core-smoke.mjs linked"
   }
 }
