@@ -125,3 +125,13 @@ test('unsupported nested call does not leak prior provisional reads',()=>{
   assert.ok(rows.find(r=>r.kind==='function'&&r.id==='g/1').gaps.includes('body-not-exported'));
   assert.ok(rows.filter(r=>r.fn==='g/1').every(r=>r.kind==='binding'));
 });
+
+test('bounded independent scalar-body multiset oracle and negative mutations',()=>{
+  const path=fileURLToPath(new URL('./index-scalar-body-model.mjs',import.meta.url));
+  const run=spawnSync(process.execPath,[path],{encoding:'utf8',timeout:60000});
+  assert.equal(run.status,0,run.stderr);
+  const report=JSON.parse(run.stdout);
+  assert.deepEqual([report.bodies,report.calls,report.denials],[2703,900,90]);
+  assert.equal(Object.keys(report.mutations).length,5);
+  assert.ok(Object.values(report.mutations).every(n=>n>0));
+});
