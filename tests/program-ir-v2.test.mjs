@@ -155,3 +155,26 @@ test('module namespace scope keeps overload-family identity separate from file r
  assert.deepEqual(ir.functions.map(f=>f.module),['root',null]);
  assert.equal(validateProgramIRV2(ir).functions.length,2);
 });
+
+test('finite namespace component refinement preserves exact admission boundaries',()=>{
+ const ir=compileToProgramIRV2(src);
+ const allowed=['a','b','alpha'];
+ const values=[...allowed,'__proto__','prototype','constructor','','9bad','a-b'];
+ let accepted=0,denied=0;
+ for(const a of values)for(const b of values)for(const c of values){
+   const candidate={...ir,sourceNamespace:[a,b,c].join('.')};
+   if([a,b,c].every(x=>allowed.includes(x))){
+     assert.equal(validateProgramIRV2(candidate).sourceNamespace,candidate.sourceNamespace);
+     accepted++;
+   }else{
+     assert.throws(()=>validateProgramIRV2(candidate),/error: program IR:/);
+     denied++;
+   }
+ }
+ assert.equal(accepted,27);assert.equal(denied,702);
+ for(let n=1;n<=10;n++){
+   const candidate={...ir,sourceNamespace:Array(n).fill('a').join('.')};
+   if(n<=8)assert.equal(validateProgramIRV2(candidate).sourceNamespace,candidate.sourceNamespace);
+   else assert.throws(()=>validateProgramIRV2(candidate),/component budget/);
+ }
+});
