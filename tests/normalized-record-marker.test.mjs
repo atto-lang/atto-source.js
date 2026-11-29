@@ -136,3 +136,35 @@ test('constexpr Pair key projection cannot bypass static label or projection che
     ['const p=other:=42;const k=p.value;return 0;','E_PAIR_KEY_UNSUPPORTED'],
   ]) assert.throws(()=>compileToIR(source(body)),e=>e.name==='CompileError'&&e.message.startsWith('error: '+diagnostic+':'),body);
 });
+
+// Closed constexpr aggregate elimination: compare the actual typed scalar IR
+// and entire emitted JS against a signed scalar binding (negative literals
+// in direct expressions may instead use a unary-negation node). This proves
+// erasure for this subset only, not host BigInt allocation or full AOT.
+function* aggregateErasureCases(){
+  for(const key of ["other","first-name","Name","name","a b",""])
+    for(const form of ["{:p}","(:p)","(:,p)","(:, :p)",".{:p}","{|:p|}"])
+      for(const value of ["0","42","-7"])
+        for(const alias of [false,true]){
+          const q=JSON.stringify(key);
+          const binding=alias?"const original="+q+":="+value+";const Pair<int> p=original;":"const p="+q+":="+value+";";
+          const prefix=binding+"const a="+form+";";
+          yield {body:prefix+"const k=a.p.key;const r=.{[k]="+value+"};return r["+q+"];",value};
+          yield {body:prefix+"return a.p.value;",value};
+        }
+}
+
+test('Pair capture, typed alias and key projection erase aggregate metadata',async()=>{
+  let cases=0;
+  for(const {body,value} of aggregateErasureCases()){
+    const baseline=compileToIR(source('const scalar='+value+';return scalar;'));
+    const ir=compileToIR(source(body));
+    assert.deepEqual(ir,baseline,body);
+    const js=compileIR(ir);
+    assert.equal(js,compileIR(baseline),body);
+    const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    assert.equal(mod.main(),BigInt(value),body);
+    ++cases;
+  }
+  assert.equal(cases,432);
+});
