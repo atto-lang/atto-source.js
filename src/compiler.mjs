@@ -5,6 +5,7 @@ import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
 import {scanStringLiteral} from './string-literal-syntax.mjs';
 import {preflightCoreFutureOwnership} from './core-future-ownership.mjs';
+import {ENTRY_METERING_PRELUDE} from './entry-metering-v1.mjs';
 /** Experimental fail-closed Oreslang scalar-to-ESM compiler. */
 const MAX_BYTES = 262144;
 const I64_MAX = (1n << 63n) - 1n;
@@ -1426,7 +1427,11 @@ export function compileIR(input) {
 }
 // Canonical checked IR includes exact function slots and call target indices.
 // Full source and IR validation precede reuse; exports are rebuilt every time.
-function emitValidated(input,prior) {
+// Metered and trusted emission have distinct memo keys; trusted output is unchanged.
+export function compileIRUntrusted(input) {
+  return emitValidated(input,new Map(),true).code;
+}
+function emitValidated(input,prior,metered=false) {
   const ir = validateScalarIR(input);
   const next=new Map();let emitted=0,reused=0;
   const fns = ir.functions;
@@ -1458,12 +1463,13 @@ function emitValidated(input,prior) {
     '// Oreslang JS scalar subset. Signed i64 wrapping is PROVISIONAL, not proven Java parity.',
     'function _int(v){if(typeof v!=="bigint"||v<-(1n<<63n)||v>(1n<<63n)-1n)throw new TypeError("Oreslang int requires a signed i64 BigInt");return v;}',
   ];
+  if(metered) out.push(...ENTRY_METERING_PRELUDE);
   fns.forEach((f,i) => {
-    const key=JSON.stringify([i,f]);
+    const key=JSON.stringify([metered,i,f]);
     let body=prior.get(key);
     if(body===undefined){
       const params=f.params.map((_,j)=>'_p'+j);
-      body=['function _f'+i+'('+params.join(',')+'){',...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
+      body=['function _f'+i+'('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
       emitted++;
     }else reused++;
     next.set(key,body);out.push(body);
@@ -1485,6 +1491,9 @@ export class IncrementalSession {
 }
 export function compile(source) {
   return compileIR(compileToIR(source));
+}
+export function compileUntrusted(source) {
+  return compileIRUntrusted(compileToIR(source));
 }
 export function check(source) {
   compile(source);
