@@ -1,6 +1,8 @@
 // Closed scalar contextual specialization -> existing typed program-v2 IR.
 // No runtime evaluator, capability capture, nominal instance or reflection.
 const PREFIX='_atto_context_esm_';
+// Match Rust/Wasm and LLVM-browser bounded specialization limits.
+const MAX_CONTEXT=8, MAX_NAMED_VARIANTS=16;
 export function lowerContextualScalar(tokens,fail,reserved,protectedName,maxTokens) {
   const v=(i)=>tokens[i]?.value;
   if(!tokens.some((t,i)=>t.kind==='id'&&t.value==='fnc'&&tokens[i+1]?.kind==='id'&&v(i+2)==='::'&&v(i+3)==='('))return tokens;
@@ -22,7 +24,7 @@ export function lowerContextualScalar(tokens,fail,reserved,protectedName,maxToke
     }
     deny('unclosed contextual parenthesis',tokens[i]);
   };
-  const split=(part,empty=false)=>{
+  const split=(part,empty=false,limit=32)=>{
     if(!part.length){if(empty)return [];deny('empty context');}
     let depth=0,start=0;const out=[];
     for(let i=0;i<part.length;i++){
@@ -30,7 +32,7 @@ export function lowerContextualScalar(tokens,fail,reserved,protectedName,maxToke
       if(t.value==='(')depth++;
       else if(t.value===')'){if(--depth<0)deny('unmatched closing delimiter',t);}
       else if(['[',']','{','}',';'].includes(t.value))deny('invalid scalar delimiter',t);
-      else if(t.value===','&&!depth){if(i===start)deny('empty argument',t);out.push(part.slice(start,i));start=i+1;}
+      else if(t.value===','&&!depth){if(i===start)deny('empty argument',t);if(out.length>=limit-1)deny('scalar argument budget',t);out.push(part.slice(start,i));start=i+1;}
     }
     if(depth||start===part.length)deny('unclosed or empty argument',part[0]);
     out.push(part.slice(start));return out;
@@ -39,12 +41,12 @@ export function lowerContextualScalar(tokens,fail,reserved,protectedName,maxToke
   const owner=v(2), member=v(7);
   if(owner===member||member==='make')deny('invalid contextual member');
   const ce=pair(9),pa=ce+1,pe=pair(pa);
-  const params=(a,b,empty)=>split(tokens.slice(a+1,b),empty).map(p=>{
+  const params=(a,b,empty,limit)=>split(tokens.slice(a+1,b),empty,limit).map(p=>{
     if(p.length!==2||!['int','bool'].includes(p[0].value)||!safe(p[1])||p[1].value===owner)deny('typed scalar parameter required',p[0]);
     return {type:p[0],name:p[1]};
   });
-  const context=params(9,ce,false),ordinary=params(pa,pe,true),all=[...context,...ordinary];
-  if(context.length>8||all.length>32||new Set(all.map(p=>p.name.value)).size!==all.length)deny('context schema or parameter limit');
+  const context=params(9,ce,false,MAX_CONTEXT),ordinary=params(pa,pe,true,32-context.length),all=[...context,...ordinary];
+  if(context.length>MAX_CONTEXT||all.length>32||new Set(all.map(p=>p.name.value)).size!==all.length)deny('context schema or parameter limit');
   if(!['->',':'].includes(v(pe+1))||!['int','bool'].includes(v(pe+2))||!exact(pe+3,['{','return']))deny('single scalar return required',tokens[pe]);
   let end=pe+5;while(end<tokens.length&&v(end)!==';')end++;
   if(!exact(end,[';','}','end','fnc','main','(',')','->','int','{']))deny('closed contextual class followed by main required',tokens[end]);
@@ -76,7 +78,7 @@ export function lowerContextualScalar(tokens,fail,reserved,protectedName,maxToke
   const emitArgs=(args,t)=>args.flatMap((p,j)=>[...(j?[sym(',',t)]:[]),...p]);
   const contextsAt=(i)=>{
     const close=pair(i+2);
-    const parts=split(tokens.slice(i+3,close));
+    const parts=split(tokens.slice(i+3,close),false,MAX_CONTEXT);
     if(parts.length!==context.length)deny('context arity mismatch',tokens[i]);
     const named=parts.some(p=>p[1]?.value==='=');
     if(!named)return {close,args:parts.map(p=>plain(p,locals)),order:context.map((_,j)=>j),named:false};
@@ -93,7 +95,7 @@ export function lowerContextualScalar(tokens,fail,reserved,protectedName,maxToke
   const adapter=(order,t)=>{
     const key=order.join(',');
     if(wrappers.has(key))return wrappers.get(key);
-    if(wrappers.size>=64)deny('named invocation permutation budget',t);
+    if(wrappers.size>=MAX_NAMED_VARIANTS)deny('named invocation permutation budget',t);
     const name=PREFIX+'order_'+wrappers.size;
     const params=[...order.map(j=>context[j]),...ordinary];
     const pnames=params.map((_,j)=>PREFIX+'arg_'+j);
@@ -113,7 +115,7 @@ export function lowerContextualScalar(tokens,fail,reserved,protectedName,maxToke
         else {if(v(i+1)!=='::')deny('explicit context binding required',t);const c=contextsAt(i);if(c.named)target=adapter(c.order,t);dot=c.close+1;args=c.args;}
         if(!exact(dot,['.',member,'(']))deny('only declared contextual member may be called',t);
         const close=pair(dot+2);if(close>=b)deny('contextual call crosses statement',t);
-        const ordinaryArgs=split(tokens.slice(dot+3,close),true);
+        const ordinaryArgs=split(tokens.slice(dot+3,close),true,ordinary.length);
         if(ordinaryArgs.length!==ordinary.length)deny('ordinary argument arity mismatch',t);
         result.push(ident(target,t),sym('(',t),...emitArgs([...args,...ordinaryArgs.map(p=>plain(p,locals))],t),sym(')',t));
         i=close+1;
