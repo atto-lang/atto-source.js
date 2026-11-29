@@ -267,9 +267,83 @@ class Parser {
     }else throw new CompileError('E_TYPE_INFER_AMBIGUOUS: literal or immutable int parameter required',token);
     return {type,value};
   }
+  // Capture the already initialized immutable value, never spread its keys.
+  // This scalar backend admits only bounded constexpr Record/DynRecord trees.
+  captureRecordValue(key, at, depth=0){
+    const scalar=this.scalarConsts?.get(key);
+    if(scalar)return scalar;
+    const record=this.aggregateLocals.get(key);
+    if(!record||!['Record','DynRecord'].includes(record.kind))
+      throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture needs an initialized constexpr Record or scalar',at);
+    let remaining=4096;
+    const check=(field,d)=>{
+      if(--remaining<0||d>=32||field.type.length>MAX_BYTES)
+        throw new CompileError('E_SOURCE_LIMIT: captured aggregate expansion',at);
+      if(field.fields){for(const child of field.fields.values())check(child,d+1);}
+      else if(field.items){for(const child of field.items)check(child,d+1);}
+      else if(field.type==='int'&&typeof field.value!=='bigint')
+        throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture cannot retain runtime parameter',at);
+    };
+    for(const field of record.fields.values())check(field,depth+1);
+    const slots=[...record.fields].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+    const type=record.kind+':'+slots.map(([k,v])=>k.length+':'+k+v.type.length+':'+v.type).join('');
+    if(type.length>MAX_BYTES)throw new CompileError('E_SOURCE_LIMIT: captured shape size',at);
+    return {type,fields:record.fields};
+  }
+  // Bounded immutable literal-only tree. This is compile-time scalar
+  // projection, not an escaping aggregate ABI or dynamic array lowering.
+  readRecordValue(params,allowRuntime,depth=0){
+    const at=this.peek();
+    if(depth>=32)throw new CompileError('E_SOURCE_LIMIT: nested Record/Array depth',at);
+    if(this.match('[')){
+      const items=[];
+      if(this.peek().value!==']')do{
+        if(items.length>=64)throw new CompileError('E_SOURCE_LIMIT: array literal size',this.peek());
+        items.push(this.readRecordValue([],false,depth+1));
+        if(!this.match(','))break;
+        if(this.peek().value===']')break;
+      }while(true);
+      this.expect(']');
+      // No contextual empty-element inference in this profile. Preserve
+      // exact scalar element type, or the finite set of Record shapes.
+      if(!items.length)throw new CompileError('E_TYPE_INFER_AMBIGUOUS: empty Array requires element type',at);
+      const allRecords=items.every(x=>x.type.startsWith('Record:')||x.type.startsWith('DynRecord:'));
+      const types=[...new Set(items.map(x=>x.type))].sort();
+      if(types.length!==1&&!allRecords)
+        throw new CompileError('E_TYPE_MISMATCH: incompatible Array elements',at);
+      return {type:'Array:'+types.map(t=>t.length+':'+t).join(''),items};
+    }
+    const dotted=this.peek().value==='.'&&this.ts[this.pos+1]?.value==='{';
+    if(dotted)this.pos++;
+    if(this.peek().value==='{'||
+       (this.peek().value==='('&&((this.ts[this.pos+1]?.kind==='string'&&[':', '='].includes(this.ts[this.pos+2]?.value))||this.ts[this.pos+1]?.value===':'))){
+      const open=this.peek().value;this.pos++;
+      const close=open==='{'?'}':')',fields=new Map();
+      if(this.peek().value!==close)do{
+        if(fields.size>=64)throw new CompileError('E_SOURCE_LIMIT: nested Record size',this.peek());
+        const capture=this.match(':');
+        const key=open==='('&&!capture?this.readQuotedRecordKey():this.aggregateIdentifier();
+        if(fields.has(key))throw new CompileError('E_DUPLICATE_FIELD: '+key,this.peek());
+        if(capture)fields.set(key,this.captureRecordValue(key,at,depth+1));
+        else{
+          if(!this.match(':'))this.expect('=');
+          fields.set(key,this.readRecordValue([],false,depth+1));
+        }
+        if(!this.match(','))break;
+        if(this.peek().value===close)break;
+      }while(true);
+      this.expect(close);
+      const slots=[...fields].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+      return {type:(open==='('?'DynRecord:':'Record:')+slots.map(([k,v])=>k.length+':'+k+v.type.length+':'+v.type).join(''),fields};
+    }
+    if(at.kind==='id'&&this.aggregateLocals.has(at.value)){
+      this.pos++;return this.captureRecordValue(at.value,at,depth);
+    }
+    return this.readAggregateScalar(params,allowRuntime);
+  }
   localConst(params){
     const at=this.peek(), next=this.ts[this.pos+1]?.value;
-    if(['Record','Tuple','struct'].includes(next)){
+    if(['Record','DynRecord','Tuple','struct'].includes(next)){
       this.aggregateConst(params);return;
     }
     this.expect('const');
@@ -290,7 +364,8 @@ class Parser {
       const base=this.readConstRecordOperand();
       this.expect('with');this.readAggregateFields('Record',name,null,false,params,at,false,base);return;
     }
-    const open=this.peek().value;
+    const dotted=this.peek().value==='.'&&this.ts[this.pos+1]?.value==='{';
+    const open=dotted?'{':this.peek().value;
     // Scalar grouping without a Tuple expectation is still scalar.
     // Recognize only the complete existing constexpr scalar leaf grammar;
     // never speculate, consume a field label, or flatten a nested product.
@@ -311,7 +386,7 @@ class Parser {
       // Without a concrete expected kind, the zero-arity () literal
       // defaults to Tuple. Nonempty inferred positional tuples remain
       // outside this bounded local scalar profile.
-      const kind=open==='struct'?'struct':open==='('&&this.ts[this.pos+1]?.value===')'?'Tuple':'Record';
+      const kind=open==='struct'?'struct':open==='('?(this.ts[this.pos+1]?.value===')'?'Tuple':'DynRecord'):'Record';
       if(kind==='struct')this.pos++;
       this.readAggregateFields(kind,name,null,false,params,at,false);
     }else{
@@ -342,7 +417,7 @@ class Parser {
     if(this.match('<')){
       binder=this.match('infer');
       alias=this.aggregateIdentifier(); // bare infer cannot consume the closing angle
-      if(['infer','Record','Tuple','struct','int','bool','string','const','let','val',
+      if(['infer','Record','DynRecord','Tuple','struct','int','bool','string','const','let','val',
           'fnc','return','true','false','void','null','self','float','decimal','bigint','uint',
           'i8','i16','i32','i64','u8','u16','u32','u64','f32','f64','String','Bool','Integer',
           'boolean','Any','Unknown','Object','Error','Symbol','Array','List','Vector','Slice',
@@ -370,7 +445,7 @@ class Parser {
     this.expect('=');
     const infer=this.match('infer');
     if(infer){
-      if(kind!=='Record'||alias===null||binder||!this.scalarConsts)
+      if(!['Record','DynRecord'].includes(kind)||alias===null||binder||!this.scalarConsts)
         throw new CompileError('E_TYPE_INFER_AMBIGUOUS: infer requires local Record<T>',at);
       if(!this.aggregateTypes.has(alias)){
         if(params.includes(alias)||this.aggregateLocals.has(alias)||this.scalarConsts.has(alias)||alias===name)
@@ -387,14 +462,21 @@ class Parser {
     this.readAggregateFields(kind,name,alias,binder,params,at,true,base);
   }
   readAggregateFields(kind,name,alias,binder,params,at,allowRuntime,base=null){
+    const dotted=this.peek().value==='.'&&this.ts[this.pos+1]?.value==='{';
+    if(dotted){
+      if(kind!=='Record')throw new CompileError('E_AGGREGATE_KIND: dot braces require Record',at);
+      this.pos++;
+    }
     const open=this.peek().value;
     if(kind==='struct')this.expect('{');
-    else if(kind==='Record'&&(open==='{'||open==='('))this.pos++;
+    else if(kind==='Record'&&(open==='{'||(open==='('&&this.ts[this.pos+1]?.value===')')))this.pos++;
+    else if(kind==='DynRecord'&&open==='(')this.pos++;
+    else if(['Record','DynRecord'].includes(kind))throw new CompileError('E_AGGREGATE_KIND: wrong delimiter for '+kind,at);
     else this.expect('(');
     const close=open==='{'?'}':')', fields=new Map(base?.fields), explicit=new Set(), spreadConflicts=new Set();
     let ordinaryField=false,entryCount=0;
     if(base&&open!=='{')throw new CompileError('E_RECORD_SPREAD: with requires braces',at);
-    if(this.peek().value===close&&(kind==='struct'||base||(kind==='Record'&&open==='{'&&!allowRuntime)))
+    if(this.peek().value===close&&(kind==='struct'||base||(kind==='Record'&&open==='{'&&!allowRuntime&&!dotted)))
       throw new CompileError('E_LITERAL_KIND: empty braces require explicit Record in this profile',at);
     // An explicitly typed zero-slot Record or Tuple shares this literal
     // syntax, not its kind. Preserve the kind through shape matching.
@@ -417,7 +499,7 @@ class Parser {
       if(kind==='Record'&&open==='{'&&!capture&&this.peek().kind!=='id')
         throw new CompileError('E_RECORD_LABEL: brace Record requires identifier key',this.peek());
       const key=kind==='Tuple'?String(fields.size):
-        kind==='Record'&&open==='('&&!capture?this.readQuotedRecordKey():this.aggregateIdentifier();
+        kind==='DynRecord'&&!capture?this.readQuotedRecordKey():this.aggregateIdentifier();
       if(explicit.has(key))throw new CompileError('E_DUPLICATE_FIELD: '+key,this.peek());
       explicit.add(key);spreadConflicts.delete(key);
       let field,pairEntry=false;
@@ -425,18 +507,20 @@ class Parser {
         ordinaryField=true;
         // Capture only already resolved compile-time scalar bindings. A
         // parameter is not a compile-time constant; do not invent its value.
-        field=this.scalarConsts?.get(key);
+        field=['Record','DynRecord'].includes(kind)?this.captureRecordValue(key,at):this.scalarConsts?.get(key);
         if(!field)throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture needs a local const scalar',this.peek());
       }else{
         // Colon is the specified quoted-key parenthesized spelling.
         // Quoted = and := are unresolved; do not promote them implicitly.
         // Retain brace punctuation and independent capture/Struct/Tuple paths.
-        if(kind==='Record'){
+        if(kind==='DynRecord'){
+          if(!this.match(':'))this.expect('=');ordinaryField=true;
+        }else if(kind==='Record'){
           if(open==='('){this.expect(':');ordinaryField=true;}
           else if(this.match(':='))pairEntry=true;
           else {if(!this.match(':'))this.expect('=');ordinaryField=true;}
         }else if(kind==='struct')this.expect(':');
-        field=this.readAggregateScalar(params,allowRuntime);
+        field=['Record','DynRecord'].includes(kind)?this.readRecordValue(params,allowRuntime):this.readAggregateScalar(params,allowRuntime);
       }
       fields.set(key,field);
       if(fields.size>64)throw new CompileError('aggregate field limit',this.peek());
@@ -472,13 +556,32 @@ class Parser {
       if(index.kind!=='int'||!/^(0|[1-9][0-9]*)$/.test(index.value))
         throw new CompileError('tuple projection requires a static index',index);
       key=index.value;this.pos++;this.expect(']');
-    }else if(aggregate.kind==='Record'&&this.match('[')){
+    }else if(['Record','DynRecord'].includes(aggregate.kind)&&this.match('[')){
       key=this.readQuotedRecordKey();this.expect(']');
     }else{
       this.expect('.');key=this.aggregateIdentifier();
     }
-    const field=aggregate.fields.get(key);
+    let field=aggregate.fields.get(key);
     if(!field)throw new CompileError('E_NO_FIELD: '+key,at);
+    while(this.peek().value==='.'||this.peek().value==='['){
+      const where=this.peek();
+      if(field.items){
+        this.expect('[');
+        const index=this.peek();
+        if(index.kind!=='int'||!/^(0|[1-9][0-9]*)$/.test(index.value))
+          throw new CompileError('E_ARRAY_INDEX: static nonnegative integer required',index);
+        this.pos++;this.expect(']');
+        if(BigInt(index.value)>=BigInt(field.items.length))
+          throw new CompileError('E_ARRAY_BOUNDS: index outside literal array',index);
+        field=field.items[Number(index.value)];
+      }else if(field.fields){
+        let member;
+        if(this.match('[')){member=this.readQuotedRecordKey();this.expect(']');}
+        else {this.expect('.');member=this.aggregateIdentifier();}
+        field=field.fields.get(member);
+        if(!field)throw new CompileError('E_NO_FIELD: '+member,where);
+      }else throw new CompileError('E_TYPE_MISMATCH: scalar cannot be projected',where);
+    }
     if(field.type!=='int')throw new CompileError('JS scalar aggregate profile supports only int projections',at);
     return typeof field.value==='bigint' ? {kind:'int',n:field.value} : {...field.value};
   }
@@ -499,7 +602,7 @@ class Parser {
     // Module prefix: named immutable literal Record/Tuple exemplars.
     // No module struct identity or full aggregate ABI is admitted.
     this.aggregateTypes=new Map();this.aggregateLocals=new Map();
-    while(this.peek().value==='const'&&['Record','Tuple','struct'].includes(this.ts[this.pos+1]?.value)){
+    while(this.peek().value==='const'&&['Record','DynRecord','Tuple','struct'].includes(this.ts[this.pos+1]?.value)){
       if(this.ts[this.pos+1].value==='struct'||this.ts[this.pos+2]?.value!=='<')
         throw new CompileError('E_MODULE_AGGREGATE_INFER_UNSUPPORTED: expected named Record or Tuple',this.peek());
       this.aggregateConst([]);
@@ -537,7 +640,22 @@ class Parser {
       this.aggregateTypes=new Map(moduleTypes);this.aggregateLocals=new Map(moduleLocals);
       for(const param of params)this.aggregateLocals.delete(param);
       this.scalarConsts=new Map();
-      while(this.peek().value==='const')this.localConst(params);
+      while(this.peek().value==='const'||this.peek().value==='val'){
+        if(this.peek().value==='val'){
+          const at=this.peek();this.pos++;
+          const name=this.aggregateIdentifier();
+          if(params.includes(name)||this.aggregateLocals.has(name)||this.scalarConsts.has(name))
+            throw new CompileError('duplicate local binding '+name,at);
+          if(this.aggregateLocals.size+this.scalarConsts.size>=64)
+            throw new CompileError('aggregate binding limit',at);
+          this.expect('=');
+          // This bootstrap supports only the requested val DynRecord
+          // literal and read projections; no mutable val storage yet.
+          if(this.peek().value!=='('||this.ts[this.pos+1]?.kind!=='string'||![':', '='].includes(this.ts[this.pos+2]?.value))
+            throw new CompileError('E_LITERAL_KIND: val bootstrap requires a nonempty quoted DynRecord literal',at);
+          this.readAggregateFields('DynRecord',name,null,false,params,at,false);
+        }else this.localConst(params);
+      }
       this.expect('return');
       const body=startsBareSequence(this)
         ? (this.pos++,this.sequence(false)) : this.expr();
