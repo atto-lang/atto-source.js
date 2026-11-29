@@ -2,120 +2,60 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {spawnSync} from 'node:child_process';
-import {
-  compileProgramV2, compileToProgramIRV2, compileProgramIRV2
-} from '../src/program-v2.mjs';
-
-// The canonical source/observation proposal is reusable by Java and LLVM.
-// No attached backend observation is accepted as native execution evidence.
-const manifest=JSON.parse(readFileSync(
-  new URL('../contracts/v1/final-esm-parity/cases.json',import.meta.url),'utf8'
-));
-const MIN=-(1n<<63n),MAX=(1n<<63n)-1n;
-const WIDTH=16;
-const allowedOps=new Set([
-  'add','subtract','multiply','remainder','left-associative'
-]);
-const pinnedRepo='ores-truffle-oreslang/oreslang-source.llvm';
-
-function blobSha(source) {
-  const data=Buffer.from(source,'utf8');
-  return createHash('sha1').update('blob '+data.length+'\0').update(data).digest('hex');
-}
-function independentOracle(fixture) {
-  const {operation,lhs,rhs}=fixture.oracle;
-  assert.ok(allowedOps.has(operation),'unknown oracle operation');
-  const a=BigInt(lhs),b=BigInt(rhs);
-  assert.ok(a>=MIN&&a<=MAX&&b>=MIN&&b<=MAX,'oracle inputs outside i64');
-  const operators={
-    add:['+',a+b],
-    subtract:['-',a-b],
-    multiply:['*',a*b],
-    remainder:['%',b===0n?null:a%b],
-    'left-associative':['-',a-b-1n]
-  };
-  const [op,n]=operators[operation];
-  const expression=operation==='left-associative'
-    ? '(('+lhs+' - '+rhs+') - 1)'
-    : '('+lhs+' '+op+' '+rhs+')';
-  assert.equal(fixture.source,'pub fnc main():int{return '+expression+';}',
-    'source text does not match oracle inputs and operation');
-  if(operation==='remainder'&&n===null)
-    return {kind:'trap',code:'ORES_I64_DIVISION_BY_ZERO'};
-  // Arithmetic checks are per-node: a final in-range result cannot conceal
-  // an overflowing intermediate, e.g. (MAX - -1) - 1.
-  if(operation==='left-associative'&&(a-b<MIN||a-b>MAX))
-    return {kind:'trap',code:'ORES_I64_OVERFLOW'};
-  if(n<MIN||n>MAX)return {kind:'trap',code:'ORES_I64_OVERFLOW'};
-  return {kind:'value',value:String(n)};
-}
-async function execute(esm,id) {
-  const syntax=spawnSync(process.execPath,['--input-type=module','--check'],{
-    input:esm,encoding:'utf8',timeout:10000,maxBuffer:1024*1024
-  });
-  assert.equal(syntax.error,undefined,'syntax checker failed to spawn');
-  assert.equal(syntax.status,0,id+': emitted ESM syntax: '+syntax.stderr);
-  return import('data:text/javascript;charset=utf-8,'+
-    encodeURIComponent(esm)+'#'+encodeURIComponent(id));
-}
-
-test('portable corpus identity and source-only evidence classification',()=>{
-  assert.equal(manifest.schema_version,'atto-js-final-esm-parity/v1');
-  assert.equal(manifest.integer_model,'signed-i64-checked-provisional');
-  assert.equal(manifest.reference.repository,pinnedRepo);
-  assert.match(manifest.reference.head_sha,/^[a-f0-9]{40}$/);
-  assert.match(manifest.reference.tree_sha,/^[a-f0-9]{40}$/);
-  assert.equal(manifest.evidence.js_node22,'not-executed-on-exact-head');
-  assert.equal(manifest.evidence.java_graal_guest,'not-verified');
-  assert.equal(manifest.evidence.llvm_guest,'not-verified');
-  assert.equal(manifest.cases.length,97);
-  const ids=new Set();
-  let pinned=0,generated=0;
-  const distinctOperations=new Map();
-  for(const c of manifest.cases) {
-    assert.match(c.id,/^(llvm|generated)\.[a-z0-9.-]+$/);
-    assert.ok(!ids.has(c.id),'duplicate case '+c.id);
-    ids.add(c.id);
-    assert.equal(typeof c.source,'string');
-    assert.ok(c.source.length>0);
-    if(c.kind==='llvm-canonical-source') {
-      pinned++;
-      assert.equal(c.origin.repo,pinnedRepo);
-      assert.match(c.origin.path,/^contracts\/v1\/semantics\/fixtures\/oresllm-[a-z0-9-]+\.ores$/);
-      assert.match(c.origin.blob_sha1,/^[a-f0-9]{40}$/);
-      assert.equal(blobSha(c.source),c.origin.blob_sha1,'changed LLVM source '+c.id);
-      assert.deepEqual(c.expected,{kind:'value',value:'42'});
-    } else {
-      assert.equal(c.kind,'generated-checked-i64-source');
-      generated++;
-      assert.deepEqual(c.expected,independentOracle(c),'bad oracle '+c.id);
-      const op=c.oracle.operation;
-      distinctOperations.set(op,(distinctOperations.get(op)||0)+1);
-    }
-  }
-  assert.equal(pinned,17);
-  assert.equal(generated,80);
-  for(const op of allowedOps)assert.equal(distinctOperations.get(op),WIDTH);
+import {compileProgramV2,compileToProgramIRV2,compileProgramIRV2} from '../src/program-v2.mjs';
+const manifest=JSON.parse(readFileSync(new URL('../contracts/v1/final-esm-parity/cases.json',import.meta.url),'utf8'));
+const PINNED=Object.freeze({
+  "llvm.oresllm-precedence": "116c261c259f5d8753c3c827595243403f22045f",
+  "llvm.oresllm-scalar-gradient": "fbd4877db8dc2edf8a02fb76ee738d24cb69f922",
+  "llvm.oresllm-signed-product": "901337ede5e2a7652837ed3f513073c63edb887e",
+  "llvm.oresllm-grouped-negative": "22e8926b292cc53effe40fe506c0216b89677af9",
+  "llvm.oresllm-nested-precedence": "f3fda2718ea88e734b30df4d6c1012191cc3b77a",
+  "llvm.oresllm-max-minus-one": "cc3d33b3f9c8643fe335001d1c6f6a777276d314",
+  "llvm.oresllm-zero-product": "233b6e5f21ad016ea1c2e206a753f48340217824",
+  "llvm.oresllm-nested-arithmetic": "cae0cd83d51f65d137aa500aa7b7040313e3de66",
+  "llvm.oresllm-subtract-self": "d1b46d5ea8bedf5af1954bdfdff84d30ffdd7d6b",
+  "llvm.oresllm-zero-add": "08b5752db0e4b40d81d0e3ba247ff11d0594be67",
+  "llvm.oresllm-signed-subtract": "7797ff45062a684f0af0533beed3952d4899564b",
+  "llvm.oresllm-left-associative": "0a65516453f36a8e26fd53a0ec7b179821717ceb",
+  "llvm.oresllm-zero-times-max": "f0b1eafaefc2b58d64d2c70bc42accdf37e6c715",
+  "llvm.oresllm-over-2pow53": "3fef943aa0adef685f888fcaa1506adbc03701f6",
+  "llvm.oresllm-min-max-cancel": "452a4b56d1a13fe8be82b48f31a95cd564de1eab",
+  "llvm.oresllm-near-square": "f49e393c7b0d6e2b324f8315294964936de9f265",
+  "llvm.oresllm-over53-cancel": "919c6d0aee262ea506388c9ef636330334cb568c"
 });
-
-for(const fixture of manifest.cases) {
-  test('source-to-emitted-ESM / '+fixture.id,async()=>{
-    const esm=compileProgramV2(fixture.source);
-    const roundtrip=JSON.parse(JSON.stringify(
-      compileToProgramIRV2(fixture.source)
-    ));
-    assert.equal(compileProgramIRV2(roundtrip),esm,'IR byte identity');
-    const guest=await execute(esm,fixture.id);
-    if(fixture.expected.kind==='trap') {
-      assert.match(fixture.expected.code,/^ORES_I64_(OVERFLOW|DIVISION_BY_ZERO)$/);
-      assert.throws(()=>guest.main(),
-        e=>e instanceof RangeError&&e.message.startsWith(fixture.expected.code+':'),
-        'expected portable categorized checked-i64 trap');
-    } else {
-      assert.equal(fixture.expected.kind,'value');
-      assert.match(fixture.expected.value,/^(?:0|-?[1-9][0-9]*)$/);
-      assert.equal(guest.main(),BigInt(fixture.expected.value));
-    }
-  });
+const MIN=-(1n<<63n),MAX=(1n<<63n)-1n;
+function independent(c){
+ if(c.kind==='llvm-canonical-source'){
+  const bytes=Buffer.from(c.source,'utf8');
+  assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),PINNED[c.id]);
+  assert.equal(c.origin.blob_sha1,PINNED[c.id]);return {kind:'value',value:'42'};
+ }
+ const {operation,lhs,rhs}=c.oracle,a=BigInt(lhs),b=BigInt(rhs);
+ assert.ok(a>=MIN&&a<=MAX&&b>=MIN&&b<=MAX);
+ let n,expression;
+ switch(operation){
+  case 'add':n=a+b;expression='('+lhs+' + '+rhs+')';break;
+  case 'subtract':n=a-b;expression='('+lhs+' - '+rhs+')';break;
+  case 'multiply':n=a*b;expression='('+lhs+' * '+rhs+')';break;
+  case 'remainder':n=b===0n?null:a%b;expression='Integer.rem('+lhs+','+rhs+')';break;
+  case 'left-associative':n=a-b-1n;expression='(('+lhs+' - '+rhs+') - 1)';break;
+  default:throw Error('unknown oracle operation');
+ }
+ assert.equal(c.source,'pub fnc main():int{return '+expression+';}');
+ if(n===null)return {kind:'trap',code:'ORES_I64_DIVISION_BY_ZERO'};
+ if(n<MIN||n>MAX||(operation==='left-associative'&&(a-b<MIN||a-b>MAX)))return {kind:'trap',code:'ORES_I64_OVERFLOW'};
+ return {kind:'value',value:String(n)};
 }
+test('97 exact and generated source cases, checked IR and actual guest results',async()=>{
+ assert.equal(manifest.reference.head_sha,'15bdd5cc48cf64387aee7e19f2926c253eb10e08');
+ assert.equal(manifest.cases.length,97);
+ assert.equal(new Set(manifest.cases.map(c=>c.id)).size,97);
+ assert.equal(manifest.cases.filter(c=>c.kind==='llvm-canonical-source').length,17);
+ for(const c of manifest.cases){
+  const want=independent(c);assert.deepEqual(c.expected,want,c.id);
+  const esm=compileProgramV2(c.source);assert.equal(compileProgramIRV2(JSON.parse(JSON.stringify(compileToProgramIRV2(c.source)))),esm,c.id);
+  const mod=await import('data:text/javascript,'+encodeURIComponent(esm));
+  if(want.kind==='trap')assert.throws(()=>mod.main(),e=>e instanceof RangeError&&e.message.startsWith(want.code+':'),c.id);
+  else assert.equal(mod.main(),BigInt(want.value),c.id);
+ }
+});

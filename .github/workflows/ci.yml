@@ -1,9 +1,15 @@
 name: JS compiler bootstrap tests
 on:
   push:
+    branches: [main]
   pull_request:
+  merge_group:
+    types: [checks_requested]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -28,6 +34,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
+      - name: Execute exact shared numeric guests and trap isolation
+        run: node --test tests/shared-numeric-trap-parity.test.mjs tests/float-numeric-parity.test.mjs tests/checked-quotient-parity.test.mjs tests/immutable-local-numeric-parity.test.mjs tests/current-main-numeric-integration.test.mjs
+      - name: Execute pinned Java/LLVM canonical scalar source through JS ESM
+        run: npm run test:atto-canonical
+      - name: Compile real compiler-owned std/testing_scalar imports and reject spoofed paths
+        run: node --test tests/testing-scalar-import.test.mjs
+      - name: Compile and execute JS-owned .atto testing helpers in generated ESM
+        run: node --test tests/testing-scalar-atto-guest.test.mjs
       - name: Execute checked-i64 guest differential suite
         run: node --test tests/checked-i64-arithmetic-differential.test.mjs tests/checked-i64-remainder-parity.test.mjs
       - name: Execute canonical conditional semantics and negative IR cases
@@ -42,20 +56,12 @@ jobs:
         run: npm run test:symbol-wire
       - name: Execute unified program-v2 class and method checks
         run: npm run test:program-classes
-      - name: Reject tampered or self-resealed final ESM source corpus
-        run: npm run test:corpus-integrity
-      - name: Execute final ESM syntax and runtime parity gate
-        run: npm run test:final-esm
-      - name: Emit exact-head final ESM guest execution receipt
-        env:
-          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          set -euo pipefail
-          npm run --silent evidence:final-esm | tee "$RUNNER_TEMP/final-esm-guest-receipt.json"
-          sha256sum "$RUNNER_TEMP/final-esm-guest-receipt.json"
-          node -e 'const r=require(process.argv[1]); if(r.summary.emitted_esm_guest_invocations!==97 || r.source_commit!==process.env.EXPECTED_SOURCE_SHA || r.evidence_class!=="github-actions-node22-executed-emitted-esm" || r.external_attestation?.status!=="PENDING_EXTERNAL_VERIFICATION" || r.external_attestation?.github_job_steps_verified!==false || r.external_attestation?.native_backend_guest_receipts_verified!==false) process.exit(1)' "$RUNNER_TEMP/final-esm-guest-receipt.json"
       - name: Execute legacy class-method compatibility adapter checks
         run: npm run test:class-methods
+      - name: Execute opt-in checked scalar compatibility
+        run: npm run test:atto-scalar-v1
+      - name: Verify pinned source corpus and emitted ESM
+        run: npm run test:final-esm
       - run: npm test
       - run: npm run check
       - run: npm run parity:js

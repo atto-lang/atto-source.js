@@ -63,7 +63,7 @@ function oracle(probe,left,right){
     case 'subtract':result=a-b;sourceExpr='('+left+' - '+right+')';break;
     case 'multiply':result=a*b;sourceExpr='('+left+' * '+right+')';break;
     case 'remainder':
-      sourceExpr='('+left+' % '+right+')';
+      sourceExpr='Integer.rem('+left+','+right+')';
       if(b===0n)return {sourceExpr,expected:{kind:'trap',code:'ORES_I64_DIVISION_BY_ZERO'}};
       result=a%b;break;
     case 'left-associative':

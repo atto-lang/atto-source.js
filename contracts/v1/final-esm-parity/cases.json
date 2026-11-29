@@ -926,7 +926,7 @@
     {
       "id": "generated.remainder.00",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (0 % 0);}",
+      "source": "pub fnc main():int{return Integer.rem(0,0);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "0",
@@ -940,7 +940,7 @@
     {
       "id": "generated.remainder.01",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (1 % 2);}",
+      "source": "pub fnc main():int{return Integer.rem(1,2);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "1",
@@ -954,7 +954,7 @@
     {
       "id": "generated.remainder.02",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (42 % 0);}",
+      "source": "pub fnc main():int{return Integer.rem(42,0);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "42",
@@ -968,7 +968,7 @@
     {
       "id": "generated.remainder.03",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (-1 % 1);}",
+      "source": "pub fnc main():int{return Integer.rem(-1,1);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "-1",
@@ -982,7 +982,7 @@
     {
       "id": "generated.remainder.04",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (-7 % 3);}",
+      "source": "pub fnc main():int{return Integer.rem(-7,3);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "-7",
@@ -996,7 +996,7 @@
     {
       "id": "generated.remainder.05",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (7 % -3);}",
+      "source": "pub fnc main():int{return Integer.rem(7,-3);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "7",
@@ -1010,7 +1010,7 @@
     {
       "id": "generated.remainder.06",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (-7 % -3);}",
+      "source": "pub fnc main():int{return Integer.rem(-7,-3);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "-7",
@@ -1024,7 +1024,7 @@
     {
       "id": "generated.remainder.07",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (-9223372036854775808 % -1);}",
+      "source": "pub fnc main():int{return Integer.rem(-9223372036854775808,-1);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "-9223372036854775808",
@@ -1038,7 +1038,7 @@
     {
       "id": "generated.remainder.08",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (9223372036854775807 % 1);}",
+      "source": "pub fnc main():int{return Integer.rem(9223372036854775807,1);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "9223372036854775807",
@@ -1052,7 +1052,7 @@
     {
       "id": "generated.remainder.09",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (9223372036854775807 % -1);}",
+      "source": "pub fnc main():int{return Integer.rem(9223372036854775807,-1);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "9223372036854775807",
@@ -1066,7 +1066,7 @@
     {
       "id": "generated.remainder.10",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (-9223372036854775808 % 1);}",
+      "source": "pub fnc main():int{return Integer.rem(-9223372036854775808,1);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "-9223372036854775808",
@@ -1080,7 +1080,7 @@
     {
       "id": "generated.remainder.11",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (3037000500 % 3037000499);}",
+      "source": "pub fnc main():int{return Integer.rem(3037000500,3037000499);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "3037000500",
@@ -1094,7 +1094,7 @@
     {
       "id": "generated.remainder.12",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (-9223372036854775808 % 9223372036854775807);}",
+      "source": "pub fnc main():int{return Integer.rem(-9223372036854775808,9223372036854775807);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "-9223372036854775808",
@@ -1108,7 +1108,7 @@
     {
       "id": "generated.remainder.13",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (9007199254740993 % 1);}",
+      "source": "pub fnc main():int{return Integer.rem(9007199254740993,1);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "9007199254740993",
@@ -1122,7 +1122,7 @@
     {
       "id": "generated.remainder.14",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (-9223372036854775808 % 0);}",
+      "source": "pub fnc main():int{return Integer.rem(-9223372036854775808,0);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "-9223372036854775808",
@@ -1136,7 +1136,7 @@
     {
       "id": "generated.remainder.15",
       "kind": "generated-checked-i64-source",
-      "source": "pub fnc main():int{return (0 % 9223372036854775807);}",
+      "source": "pub fnc main():int{return Integer.rem(0,9223372036854775807);}",
       "oracle": {
         "operation": "remainder",
         "lhs": "0",

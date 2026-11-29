@@ -25,7 +25,7 @@ pub fnc main(): int { return math.add(40,2); }
 
 Conceptual ESM output:
 ```js
-function _f0(a,b) { _check(a); _check(b); return _check(a+b); } // checked i64 program-v2
+function _f0(a,b) { return BigInt.asIntN(64,a+b); } // typed args checked
 function _f1() { return 7n; }
 function _f2() { return _f0(40n,2n); }
 const math = Object.create(null);
@@ -33,8 +33,6 @@ Object.defineProperty(math,'add',{value:_f0,enumerable:true,writable:false,confi
 Object.freeze(math);
 export {math, _f2 as main};
 ```
-
-The conceptual `_check` above is the generated signed-i64 boundary helper: unlike the legacy scalar-v1 wrapping model, program-v2 rejects overflow. The two profiles are not interchangeable and arithmetic parity with Java/LLVM remains unproven without compiler-backed guest traces.
 
 The current emitted object is frozen and has no `Object.prototype`. That is **correct only for the currently supported function-only modules**; future `pub let` / mutable state and `pub val` / readonly fields need dedicated typed cells/field accessors, initialization ordering and ownership enforcement. Simply freezing all module state would be incorrect. No nested module, import resolution, module contract, actor, stateful class field or arbitrary init hook support is claimed yet. A public `routine` inside a module is rejected rather than incorrectly reified into a JS function property.
 
@@ -184,49 +182,53 @@ pub gen* values(int start): Iterator<int> {
 }
 ```
 
-Generators are represented in a separate optional `generators` section of program IR v2. Existing function-only IR keeps its historical shape. The validator independently checks exact record fields, module ownership, name/arity collisions, integer-only parameter/element types, bounded yield lists, and every yielded expression before code generation. Generated ESM uses a native `function*` only as the backend implementation of the verified activation; generator **body and yields** remain lazy, but signed-i64 **parameters are validated at invocation** (and redundantly inside the generator body), and each pull advances at most to the next yield.
+Generators are represented in a separate optional `generators` section of program IR v2. Existing function-only IR keeps its historical shape. The validator independently checks exact record fields, module ownership, name/arity collisions, integer-only parameter/element types, bounded yield lists, and every yielded expression before code generation. Generated ESM uses a native `function*` only as the backend implementation of the verified activation; construction remains lazy, including parameter validation, and each pull advances at most to the next yield.
 
 The initial slice is deliberately narrow: `Iterator<int>`, integer parameters, sequential `yield expr;`, and bare `return;`. Public root/module generators are callable through the host iterator bridge. Generator/function overload identity is the same name-plus-value-arity rule as ordinary callables: a generator and function may share a name only at different arities, and one exported dispatcher routes those arities without duplicate ESM/module properties. Private generators do not become ESM/module exports. Source-level calls/for-of over generator values, `yield*`, generator methods, non-int element types, `async gen*`, and `suspend gen*` remain fail-closed. In particular, parser acceptance is not used to claim async-iterator parity.
 
 The normative cross-backend contract is tracked in `oreslang-common-source#161`; shared six-compiler target fixtures are in `oreslang-platform-conformance#176`. JS async/suspend continuation work remains tracked by issue #76.
 
+## Opt-in AttoLang scalar-v1 correctness profile (2026-11-07)
 
-## Executed final ESM gate (2026-11-07)
+The Java reference at commit `c39100b400c4dc1475dd25f5946b136b7032d5f6`
+contains `contracts/atto-scalar-v1/cases.json`, with 19 canonical source
+cases. Its `canonical-add` fixture has the same Git blob SHA-1
+(`015f8b0f79aafa796a148d2adeff1574e8d6c491`) as the LLVM
+`contracts/atto-parity-v1/add.atto` at
+`15bdd5cc48cf64387aee7e19f2926c253eb10e08`.
+These are **source comparisons**, not Java/LLVM execution receipts.
 
-Use `npm run test:final-esm` to exercise the emitted program-v2 artifact rather than only asserting IR shape. The suite compiles 22 source cases, revalidates a JSON round-tripped program IR, requires byte-identical ESM for both compilation entrypoints, feeds each final artifact to Node 22's ESM syntax checker, and dynamically imports and invokes the emitted code. It covers exact i64 values beyond JS Number precision, checked intermediate overflow, arithmetic precedence, lexical named-argument ordering, static overloads, module privacy, bool, conditional/match, Option/Result, Symbols, fieldless classes with `new`, generator iteration, and host-boundary rejection. A separate CLI test creates a real `.atto` source, checks and publishes an `.mjs` file, executes it, and confirms a rejected source cannot publish an output.
+The program-v2 parser now accepts both `fnc inc(int x)` and
+`fnc inc(x: int)`, including compatible method and generator parameter
+positions. Resolved IR retains the original declaration parameter order,
+while named call arguments preserve their source evaluation order.
+Legacy `--program-v2` and scalar-v1 retain their existing behavior.
 
-Synchronous `gen*` is lazy in its **yield/body** evaluation, but the emitted callable now checks its signed-i64 parameters at the point of invocation. This prevents invalid host arguments from being accepted merely because the returned iterator is closed without any pull. The generator's internal checks remain defense in depth.
+The new `--atto-scalar-v1` mode is stricter: it admits root-only, integer
+`fnc` programs with literals, parameters, calls, signed unary negation, and
+`+`, `-`, `*`. It rejects the removed `%` operator, while `^` and
+`^^` remain lexical errors; it never emits ESM for unsupported bool,
+match, class, module, or ADT input through this profile. This separation
+prevents an ordinary program-v2 `%` expression from being misreported as
+canonical AttoLang conformance.
 
-A companion, machine-readable [97-case cross-backend candidate corpus](../contracts/v1/final-esm-parity/README.md) contains 17 exact LLVM reference sources (Git blob hash checked) and 80 generated checked-i64 proposals (independent BigInt oracle). Another 31 wrong-ESM mutation cases must be detected, including dropped boundary checks, changed argument binding, incorrect class receiver brands, and generator completion. These additions execute real emitted ESM under the Node tests but do **not** constitute Java or LLVM execution evidence. The checked-i64 profile is provisional; LLVM native reference sources alone do not demonstrate compatible runtime overflow policy.
+Run:
+```sh
+npm run test:atto-canonical
+node bin/oreslang-jsc.mjs --atto-scalar-v1 --check path/to/source.atto
+node bin/oreslang-jsc.mjs --atto-scalar-v1 path/to/source.atto --out=/absolute/result.mjs
+```
 
-These are executed-ESM **tests authored for Node 22**, not a current CI or Java/LLVM verification claim. Run them on the exact PR head with nonzero executed GitHub Actions steps and independently attested compiler/guest receipts before marking the corresponding cross-backend parity cells verified. Default scalar-v1 still wraps; use `--program-v2` to request the checked program-v2 lowering. Source syntax/type acceptance, actual emitted-JS syntax, and guest runtime observations must be tracked as separate gates.
+The focused tests pin and check 13 exact Java source blobs: seven positive
+integer results, three checked overflow traps, and three removed-operator
+compile-time rejections. Positive and overflow cases also verify byte-identical
+ESM from source and round-tripped, validated program IR; a CLI smoke performs
+file-source compilation and executable ESM import. Three positive Java cases
+with immutable local declarations remain **UNSUPPORTED**. Other Java
+negative cases involving assignment or eager unused-local evaluation must not
+be relabeled as matching diagnostics merely because JS rejects their source.
 
-## Generator-helper completeness and executable adversarial gate (2026-11-07)
-
-An emitter correctness defect was identified in `emitProgram()`: `hasSymbol` and `usesPortableRuntime` previously inspected function and class-method expression trees but omitted generator `yields`. Thus a standalone `gen*` with `yield #ready eq #ready ? 42 : 0` or `yield Option.unwrap_or(Option.some(42),0)` could emit syntactically valid ESM referencing undefined helpers. Helper discovery now includes every already-validated generator yield DAG. No actor semantics are implied.
-
-The new `tests/final-esm-adversarial50-20261107.test.mjs` adds 50 distinct source programs: ten signed-i64 boundary/trap cases, ten precedence/associativity identities, ten named-call binding cases, ten lazy conditional/match cases, and ten generator-only Symbol/Option/Result runtime cases. Every test validates source-vs-typed-IR ESM byte identity, checks the emitted ESM syntax under Node 22 and **executes** its public export.
-
-The new `tests/final-esm-helper-mutations20-20261107.test.mjs` adds 20 final-ESM mutation executions using 16 distinct helper names. Each mutation keeps a syntactically valid module but changes exactly one helper declaration binding. The good artifact must produce `42n`; the broken artifact must fail with a specific `ReferenceError` on generator pull. The tests explicitly catch missing runtime declarations, not just string differences.
-
-### Exact-head observation receipt
-
-`npm run evidence:final-esm` regenerates all 97 portable corpus artifacts, checks their JS syntax, executes `main()`, classifies typed values or portable checked-i64 traps and emits a JSON observation receipt including:
-
-- source Git commit/tree identity, required clean checkout, expected GitHub PR head
-- compiler and typed IR validator source SHA-256 and corpus SHA-256, checked before/after execution
-- Node version, source digest and final emitted ESM digest per fixture
-- actual 97 observed result/trap classes, run ID, attempt and job identifier when hosted
-- explicit `NOT_EXECUTED` entries for Java/GraalVM and LLVM guest evidence
-
-The GitHub Actions gate writes the JSON to `$RUNNER_TEMP`, prints the complete receipt in the source-repo workflow log, computes a SHA-256 of the saved receipt and rejects wrong-source heads. It **cannot** prove independent native parity or GitHub runner admission on its own; an exact-head hosted job with nonempty executed steps and independent review is still mandatory.
-
-## Typed result barriers and actual compiler-source mutations (2026-11-07)
-
-In addition to validated `program-ir-v2` static return types, the JS emitter now revalidates every ordinary function's and every non-void class method's **actual runtime result** through the appropriate signed-i64, bool, Symbol, Option, or Result guard. Method `void` returns retain `undefined`. Result expressions are evaluated **once**, then checked, with no host coercion or widening.
-
-`tests/final-esm-typed-return-boundaries-20261107.test.mjs` runs ten positive public ESM exports (five types × function/method) and 20 mutant ESM cases, demonstrating a foreign JavaScript result is rejected when the guard is present and can leak if the guard is deleted. A separate `tests/final-esm-compiler-mutations-20261107.test.mjs` deliberately modifies **twelve actual compiler codegen rules** on private runner-local copies of the compiler and its two imports. The suite checks real compile→ESM→Node guest divergence for omitted generator-helper analysis, named argument permutations, missing input/return checks, i64 overflow and zero-divisor classification, and class receiver branding. These copies are ephemeral test artifacts in the **source repository's runner environment**, not approved cross-organization transfers.
-
-Use `npm run test:compiler-mutants` for the focused source-mutant gate and `npm run test:final-esm` for the whole emitted ESM suite. The 97-case JSON receipt additionally hashes `execution-domain-admission.mjs`, checks source-org GitHub identity and run/attempt/job tokens, and rechecks compiler, IR validator, source-admission and corpus bytes afterward.
-
-**No executed-step CI receipt yet:** this change set is authored and committed, but the source-org GitHub Actions jobs have continued to fail before runner allocation. The test counts represent authored fixtures, not observed passing results or achieved Java/LLVM guest parity. Keep the PR draft and require source-org runner recovery, stepful CI, and independent review before merge.
+**Verification status:** code and tests are authored in a review branch;
+no stepful Node 22 CI, Java/GraalVM guest, or LLVM native guest evidence is
+asserted here. A Java/LLVM execution comparison requires exact source and
+compiler provenance, matching runtime observations and approved runner jobs.
