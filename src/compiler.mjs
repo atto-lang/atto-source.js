@@ -319,6 +319,30 @@ class Parser {
     }else throw new CompileError('E_TYPE_INFER_AMBIGUOUS: literal or immutable int parameter required',token);
     return {type,value};
   }
+  // Closed immutable arrays in structural Records. Compiler metadata only.
+  readStaticRecordArray(params,allowRuntime,budget,depth=0){
+    const at=this.peek();
+    if(depth>=23||--budget.left<0)throw new CompileError('E_AGGREGATE_DEPTH: static array budget',at);
+    this.expect('[');
+    const items=[];
+    if(this.peek().value===']')throw new CompileError('E_TYPE_INFER_AMBIGUOUS: empty Record array requires element type',at);
+    let element=null;
+    do{
+      if(items.length>=64||--budget.left<0)throw new CompileError('E_SOURCE_LIMIT: static Record array budget',at);
+      const field=this.peek().value==='['
+        ?this.readStaticRecordArray(params,allowRuntime,budget,depth+1)
+        :this.readAggregateScalar(params,allowRuntime);
+      if(!['int','bool','string','array'].includes(field.type))
+        throw new CompileError('E_TYPE_MISMATCH: unsupported Record array element',at);
+      const type=field.type==='array'?'array:'+field.shape:field.type;
+      if(element!==null&&element!==type)throw new CompileError('E_TYPE_MISMATCH: incompatible Record array elements',at);
+      element=type;items.push(field);
+      if(!this.match(','))break;
+      if(this.peek().value===']')break;
+    }while(true);
+    this.expect(']');
+    return {type:'array',shape:element,items};
+  }
   // Bounded source-local nominal Record declarations. All fields are immutable
   // i64 slots; methods lower to private scalar IR functions with explicit slots.
   // No aggregate ABI, allocation claim, mutation, generic or Map subclass yet.
@@ -827,7 +851,7 @@ class Parser {
   readConstRecordOperand(){
     const at=this.peek(),name=this.aggregateIdentifier();
     const record=this.aggregateLocals.get(name);
-    if(record?.kind!=='Record'||[...record.fields.values()].some(f=>f.type==='record'||f.type==='int'&&typeof f.value!=='bigint'))
+    if(record?.kind!=='Record'||[...record.fields.values()].some(f=>f.type==='record'||f.type==='array'||f.type==='int'&&typeof f.value!=='bigint'))
       throw new CompileError('E_RECORD_SPREAD: requires an initialized compile-time scalar Record',at);
     return record;
   }
@@ -900,6 +924,7 @@ class Parser {
     else this.expect('(');
     const close=open==='{'?'}':')', fields=new Map(base?.fields), explicit=new Set(), spreadConflicts=new Set();
     let entryCount=0,marker=false;
+    const arrayBudget={left:4096};
     if(kind==='Record'&&open==='('&&this.peek().value===':'&&
        [')',','].includes(this.ts[this.pos+1]?.value)){
       if(nominal)throw new CompileError('E_AGGREGATE_KIND: explicit Record cannot construct nominal receiver',at);
@@ -988,7 +1013,9 @@ class Parser {
           field=this.recordCaptureField(rhs.value,at);
           if(field)this.pos++;
         }
-        if(!field)field=this.readAggregateScalar(params,allowRuntime);
+        if(!field)field=kind==='Record'&&!nominal&&!base&&!pairEntry&&this.peek().value==='['
+          ?this.readStaticRecordArray(params,allowRuntime,arrayBudget)
+          :this.readAggregateScalar(params,allowRuntime);
       }
       fields.set(key,field);
       if(fields.size>64)throw new CompileError('aggregate field limit',this.peek());
@@ -1010,7 +1037,7 @@ class Parser {
       if(nominal||kind!=='Record')throw new CompileError('E_AGGREGATE_KIND: nested Record metadata only in structural Record',at);
       this.checkedRecordShape(fields,at);
     }
-    const shape={kind,fields:new Map([...fields].map(([k,v])=>[k,v.type==='record'?'record:'+v.shape:v.type]))};
+    const shape={kind,fields:new Map([...fields].map(([k,v])=>[k,v.type==='record'?'record:'+v.shape:v.type==='array'?'array:'+v.shape:v.type]))};
     if(alias!==null&&!binder){
       const expected=this.aggregateTypes.get(alias);
       if(expected.kind!==kind)throw new CompileError('E_AGGREGATE_KIND: '+alias,at);
@@ -1082,11 +1109,22 @@ class Parser {
       this.expect('.');this.expect('value');field=field.payload;
     }
     let depth=0;
-    while(field.type==='record'){
+    while(field.type==='record'||field.type==='array'){
       if(++depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: recursive projection budget',at);
-      this.expect('.');key=this.aggregateIdentifier();
-      field=field.value.fields.get(key);
-      if(!field)throw new CompileError('E_NO_FIELD: '+key,at);
+      if(field.type==='array'){
+        this.expect('[');
+        const index=this.peek();
+        if(index.kind!=='int'||!/^(0|[1-9][0-9]*)$/.test(index.value))
+          throw new CompileError('E_ARRAY_INDEX: static nonnegative integer index required',index);
+        this.pos++;this.expect(']');
+        const n=BigInt(index.value);
+        if(n>=BigInt(field.items.length))throw new CompileError('E_ARRAY_BOUNDS: static index outside array',index);
+        field=field.items[Number(n)];
+      }else{
+        this.expect('.');key=this.aggregateIdentifier();
+        field=field.value.fields.get(key);
+        if(!field)throw new CompileError('E_NO_FIELD: '+key,at);
+      }
     }
     if(field.type!=='int')throw new CompileError('JS scalar aggregate profile supports only int projections',at);
     return typeof field.value==='bigint' ? {kind:'int',n:field.value} : {...field.value};
