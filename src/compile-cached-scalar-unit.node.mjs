@@ -1,24 +1,16 @@
 // Trusted immutable installation and host-selected source-unit identity.
 // Closed scalar frontend only: no namespace/import resolver, and no arbitrary
 // cache records accepted from guests. Caller supplies reviewed closure digest.
-import {readFileSync} from 'node:fs';
+import {installationDigest} from './compiler-cache-identity.node.mjs';
 import {createHash} from 'node:crypto';
 import {compile} from './compiler.mjs';
 import {encodeCacheKey,admitLedgerRecord} from './compiler-cache-envelope.node.mjs';
 import {TrustedArtifactStore} from './compiler-artifact-store.node.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
-const files=Object.freeze(['compiler.mjs','scalar-ir.mjs','execution-domain-admission.mjs',
- 'http-actor-admission.mjs','string-literal-syntax.mjs','core-future-ownership.mjs',
- 'bang-keyword-separator.mjs',
- 'compiler-cache-envelope.node.mjs','compiler-artifact-store.node.mjs','compile-cached-scalar-unit.node.mjs'].sort());
-// The list is deliberately explicit; CI must audit new compiler imports.
-// A mutable installation is outside this API's trust model.
-export function scalarCompilerClosureSha256(){
- const entries=files.map(name=>[name,hash(readFileSync(new URL(name,import.meta.url)))]);
- return hash(JSON.stringify(['atto-js-scalar-install-v1',entries]));
-}
+export function scalarCompilerClosureSha256(){return installationDigest('scalar');}
 export function compileCachedScalarUnit({root,source,owner,unit,expectedCompilerSha256,
  scope,ledgerRecord,ledgerPin,master,cold=false}={}){
+ if(typeof cold!=='boolean')throw Error('E_CACHE_INPUT: invalid cold flag');
  if(typeof source!=='string'||source.length>262144||!source.isWellFormed()||Buffer.byteLength(source)>262144)
    throw Error('E_CACHE_INPUT: invalid source');
  // Admit even on cold or non-retained oversized output.
