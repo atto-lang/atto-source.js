@@ -1546,7 +1546,7 @@ export function compileIRUntrusted(input) {
  */
 // Internal preparation boundary used by the trusted persistent adapter.
 // No memo, generated code, or unchecked IR enters this function.
-export function prepareScalarConsumer(source,providerEntries){
+function scalarProviderStubs(providerEntries){
   const fail=()=>{throw new CompileError('invalid scalar provider interface');};
   const entries=snapshotIRData(providerEntries,fail,{maxNodes:16898,maxDepth:3,requireEnumerableArrayElements:true});
   if(!Array.isArray(entries)||entries.length<1||entries.length>128)fail();
@@ -1557,6 +1557,14 @@ export function prepareScalarConsumer(source,providerEntries){
        e.resultType!=='int'||!Array.isArray(e.params)||e.params.length>128)fail();
     return {name:e.name,params:e.params,pub:false,body:{kind:'int',n:0n}};
   });
+  return external;
+}
+// Snapshot and validate only the current provider ABI, without parsing source.
+export function checkedScalarProviderEntries(providerEntries){
+  return createScalarIR(scalarProviderStubs(providerEntries)).functions.map(({name,params,resultType})=>({name,params,resultType}));
+}
+export function prepareScalarConsumer(source,providerEntries){
+  const external=scalarProviderStubs(providerEntries);
   const ir=compileScalarSource(source,external);
   const publicInterface=ir.functions.slice(external.length).filter(f=>f.pub)
     .map(({name,params,resultType})=>Object.freeze({name,params:Object.freeze([...params]),resultType}));

@@ -7,7 +7,8 @@ import {snapshotIRData} from './ir-data-snapshot.mjs';
 import {parseStrictJsonReport} from './parity-json-strict.mjs';
 import {createHash} from 'node:crypto';
 import {buildScalarGraph,planScalarGraph,scalarGraphExternalEntries,assembleScalarGraph} from './build-scalar-graph.node.mjs';
-import {prepareScalarConsumer} from './compiler.mjs';
+import {prepareScalarConsumer,checkedScalarProviderEntries} from './compiler.mjs';
+import {persistChecked} from './compiler-checked-ir-cache.node.mjs';
 import {persistPrepared} from './compiler-fragment-cache.node.mjs';
 import {scalarInterface} from './scalar-package-interface.mjs';
 import {encodeCacheKey,admitLedgerRecord} from './compiler-cache-envelope.node.mjs';
@@ -70,5 +71,17 @@ export function buildCachedScalarGraphFragments({root,source,providers,owner,uni
  const {code,...result}=persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,
    cold,metered:false,stable,ir:p.ir,externalCount:p.externalCount,graphPlan:plan,
    finalize:moduleSource=>checkedArtifact(assembleScalarGraph(source,plan,{moduleSource,publicInterface:p.publicInterface}),source,plan)});
+ return Object.freeze(result);
+}
+
+// Exact-source checked IR for a canonical verified package dependency plan.
+export function buildCachedCheckedScalarGraphIR({root,source,providers,owner,unit,expectedCompilerSha256,
+ scope,ledgerRecord,ledgerPin,master,cold=false}={}){
+ if(typeof cold!=='boolean')throw Error('E_CACHE_INPUT: invalid cold flag');
+ providers=snapshotIRData(providers,()=>{throw Error('E_CACHE_GRAPH: invalid provider metadata');},{maxNodes:100000,maxDepth:8,requireEnumerableArrayElements:true});
+ const plan=planScalarGraph({source,providers});
+ const entries=checkedScalarProviderEntries(scalarGraphExternalEntries(plan));
+ const {code,publicInterface,...result}=persistChecked({root,source,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered:false,entries,graphPlan:plan,
+   finalize:compiled=>checkedArtifact(assembleScalarGraph(source,plan,compiled),source,plan)});
  return Object.freeze(result);
 }

@@ -1,0 +1,55 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,readdirSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
+import {compileScalarConsumer} from '../src/compiler.mjs';
+import {installationDigest} from '../src/compiler-cache-identity.node.mjs';
+import {makeLedgerRecord} from '../src/compiler-cache-envelope.node.mjs';
+import {compileCachedCheckedScalarConsumerIR as consumer} from '../src/compiler-checked-ir-cache.node.mjs';
+import {buildCachedCheckedScalarGraphIR as graph} from '../src/build-cached-scalar-graph.node.mjs';
+import {buildScalarGraph} from '../src/build-scalar-graph.node.mjs';
+const source='pub fnc main():int{return answer(40);}';
+const providerEntries=[{name:'answer',params:['x'],resultType:'int'}];
+const p={packageId:'pkg@1',publicInterface:[{name:'value',params:['x'],resultType:'int'}],imports:[{alias:'answer',exportName:'value'}]};
+const unused={packageId:'other@1',publicInterface:[{name:'value',params:['x'],resultType:'int'}],imports:[{alias:'other',exportName:'value'}]};
+const scope='tenant/checked-consumer-ir',master=Buffer.alloc(32,9),ledgerRecord=makeLedgerRecord(scope,1n,master),ledgerPin=createHash('sha256').update(ledgerRecord).digest();
+const base={source,owner:'example@1',unit:'main.atto',scope,master,ledgerRecord,ledgerPin};
+const load=code=>import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+const snap=root=>readdirSync(root).sort().map(f=>[f,readFileSync(join(root,f)).toString('hex')]);
+async function scratch(fn){const root=mkdtempSync(join(tmpdir(),'atto-checked-consumer-'));try{return await fn(root)}finally{rmSync(root,{recursive:true,force:true});}}
+test('checked consumer IR reuses frontend with exact ordered signatures',()=>scratch(async root=>{
+ const opts={...base,root,providerEntries,expectedCompilerSha256:installationDigest('scalar')};
+ const a=consumer(opts),b=consumer(opts);
+ assert.deepEqual([a.frontendRuns,a.checkedIRHits,a.retained],[1,0,true]);assert.deepEqual([b.frontendRuns,b.checkedIRHits],[0,1]);
+ assert.deepEqual({moduleSource:b.moduleSource,publicInterface:b.publicInterface},compileScalarConsumer(source,providerEntries));
+ assert.equal((await load(b.moduleSource)).bindProvider([x=>x+2n]).main(),42n);
+ const changed={...opts,providerEntries:[{...providerEntries[0],params:['y']}]},c=consumer(changed);
+ assert.notEqual(c.key,a.key);assert.equal(c.frontendRuns,1);assert.equal(c.moduleSource,compileScalarConsumer(source,changed.providerEntries).moduleSource);
+ const before=snap(root);for(const bad of [[],Array(1),[{...providerEntries[0],params:[]}],[{...providerEntries[0],params:['x','x']}],[{...providerEntries[0],params:[3]}]])assert.throws(()=>consumer({...opts,providerEntries:bad}));
+ assert.deepEqual(snap(root),before);
+}));
+test('checked graph IR restarts with canonical plan and actual guest',async()=>{
+ const cfg={...base,providers:[p,unused],expectedCompilerSha256:installationDigest('graph')};
+ if(process.env.ATTO_CHECKED_GRAPH_CHILD){
+   const opts={...cfg,root:process.env.ATTO_CHECKED_GRAPH_CHILD,providers:[unused,p]},r=graph(opts);
+   assert.deepEqual([r.frontendRuns,r.checkedIRHits],[0,1]);assert.deepEqual(r.artifact,buildScalarGraph(opts));
+   assert.equal((await load(r.artifact.moduleSource)).bindProvider([x=>x+2n,x=>x+2n]).main(),42n);
+   console.log('CHECKED_GRAPH_CHILD_HIT');return;
+ }
+ await scratch(async root=>{
+   const opts={...cfg,root},a=graph(opts);assert.deepEqual([a.frontendRuns,a.checkedIRHits,a.retained],[1,0,true]);
+   const env={...process.env,ATTO_CHECKED_GRAPH_CHILD:root};delete env.NODE_TEST_CONTEXT;
+   const child=spawnSync(process.execPath,['--test','--test-name-pattern=checked graph IR restarts',new URL(import.meta.url).pathname],{env,encoding:'utf8',timeout:60000});
+   assert.equal(child.status,0,child.stdout+child.stderr);assert.match(child.stdout,/CHECKED_GRAPH_CHILD_HIT/);
+   const b=graph({...opts,providers:[unused,p]});assert.equal(b.key,a.key);assert.equal(b.checkedIRHits,1);
+   const c=graph({...opts,providers:[{...p,packageId:'pkg@2'},unused]});assert.notEqual(c.key,a.key);assert.equal(c.frontendRuns,1);
+   const d=graph({...opts,providers:[{...p,publicInterface:[{...p.publicInterface[0],params:['y']}]},unused]});assert.notEqual(d.key,a.key);assert.equal(d.frontendRuns,1);
+   const before=snap(root);
+   assert.throws(()=>graph({...opts,source:source.replace('main()','then()')}));
+   assert.throws(()=>graph({...opts,providers:[{...p,imports:[{alias:'answer',exportName:'missing'}]},unused]}));
+   assert.deepEqual(snap(root),before);
+ });
+});
