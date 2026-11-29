@@ -1,7 +1,7 @@
 # AttoIndex facts-v1 declaration pilot
 
 Run `node bin/oreslang-jsc.mjs --index-facts-v1 SOURCE LOGICAL.atto`.
-The logical path must be relative, ASCII and canonical. The CLI admits
+The logical path must be canonical workspace-relative UTF-8 with a maximum of 1024 bytes, without normalization, control characters, backslash, colon, empty or dot/traversal components. This branch uses the same validator as the sibling JS producer #372. Header line counts follow LF-delimited source bytes. The CLI admits
 bounded regular UTF-8 files without a BOM and publishes JSONL only after
 the compiler accepts the unit. No artifact is written by this command.
 The existing static-facts-v0 and ordinary compile routes remain separate.
