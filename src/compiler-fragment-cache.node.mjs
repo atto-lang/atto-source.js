@@ -24,26 +24,26 @@ function decodeMemo(bytes){
  return prior;
 }
 export function compileCachedScalarFragments({root,source,owner,unit,expectedCompilerSha256,
- scope,ledgerRecord,ledgerPin,master,cold=false,metered=false}={}){
- if(typeof cold!=='boolean'||typeof metered!=='boolean')throw Error('E_CACHE_INPUT: invalid fragment options');
+ scope,ledgerRecord,ledgerPin,master,cold=false,metered=false,stable=false}={}){
+ if(typeof stable!=='boolean'||typeof cold!=='boolean'||typeof metered!=='boolean')throw Error('E_CACHE_INPUT: invalid fragment options');
  // Validate the entire source first. No cache mutation for invalid source.
  const ir=compileToIR(source);
- return persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered,ir,externalCount:0});
+ return persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered,stable,ir,externalCount:0});
 }
 // Provider descriptors are snapshotted and fully checked before reading any
 // persistent generation. The ordered ABI is part of the container identity;
 // generated bindings and the public interface are always rebuilt.
 export function compileCachedScalarConsumerFragments({root,source,providerEntries,owner,unit,expectedCompilerSha256,
- scope,ledgerRecord,ledgerPin,master,cold=false,metered=false}={}){
- if(typeof cold!=='boolean'||metered!==false)throw Error('E_CACHE_INPUT: invalid consumer fragment options');
+ scope,ledgerRecord,ledgerPin,master,cold=false,metered=false,stable=false}={}){
+ if(typeof stable!=='boolean'||typeof cold!=='boolean'||metered!==false)throw Error('E_CACHE_INPUT: invalid consumer fragment options');
  const {ir,externalCount,publicInterface}=prepareScalarConsumer(source,providerEntries);
- const {code,...stats}=persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered:false,ir,externalCount});
+ const {code,...stats}=persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered:false,stable,ir,externalCount});
  return Object.freeze({...stats,moduleSource:code,publicInterface});
 }
 // Internal trusted-module boundary, not a public guest or package API.
 // All callers must prepare current checked IR and trusted graph metadata first.
 // A finalizer may reject output (e.g. manifest limits) before any publication.
-export function persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered,ir,externalCount,graphPlan=null,finalize=null}){
+export function persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered,ir,externalCount,graphPlan=null,finalize=null,stable=false}){
  const admitted=admitLedgerRecord(scope,ledgerRecord,ledgerPin,master);admitted.fill(0);
  const compiler=installationDigest(graphPlan?'graph':'scalar');
  if(compiler!==expectedCompilerSha256)throw Error('E_CACHE_COMPILER: installation digest mismatch');
@@ -51,13 +51,13 @@ export function persistPrepared({root,owner,unit,expectedCompilerSha256,scope,le
  const key=encodeCacheKey({stage:graphPlan?'scalar-graph-fragment-generation-v1':externalCount?'scalar-consumer-fragment-generation-v1':'scalar-fragment-generation-v1',owner,unitKind:graphPlan?'namespace':'source-unit',unit,compiler,
    toolchain:hash(JSON.stringify([process.versions,process.platform,process.arch])),
    target:hash(graphPlan?'edge-js':'node-esm'),configuration:hash(graphPlan?'bound-scalar-i64-wrap-v1':externalCount?'consumer-scalar-i64-wrap-v1':metered?'metered-scalar-i64-wrap-v1':'closed-scalar-i64-wrap-v1'),
-   sources:hash('generation-by-validated-fragment-v1'),bindings,generated:null,dependencies:graphPlan?graphPlan.dependencies.map(d=>({identity:d.packageId,digest:d.interfaceSha256})):[]});
+   sources:hash(stable?'generation-by-symbolic-relocation-v1':'generation-by-validated-fragment-v1'),bindings,generated:null,dependencies:graphPlan?graphPlan.dependencies.map(d=>({identity:d.packageId,digest:d.interfaceSha256})):[]});
  const store=new TrustedArtifactStore(root),auth=[scope,ledgerRecord,ledgerPin,master];
  const hit=cold?null:store.load(key,...auth);
  const prior=hit===null?new Map():decodeMemo(hit);
  // The container key deliberately survives source edits; each selected
  // fragment must still match the complete current validated emission key.
- const result=emitValidated(ir,prior,metered,externalCount);
+ const result=emitValidated(ir,prior,metered,externalCount,stable);
  const artifact=finalize?finalize(result.code):null;
  const bytes=Buffer.from(JSON.stringify([...result.next]),'utf8');
  let retained=false;

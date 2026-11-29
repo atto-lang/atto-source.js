@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {compile,compileUntrusted,compileScalarConsumer,IncrementalSession} from '../src/compiler.mjs';
+import {compileCachedScalarFragments as build,compileCachedScalarConsumerFragments as consumer} from '../src/compiler-fragment-cache.node.mjs';
+import {installationDigest} from '../src/compiler-cache-identity.node.mjs';
+import {makeLedgerRecord} from '../src/compiler-cache-envelope.node.mjs';
+import {buildCachedScalarGraphFragments as graph} from '../src/build-cached-scalar-graph.node.mjs';
+import {buildScalarGraph} from '../src/build-scalar-graph.node.mjs';
+const a='fnc a():int{return 10;} fnc b():int{return 20;} pub fnc main():int{return a()+b();}';
+const b='pub fnc main():int{return a()+b();} fnc b():int{return 20;} fnc a():int{return 10;}';
+const load=code=>import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+const scope='tenant/stable',master=Buffer.alloc(32,3),ledgerRecord=makeLedgerRecord(scope,1n,master),ledgerPin=createHash('sha256').update(ledgerRecord).digest();
+const base={owner:'pkg@1',unit:'main.atto',scope,master,ledgerRecord,ledgerPin,stable:true,expectedCompilerSha256:installationDigest('scalar')};
+test('stable declaration relocations preserve exact cold bytes after reorder, insertion, deletion and retarget',async()=>{
+ const s=new IncrementalSession(),first=s.build(a,{stable:true});assert.deepEqual([first.emitted,first.reused],[3,0]);
+ for(const [source,counts,value] of [[b,[0,3],30n],['fnc extra():int{return 1;} '+b,[1,3],30n],[b,[0,3],30n],[b.replace('a()+b()','b()+b()'),[1,2],40n]]){
+   const r=s.build(source,{stable:true});assert.deepEqual([r.emitted,r.reused],counts);assert.equal(r.code,compile(source));assert.equal((await load(r.code)).main(),value);
+ }
+ assert.throws(()=>s.build(b.replace('a()+b()','missing()'),{stable:true}));
+ assert.equal(s.build(b.replace('a()+b()','b()+b()'),{stable:true}).reused,3);
+ const m=s.build(b,{stable:true,metered:true});assert.equal(m.reused,0);assert.equal(m.code,compileUntrusted(b));
+ assert.equal(s.build(b).reused,0);
+});
+test('persistent stable closed and consumer generations relocate current slots',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'atto-stable-fragment-'));
+ try{
+  const opts={...base,root,source:a},x=build(opts),y=build({...opts,source:b});
+  assert.deepEqual([y.emitted,y.reused],[0,3]);assert.equal(y.key,x.key);assert.equal(y.code,compile(b));assert.equal((await load(y.code)).main(),30n);
+  const ordinary=build({...opts,stable:false});assert.notEqual(ordinary.key,x.key);assert.equal(ordinary.reused,0);
+  const providerEntries=[{name:'provider',params:['x'],resultType:'int'}];
+  const source='fnc a(int x):int{return provider(x);} pub fnc main():int{return a(41);}';
+  const reordered='pub fnc main():int{return a(41);} fnc a(int x):int{return provider(x);}';
+  const c={...base,root,source,providerEntries};consumer(c);
+  const r=consumer({...c,source:reordered});assert.deepEqual([r.emitted,r.reused],[0,2]);
+  assert.equal(r.moduleSource,compileScalarConsumer(reordered,providerEntries).moduleSource);
+  assert.equal((await load(r.moduleSource)).bindProvider([x=>x+1n]).main(),42n);
+  const providers=[{packageId:'provider@1',publicInterface:[{name:'value',params:['x'],resultType:'int'}],imports:[{alias:'provider',exportName:'value'}]}];
+  const g={...base,root,source,providers,expectedCompilerSha256:installationDigest('graph')};graph(g);
+  const z=graph({...g,source:reordered});assert.deepEqual([z.emitted,z.reused],[0,2]);assert.deepEqual(z.artifact,buildScalarGraph({source:reordered,providers}));
+  assert.equal((await load(z.artifact.moduleSource)).bindProvider([x=>x+1n]).main(),42n);
+ }finally{rmSync(root,{recursive:true,force:true});}
+});
+test('stable mode rejects nonboolean options and retains legacy defaults',()=>{
+ const s=new IncrementalSession();assert.throws(()=>s.build(a,{stable:'yes'}));s.build(a);const r=s.build(b);assert.deepEqual([r.emitted,r.reused],[2,1]);assert.equal(r.code,compile(b));
+});
