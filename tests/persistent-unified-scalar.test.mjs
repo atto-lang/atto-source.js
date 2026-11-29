@@ -81,3 +81,21 @@ test('profile identity and cold admission stay distinct',()=>scratch(root=>{
  assert.throws(()=>build({...opts,expectedCompilerSha256:'0'.repeat(64)}),/installation digest mismatch/);
  assert.notEqual(same({...opts,owner:'workspace:other'}).key,a.key);
 }));
+
+test('distinct package instances sharing a bounded slot cannot reuse one another',()=>scratch(root=>{
+ const seen=new Map();let pair;
+ for(let i=0;i<17;i++){
+   const opts={...base,root,owner:'workspace:eviction-'+i};
+   const r=same(opts);assert.deepEqual(counts(r),[4,0,4,0,true]);
+   const prior=seen.get(r.key[0]);
+   if(prior){pair=[prior,opts];break;}
+   seen.set(r.key[0],opts);
+ }
+ assert.ok(pair,'17 distinct keys must share one of 16 slots');
+ const [a,b]=pair;
+ const ra=same(a);assert.deepEqual(counts(ra),[4,0,4,0,true]);
+ assert.deepEqual(counts(same(a)),[0,4,0,4,true]);
+ const rb=same(b);assert.notEqual(rb.key,ra.key);assert.equal(rb.key[0],ra.key[0]);
+ assert.deepEqual(counts(rb),[4,0,4,0,true]);
+ assert.deepEqual(counts(same(a)),[4,0,4,0,true]);
+}));
