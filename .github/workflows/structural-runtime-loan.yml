@@ -6,6 +6,7 @@ on:
       - 'src/structural-types.mjs'
       - 'tests/structural-types.test.mjs'
       - 'verification/formal/structural-authority.smt2'
+      - 'verification/formal/structural-mutable-variance.smt2'
       - 'src/ir-data-snapshot.mjs'
       - 'tests/structural-runtime*.test.mjs'
       - 'verification/formal/structural-runtime-loan.smt2'
@@ -40,5 +41,6 @@ jobs:
           sudo apt-get install -y z3
           test "$(z3 -T:30 verification/formal/structural-runtime-loan.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
           test "$(z3 -T:30 verification/formal/structural-authority.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
+          test "$(z3 -T:30 verification/formal/structural-mutable-variance.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
       - name: Full repository regression
         run: npm test

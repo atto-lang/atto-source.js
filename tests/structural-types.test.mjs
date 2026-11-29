@@ -207,3 +207,26 @@ test('nominal assignment cannot erase actor or readonly authority or substitute 
  assert.equal(canAssignNominal(proxy,c()),false);
  assert.equal(reads,0);
 });
+
+test('whole descriptor admission and mutable alias invariance',()=>{
+ const f=(name,type)=>({name,type,public:true});
+ const rec=(fields=[],extra={})=>({kind:'record',fields,...extra});
+ const ro=(fields=[])=>rec(fields,{readOnly:true});
+ const mut=rec([],{mutable:true});
+ const m=(params=[],extra={})=>({name:'m',params,result:'int',public:true,...extra});
+ const tuple=x=>({kind:'tuple',elements:[x]});
+ for(const bad of [
+   rec([],{mutable:true,readOnly:true}),rec([f('x',tuple('bogus'))]),
+   rec([f('x',{kind:'var',name:'T'})]),rec([],{methods:[m([],{result:tuple('bogus')})]}),
+   rec([],{methods:null}),rec([f('x',rec([],{mutable:true,readOnly:true}))])
+ ])assert.equal(canBorrowStructural(bad,ro()),false);
+ assert.equal(canImplementMethod(m([],{generics:null}),m()),false);
+ assert.equal(canImplementMethod(m(),m([],{static:true})),false);
+ assert.equal(canImplementMethod(m([{type:ro(),mutable:true}]),m([{type:mut,mutable:true}])),false);
+ assert.equal(canAssignNominal(rec([f('x',mut)],{mutable:true}),rec([f('x',ro())],{mutable:true})),false);
+ assert.equal(canBorrowStructural(rec([f('hidden',tuple('int'))]),ro()),true);
+ assert.equal(canImplementMethod(m([{type:ro()}]),m([{type:mut}])),true);
+ assert.equal(canImplementMethod(m([{type:mut,mutable:true}]),m([{type:mut,mutable:true}])),true);
+ assert.equal(canAssignNominal(rec([f('x',mut)]),ro([f('x',ro())])),true);
+ assert.equal(canImplementMethod(m([]),m([],{abstract:true})),true);
+});
