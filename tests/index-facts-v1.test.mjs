@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {indexFactsV1} from '../src/index-facts-v1.node.mjs';
+import {indexFactsV1,indexCallGraphV1} from '../src/index-facts-v1.node.mjs';
 import {compileAttoScalarV1} from '../src/program-v2.mjs';
 const source='fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n';
 test('actual scalar compiler: common declaration corpus and exact byte identity',()=>{
@@ -100,6 +100,47 @@ test('quartet int_order fixture preserves parameter ordinal and ordinary emissio
   ]);
   assert.ok(rows.filter(r=>r.kind==='function').every(r=>r.coverage==='partial'&&r.rejected===null));
   assert.equal(compileAttoScalarV1(code),before);
+});
+
+test('actual checked call graph: distinct edges, nested calls and dormant helpers',()=>{
+  const fixtures=[
+    [source,['increment/1','main/0','twice/1'],[['main/0','increment/1'],['main/0','twice/1']]],
+    ['fnc twice(int x): int { return x + x; } fnc dormant(int x): int { return twice(x); } fnc main(): int { return twice(3) + twice(4); }',
+     ['dormant/1','main/0','twice/1'],[['dormant/1','twice/1'],['main/0','twice/1']]],
+    ['fnc main(): int { return 42; }',['main/0'],[]]
+  ];
+  for(const [code,nodes,edges] of fixtures){
+    const before=compileAttoScalarV1(code),facts=indexFactsV1(code,'logical/日本😀');
+    const raw=indexCallGraphV1(code,'logical/日本😀'),doc=JSON.parse(raw);
+    assert.equal(doc.schema,'atto-index-checked-direct-calls-v1');
+    assert.equal(doc.producer,'atto-source.js');
+    assert.equal(doc.unit,'logical/日本😀');
+    assert.equal(doc.source_sha256,createHash('sha256').update(code).digest('hex'));
+    assert.equal(doc.dependency_complete,false);
+    assert.deepEqual(doc.declarations,nodes);
+    assert.deepEqual(doc.direct_calls,edges);
+    assert.equal(indexCallGraphV1(code,'logical/日本😀'),raw);
+    assert.equal(indexFactsV1(code,'logical/日本😀'),facts);
+    assert.equal(compileAttoScalarV1(code),before);
+  }
+  for(const bad of ['fnc main(): int { return missing(1); }',
+    'fnc main(): int { return absent; }','\uFEFF'+source])
+    assert.throws(()=>indexCallGraphV1(bad,'logical'));
+  assert.throws(()=>indexCallGraphV1(source,'../bad'));
+});
+test('checked call graph CLI fails closed before publication',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'atto-call-graph-'));
+  try{
+    const path=join(dir,'x.atto');writeFileSync(path,source);
+    const cli=fileURLToPath(new URL('../bin/oreslang-jsc.mjs',import.meta.url));
+    const run=(...args)=>spawnSync(process.execPath,[cli,'--index-call-graph-v1',...args],{encoding:'utf8',timeout:30000});
+    const good=run(path,'logical/日本😀');
+    assert.equal(good.status,0,good.stderr);
+    assert.deepEqual(JSON.parse(good.stdout),JSON.parse(indexCallGraphV1(source,'logical/日本😀')));
+    for(const bad of [run(path,'../x'),run(path,'logical','extra')]){
+      assert.notEqual(bad.status,0);assert.equal(bad.stdout,'');
+    }
+  }finally{rmSync(dir,{recursive:true,force:true});}
 });
 
 test('checked direct calls preserve argument order, repeated reads and return lineage',()=>{

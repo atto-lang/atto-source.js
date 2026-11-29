@@ -6,7 +6,7 @@ import {validIndexUnitPath} from './index-unit-path-v1.mjs';
 import {compileToAttoScalarIRV1,compileProgramIRV2,tokenizeCountedProfileSource} from './program-v2.mjs';
 
 const nameOK=s=>typeof s==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}(?![\s\S])/.test(s);
-export function indexFactsV1(source,unit){
+function checkedIndexProjection(source,unit){
   if(!validIndexUnitPath(unit))throw Error('invalid logical unit');
   if(typeof source!=='string'||source.startsWith('\uFEFF')||source.includes('\0')||
      Buffer.byteLength(source,'utf8')>262144||Buffer.from(source,'utf8').toString('utf8')!==source)
@@ -52,5 +52,52 @@ export function indexFactsV1(source,unit){
   }
   const output=records.map(r=>JSON.stringify(r)).join('\n')+'\n';
   if(Buffer.byteLength(output,'utf8')>16*1024*1024)throw Error('fact stream exceeds budget');
-  return output;
+  return {output,ir,records};
+}
+
+export function indexFactsV1(source,unit){
+  return checkedIndexProjection(source,unit).output;
+}
+
+
+/** Checked local call graph from resolved scalar IR. Not complete dependencies. */
+export function indexCallGraphV1(source,unit){
+  const {ir,records}=checkedIndexProjection(source,unit);
+  const declarations=records.filter(r=>r.kind==='function').map(r=>r.id);
+  if(declarations.length!==ir.functions.length||!declarations.includes('main/0'))
+    throw Error('invalid declaration inventory');
+  const edges=new Map();
+  let visited=0;
+  for(let i=0;i<ir.functions.length;i++){
+    const owner=declarations[i];
+    const walk=(expr,depth)=>{
+      if(!expr||typeof expr!=='object'||depth>256||++visited>200000)
+        throw Error('call graph traversal budget or invalid expression');
+      const child=e=>walk(e,depth+1);
+      switch(expr.kind){
+        case 'int':case 'param':case 'capture':return;
+        case 'local':child(expr.init);child(expr.body);return;
+        case 'i32Check':case 'refinementCheck':case 'neg':child(expr.inner);return;
+        case 'binary':child(expr.left);child(expr.right);return;
+        case 'call':{
+          const target=expr.target;
+          if(!Number.isSafeInteger(target)||target<0||target>=declarations.length||
+             !Array.isArray(expr.args)||expr.args.length!==ir.functions[target].params.length)
+            throw Error('unresolved direct call');
+          const callee=declarations[target];
+          edges.set(owner+'\0'+callee,[owner,callee]);
+          for(const arg of expr.args)child(arg);
+          return;
+        }
+        default:throw Error('unsupported checked call graph expression: '+expr.kind);
+      }
+    };
+    walk(ir.functions[i].body,0);
+  }
+  const direct_calls=[...edges.keys()].sort().map(k=>edges.get(k));
+  const result=JSON.stringify({schema:'atto-index-checked-direct-calls-v1',producer:'atto-source.js',
+    unit,source_sha256:records[0].source_sha256,declarations:declarations.sort(),
+    direct_calls,dependency_complete:false});
+  if(Buffer.byteLength(result,'utf8')>16*1024*1024)throw Error('call graph exceeds budget');
+  return result;
 }
