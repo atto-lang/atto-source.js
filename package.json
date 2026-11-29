@@ -24,6 +24,7 @@
     "./java-js-parity-v1": "./src/java-js-parity-v1.mjs",
     "./js-numeric-boundary-v1": "./src/js-numeric-boundary-v1.mjs",
     "./static-facts-v0.node": "./src/static-facts-v0.node.mjs",
+    "./index-declarations-v1.node": "./src/index-declarations-v1.node.mjs",
     "./actor-host.browser": "./src/actor-host.browser.mjs",
     "./actor-host.node": "./src/actor-host.node.mjs",
     "./tenant-isolation-policy": "./src/tenant-isolation-policy.mjs",
