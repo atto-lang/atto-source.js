@@ -1,6 +1,6 @@
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
-import {createScalarIR} from './scalar-ir.mjs';
+import {createScalarIR,ScalarConversionSession} from './scalar-ir.mjs';
 import {snapshotIRData} from './ir-data-snapshot.mjs';
 import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
@@ -1482,7 +1482,7 @@ function lowerReusableSlot(tokens,source) {
 }
 
 export function compileToIR(source) { return compileScalarSource(source,[]); }
-function compileScalarSource(source,external) {
+function compileScalarSource(source,external,convert=createScalarIR) {
   const {tokens,ownershipBang}=lex(source);
   // Reject affine Future violations at the compiler core boundary before IR.
   // Valid Future code still cannot execute in the scalar-only JS backend.
@@ -1507,7 +1507,7 @@ function compileScalarSource(source,external) {
   const parser=new Parser(tokens);
   const parsed=parser.parse();
   try {
-    const ir=createScalarIR([...external,...parsed]);
+    const ir=convert([...external,...parsed]);
     // A JS engine's BigInt storage and allocation behavior are not statically
     // controlled by this ESM backend. Never silently accept @noalloc.
     const allocation=parser.guarantees.find(x=>x.marker==='noalloc');
@@ -1596,6 +1596,29 @@ export class RelocatableScalarSession {
     const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,metered,0,true);
     this.#memo=result.next;
     return {code:result.code,emitted:result.emitted,reused:result.reused};
+  }
+}
+/** Experimental scalar session: selectively reuse parser-to-IR conversion
+ * and symbolic emission. Lexing, parsing, all IR validation and cycle checks
+ * still execute; no general Atto ownership/effect cache claim.
+ */
+export class IncrementalSemanticScalarSession {
+  #conversion=new ScalarConversionSession();
+  #memo=new Map();
+  build(source,{cold=false,metered=false}={}){
+    if(typeof cold!=='boolean'||typeof metered!=='boolean')throw new CompileError('invalid incremental options');
+    let staged;
+    const ir=compileScalarSource(source,[],parsed=>{
+      staged=this.#conversion.prepare(parsed,cold);
+      return staged.ir;
+    });
+    const result=emitValidated(ir,cold?new Map():this.#memo,metered,0,true);
+    // The closed RawPointer fallback does not enter the conversion session.
+    // Drop any previous conversion snapshot rather than claiming a hit.
+    if(staged)staged.commit();else this.#conversion=new ScalarConversionSession();
+    this.#memo=result.next;
+    return {code:result.code,emitted:result.emitted,reused:result.reused,
+      converted:staged?.converted??ir.functions.length,conversionReused:staged?.reused??0};
   }
 }
 export function compile(source) {
