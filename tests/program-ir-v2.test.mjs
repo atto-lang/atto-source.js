@@ -145,7 +145,7 @@ test('module namespace scope keeps overload-family identity separate from file r
 });
 
 test('dotted source namespace is metadata, not a host or import capability',async()=>{
- const src='namespace payments.audit; pub fnc main():int{return 42;}';
+ const src='use namespace payments.audit; pub fnc main():int{return 42;}';
  const ir=compileToProgramIRV2(src);
  assert.equal(ir.sourceNamespace,'payments.audit');
  assert.equal(validateProgramIRV2(ir).sourceNamespace,'payments.audit');
