@@ -26,3 +26,16 @@ compiler/exporter module bodies in a V8 isolate with a static import/export
 adapter and independent UTF-8/SHA-256 implementations. The generated scalar
 guest returned 22. This did not execute native Node module loading, filesystem
 CLI or the full test suite. No release or cross-backend qualification claim.
+
+## Experimental checked SSA sidecar
+The separate host module `src/ssa-evidence-v1.node.mjs` exports
+`ssaEvidenceV1(source, logicalUnit)`. It projects the compiler's checked
+scalar-v1 IR into the AttoIndex experimental `atto-ssa-evidence-v1`
+wire format. The pilot only admits closed integer functions, parameters,
+constants, negation, addition/subtraction/multiplication and resolved
+calls. Other operators and expressions reject rather than disappear.
+Each function has one block, ordered definitions and an explicit return;
+each call defines a unique occurrence ID in its owning function. It
+preserves the source digest and normal compiler output. This is not a
+native SSA backend, a source-to-artifact proof or a full coverage claim.
+Run `node --test tests/ssa-evidence-v1.test.mjs`. No guest linkage is added.
