@@ -49,7 +49,7 @@ test('do required for discard, but return sync task produces value',async()=>{
 test('checked arithmetic in a value-producing inline task still traps',async()=>{
   const {module_source}=transpile_to_worker(main('return sync task<int> { return 9223372036854775807 + 1; };'));
   const mod=await import('data:text/javascript,'+encodeURIComponent(module_source));
-  await assert.rejects((await mod.create_tenant({})).on_message(),/E_GUEST_PANIC_1/);
+  await assert.rejects((await mod.create_tenant({tenant:'t',generation:1})).on_message(),/E_GUEST_PANIC_1/);
 });
 
 test('do sync task is void-only even if the value could otherwise be discarded',()=>{
