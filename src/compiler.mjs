@@ -577,6 +577,26 @@ export function compile(source) {
       tokens[i + 1]?.kind === 'id' &&
       tokens[i + 2]?.value === '=' &&
       tokens[i + 3]?.value === '|');
+    // Plain const has historically selected the void profile. Route only
+    // explicit int result annotations to the closed scalar int emitter.
+    const hasPlainIntLambda = tokens.some((t, i) => {
+      if (t.kind !== 'id' || t.value !== 'const' ||
+          tokens[i + 1]?.kind !== 'id' || tokens[i + 2]?.value !== '=' ||
+          tokens[i + 3]?.kind !== 'sym' || tokens[i + 3]?.value !== '|') return false;
+      // The scalar emitter has at most eight parameters. Limit lookahead
+      // independently; the real parser still checks names, arity and syntax.
+      const end = Math.min(i + 40, tokens.length);
+      for (let j = i + 4; j < end; j++) {
+        if (tokens[j].kind !== 'sym' || tokens[j].value !== '|') continue;
+        const a = tokens[j + 1]?.value, b = tokens[j + 2]?.value;
+        const c = tokens[j + 3]?.value, d = tokens[j + 4]?.value;
+        return ((a === ':' || a === '=>') && b === 'int') ||
+          (a === '->' && ((b === 'int' && c === '{') ||
+            (b === '<' && c === 'int' && d === '>') ||
+            (b === '(' && c === 'int' && d === ')')));
+      }
+      return false;
+    });
     const hasTypedLocalCallable = tokens.some((t, i) =>
       t.kind === 'id' && (t.value === 'val' || t.value === 'const') &&
       tokens[i + 1]?.kind === 'id' &&
@@ -584,7 +604,7 @@ export function compile(source) {
       tokens[i + 3]?.value === 'fnc' &&
       tokens[i + 4]?.value === '(');
     if (hasVoidLambda || hasConstFnc || hasUnpipedAnonymous || hasTypedLocalCallable) {
-      return hasConstFnc || hasUnpipedAnonymous || hasTypedLocalCallable
+      return hasConstFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasPlainIntLambda
         ? compileIntConstLambdaDirect(tokens)
         : compileVoidLambdaDirect(tokens);
     }
