@@ -6,7 +6,9 @@ import {installationDigest} from './compiler-cache-identity.node.mjs';
 import {snapshotIRData} from './ir-data-snapshot.mjs';
 import {parseStrictJsonReport} from './parity-json-strict.mjs';
 import {createHash} from 'node:crypto';
-import {buildScalarGraph,planScalarGraph} from './build-scalar-graph.node.mjs';
+import {buildScalarGraph,planScalarGraph,scalarGraphExternalEntries,assembleScalarGraph} from './build-scalar-graph.node.mjs';
+import {prepareScalarConsumer} from './compiler.mjs';
+import {persistPrepared} from './compiler-fragment-cache.node.mjs';
 import {scalarInterface} from './scalar-package-interface.mjs';
 import {encodeCacheKey,admitLedgerRecord} from './compiler-cache-envelope.node.mjs';
 import {TrustedArtifactStore} from './compiler-artifact-store.node.mjs';
@@ -53,4 +55,20 @@ export function buildCachedScalarGraph({root,source,providers,owner,unit,expecte
    catch(e){if(!String(e.message).startsWith('E_CACHE_BUSY:'))throw e;}
  }
  return {key,artifact,emitted:1,reused:0,retained};
+}
+
+// Opt-in function-fragment generation for a verified package dependency plan.
+// A body edit may reuse exact numeric fragments. Any package ID, alias, export,
+// ordered ABI, compiler or target change fences the persistent generation.
+// Never publish before manifest and public ABI admission succeeds.
+export function buildCachedScalarGraphFragments({root,source,providers,owner,unit,expectedCompilerSha256,
+ scope,ledgerRecord,ledgerPin,master,cold=false}={}){
+ if(typeof cold!=='boolean')throw Error('E_CACHE_INPUT: invalid cold flag');
+ providers=snapshotIRData(providers,()=>{throw Error('E_CACHE_GRAPH: invalid provider metadata');},{maxNodes:100000,maxDepth:8,requireEnumerableArrayElements:true});
+ const plan=planScalarGraph({source,providers});
+ const p=prepareScalarConsumer(source,scalarGraphExternalEntries(plan));
+ const {code,...result}=persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,
+   cold,metered:false,ir:p.ir,externalCount:p.externalCount,graphPlan:plan,
+   finalize:moduleSource=>checkedArtifact(assembleScalarGraph(source,plan,{moduleSource,publicInterface:p.publicInterface}),source,plan)});
+ return Object.freeze(result);
 }
