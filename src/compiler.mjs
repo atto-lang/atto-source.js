@@ -1486,6 +1486,10 @@ export function compileToIR(source) { return compileScalarSource(source,[]); }
 // lexing and all admission preflights run before this helper. Any other
 // grammar falls back to the original whole-module parser.
 function scalarDeclarationSlices(tokens){
+  // Exclude position-sensitive aggregate/member syntax and other extended
+  // grammar from the reusable profile, even if valid in the ordinary parser.
+  const simple=t=>t?.kind==='id'||t?.kind==='int'||
+    (t?.kind==='sym'&&['(',')','{','}',':',',',';','+','-','*'].includes(t.value));
   const slices=[];let i=0;
   while(tokens[i]?.kind!=='eof'){
     const start=i;
@@ -1494,14 +1498,14 @@ function scalarDeclarationSlices(tokens){
     i++;
     while(tokens[i]?.kind!=='eof'&&tokens[i]?.value!=='{'){
       const t=tokens[i++];
-      if(!t||!['id','int','sym'].includes(t.kind)||['}','@',';'].includes(t.value))return null;
+      if(!simple(t)||['}',';'].includes(t.value))return null;
     }
     if(tokens[i]?.value!=='{')return null;
     i++;
     if(tokens[i]?.value!=='return')return null;
     while(tokens[i]?.kind!=='eof'&&tokens[i]?.value!=='}'){
       const t=tokens[i++];
-      if(!t||!['id','int','sym'].includes(t.kind)||['{','@'].includes(t.value))return null;
+      if(!simple(t)||t.value==='{')return null;
     }
     if(tokens[i]?.value!=='}')return null;
     i++;
