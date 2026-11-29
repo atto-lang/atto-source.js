@@ -1,3 +1,4 @@
+import {snapshotIRData} from './ir-data-snapshot.mjs';
 import {isIdentifier} from './portable-unicode-identifier-v1.mjs';
 // Versioned, JSON-safe Oreslang scalar IR for the experimental JS backend.
 // This contract is intentionally narrower than Oreslang's eventual shared typed IR.
@@ -120,6 +121,7 @@ export function createScalarIR(parsedFunctions) {
 // Validate and canonicalize all externally supplied IR before code generation.
 // This is a format/type gate, NOT a sandbox for adversarial JS objects.
 export function validateScalarIR(ir) {
+  ir=snapshotIRData(ir,fail);
   record(ir, ['schemaVersion', 'dialect', 'integerModel', 'functions'], 'module');
   if (ir.schemaVersion !== SCALAR_IR_VERSION || ir.dialect !== SCALAR_IR_DIALECT ||
       ir.integerModel !== SCALAR_IR_INT_MODEL) fail('unsupported IR version/dialect/integer model');

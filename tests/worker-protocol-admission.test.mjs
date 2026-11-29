@@ -185,3 +185,88 @@ test('successful Worker responses exceeding complexity budget revoke pending rec
   assert.equal(worker.terminated,1);
   await actor.close();
 });
+
+
+test('reentrant response error getter cannot replace a failed receipt with success',async()=>{
+  const worker=new StubNodeWorker(),actor=client(worker);
+  worker.frame('ready');await actor.ready;
+  const pending=assert.rejects(actor.request({args:[1n,2n]}),/reentrant actor event/);
+  await nextTurn();
+  worker.emit('message',{protocol:PROTOCOL,kind:'result',id:1,ok:false,get error(){
+    worker.frame('result',{id:1,ok:true,value:42n});
+    return 'failed request';
+  }});
+  await pending;
+  assert.equal(actor.pending,0);
+  assert.equal(actor.pendingBytes,0);
+  assert.equal(worker.terminated,1);
+  await assert.rejects(actor.request({args:[3n,4n]}),/actor closed/);
+  await actor.close();
+});
+
+test('reentrant worker error message getter cannot commit a late success',async()=>{
+  const worker=new StubNodeWorker(),actor=client(worker);
+  worker.frame('ready');await actor.ready;
+  const pending=assert.rejects(actor.request({args:[1n,2n]}),/reentrant actor event/);
+  await nextTurn();
+  worker.emit('error',{get message(){
+    worker.frame('result',{id:1,ok:true,value:42n});
+    return 'injected worker failure';
+  }});
+  await pending;
+  assert.equal(actor.pending,0);
+  assert.equal(worker.terminated,1);
+  await actor.close();
+});
+
+test('reentrant browser message data getter fails closed before nested success',async()=>{
+  const worker=new StubBrowserWorker(),actor=client(worker);
+  worker.emit('message',{protocol:PROTOCOL,kind:'ready'});await actor.ready;
+  const pending=assert.rejects(actor.request({args:[1n,2n]}),/reentrant actor event/);
+  await nextTurn();
+  worker.callbacks.get('message')({get data(){
+    worker.emit('message',{protocol:PROTOCOL,kind:'result',id:1,ok:true,value:42n});
+    return {protocol:PROTOCOL,kind:'result',id:1,ok:false,error:'failure'};
+  }});
+  await pending;
+  assert.equal(actor.pending,0);
+  assert.equal(worker.terminated,1);
+  await actor.close();
+});
+test('reentrant protocol getter revokes readiness and pending receipts',async()=>{
+ const worker=new StubNodeWorker(),actor=client(worker);
+ const ready=assert.rejects(actor.ready,/reentrant actor event/);
+ const pending=assert.rejects(actor.request({args:[40n,2n]}),/reentrant actor event/);
+ worker.emit('message',{get protocol(){worker.frame('ready');return PROTOCOL;},kind:'ready'});
+ await Promise.all([ready,pending]);assert.equal(actor.pending,0);assert.equal(actor.pendingBytes,0);
+ await actor.close();assert.equal(worker.terminated,1);
+});
+
+test('reentrant host proxy cannot reserve a receipt after terminal shutdown',async()=>{
+ const worker=new StubNodeWorker(),actor=client(worker);
+ worker.frame('ready');await actor.ready;
+ const input=new Proxy({args:[40n,2n]},{ownKeys(target){
+  worker.emit('error',new Error('terminal during snapshot'));return Reflect.ownKeys(target);
+ }});
+ const attempt=actor.tryRequest(input);
+ assert.equal(attempt.accepted,false);assert.equal(attempt.reason,'actor closed');
+ assert.equal(actor.pending,0);assert.equal(actor.pendingBytes,0);
+ await actor.close();assert.equal(worker.terminated,1);
+});
+test('reentrant host proxy cannot overbook mailbox slots',async()=>{
+ const worker=new StubNodeWorker(),actor=client(worker);
+ worker.frame('ready');await actor.ready;
+ const nested=[];
+ const input=new Proxy({args:[40n,2n]},{ownKeys(target){
+  if(nested.length===0){nested.push(actor.tryRequest({args:[1n,2n]}));nested.push(actor.tryRequest({args:[3n,4n]}));}
+  return Reflect.ownKeys(target);
+ }});
+ let error=null,attempt;
+ try{attempt=actor.tryRequest(input);}catch(e){error=e;}
+ assert.equal(nested.length,2);
+ assert.equal(nested.every(x=>x.accepted),true);
+ assert.equal(actor.pending,2);
+ if(!error)assert.equal(attempt.accepted,false);
+ const receipts=nested.map(x=>assert.rejects(x.completion,/actor closed/));
+ await actor.close();await Promise.all(receipts);assert.equal(actor.pending,0);assert.equal(actor.pendingBytes,0);
+});
