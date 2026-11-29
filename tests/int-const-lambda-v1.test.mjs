@@ -251,3 +251,30 @@ test('explicit callable signature cannot hide arity, mutable binding or type mis
   ]) assert.throws(() => compile('pub fnc main():int { '+binding+' return f(42); }'),{code},binding);
   assert.throws(() => compile('pub fnc main():int { let f: fnc(int)->int = |a| : int -> a; return f(42); }'));
 });
+
+
+test('five typed int result spellings generate identical executable scalar ESM', async () => {
+  const heads = [
+    '|int x| : int -> x + 1;',
+    '|int x| => int -> x + 1;',
+    '|int x| -> <int> x + 1;',
+    '|int x| -> (int) x + 1;',
+    '|int x| -> int { return x + 1; };'
+  ];
+  const baseline = compile(local(heads[0]));
+  for (const head of heads) {
+    assert.equal(compile(local(head)), baseline, head);
+    assert.equal(await guest(local(head)), 42n, head);
+  }
+});
+test('explicit scalar result annotation cannot be erased or treated as a cast', () => {
+  for (const head of [
+    '|int x| -> <bool> x + 1;',
+    '|int x| -> (bool) x + 1;',
+    '|int x| -> (x) + 1;',
+    '|int x| -> int x + 1;',
+    '|int x| -> <int x + 1;',
+    '|int x| = > int -> x + 1;',
+    '|int x| -> int { return; };'
+  ]) assert.throws(() => compile(local(head)), /error:/, head);
+});
