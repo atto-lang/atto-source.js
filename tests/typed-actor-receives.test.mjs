@@ -93,7 +93,7 @@ test('unproved outbound syntax still fails closed before generated JavaScript', 
 
 test('unsupported unions and rewritten payloads cannot masquerade as typed ingress', () => {
   reject(with_header.replace('receives int as','receives int | String as'),
-         'E_UNSUPPORTED_TOKEN');
+         'E_UNSUPPORTED_ACTOR_SYNTAX');
   reject(with_header.replace('ActorMail<int>','ActorMail<bool>'),
          'E_ACTOR_RECEIVES');
 });
@@ -232,7 +232,7 @@ test('canonical cross-backend Ensemble share! try_publish fixture fails closed b
     source,
     'val r = imported_topic.try_publish(share! event)?;',
     'val r = topic?.try_publish(share! event)?;',
-    'val r = topic /* trivia */ . try_publish(share!event)?;',
+    'val r = topic /* trivia */ . try_publish(share! event)?;',
     'val f = topic.try_publish;',
   ]) reject(candidate,'E_ACTOR_PUBSUB_UNSUPPORTED');
   // Quoted strings and comments may mention a topic without granting a

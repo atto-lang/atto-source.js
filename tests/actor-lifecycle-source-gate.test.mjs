@@ -42,7 +42,7 @@ test('graceful stop! is explicit unsupported, never silent force-stop',()=>{
     'E_BANG_KEYWORD_WHITESPACE');
   // Separated stop ! has no contextual bang meaning.
   fail('pub fnc main(): int { stop ! worker; return 0; }',
-    'E_UNSUPPORTED_SYNTAX');
+    'E_UNSUPPORTED_TOKEN');
 });
 
 test('get_ready and get_done methods produce distinct unlowered Future diagnostics',()=>{
