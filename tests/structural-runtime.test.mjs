@@ -129,3 +129,13 @@ test('all loan exits revoke the original view, including exceptions and rejected
    assert.throws(()=>escaped.id,/expired structural view loan/);
  }
 });
+
+test('snapshot preserves enumerable dense slot contract and bounds malformed metadata',()=>{
+ const d=createStructuralDomain(),t=d.defineType({kind:'record',fields:[fld('id','int')]});
+ const hidden=[42n];Object.defineProperty(hidden,'0',{enumerable:false});
+ assert.throws(()=>d.createValue(t,hidden),/sparse metadata|array getters/);
+ const fields=Array.from({length:128},(_,i)=>fld('f'+i,'int'));
+ assert.doesNotThrow(()=>d.defineType({kind:'record',fields}));
+ let nested={};for(let i=0;i<10;i++)nested={nested};
+ assert.throws(()=>d.defineType({kind:'record',fields:[],extra:nested}),/complexity/);
+});

@@ -60,7 +60,7 @@ export function createStructuralDomain() {
       if(message.includes('sparse or accessor array'))throw new TypeError('sparse metadata or array getters forbidden');
       if(message.includes('accessor or missing field'))throw new TypeError('accessors and missing metadata forbidden');
       throw new TypeError(message);
-    });
+    },{maxNodes:2048,maxDepth:8,requireEnumerableArrayElements:true});
   }
   function defineType(metadata) {
     metadata=snapshot(metadata);
@@ -101,7 +101,7 @@ export function createStructuralDomain() {
     for(let i=0;i<slots.length;i++)
       if(!validScalar(def.shape.fields[i].type, slots[i]))throw new TypeError('slot type mismatch');
     const obj=Object.freeze(Object.create(null));
-    values.set(obj,{token,slots:Object.freeze([...slots])});
+    values.set(obj,{token,slots:Object.freeze(slots)});
     return obj;
   }
   function compileView(token, expected) {

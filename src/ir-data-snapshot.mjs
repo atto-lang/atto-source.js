@@ -1,11 +1,11 @@
 // Host-side IR admission only: consume a bounded descriptor snapshot, not
 // later reads of caller-controlled values. Proxy descriptor traps may execute;
 // this is a data-format gate, not a hostile JavaScript sandbox.
-export function snapshotIRData(input, fail) {
-  let budget=300000;
+export function snapshotIRData(input, fail, {maxNodes=300000,maxDepth=1024,requireEnumerableArrayElements=false}={}) {
+  let budget=maxNodes;
   const active=new Set();
   function walk(value,depth,context) {
-    if(--budget<0||depth>1024)fail('expression complexity exceeded (IR snapshot)');
+    if(--budget<0||depth>maxDepth)fail('expression complexity exceeded (IR snapshot)');
     if(value===null||typeof value!=='object')return value;
     if(active.has(value))fail('cyclic IR data');
     active.add(value);
@@ -25,7 +25,7 @@ export function snapshotIRData(input, fail) {
         output=new Array(length);
         for(let i=0;i<length;i++){
           const d=Object.getOwnPropertyDescriptor(value,String(i));
-          if(!d||!Object.hasOwn(d,'value'))fail(context+': sparse or accessor array');
+          if(!d||!Object.hasOwn(d,'value')||(requireEnumerableArrayElements&&!d.enumerable))fail(context+': sparse or accessor array');
           output[i]=walk(d.value,depth+1,context);
         }
       }else{
