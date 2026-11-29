@@ -58,3 +58,25 @@ test('metering, current installation, owner and epoch separate persistent identi
  assert.notEqual(build({...opts,owner:'other'}).key,a.key);
  assert.throws(()=>build({...opts,metered:'yes'}),/invalid fragment options/);
 }));
+
+test('authenticated empty active fragment cannot omit executable function or publish',()=>scratch(async root=>{
+ const opts={...base,root,source:'pub fnc main():int{return 42;}'},a=build(opts);
+ const store=new TrustedArtifactStore(root),file=join(root,'slot-'+a.key[0]);
+ const good=store.load(a.key,...auth),entries=JSON.parse(good.toString('utf8'));
+ assert.equal(entries.length,1);assert.equal((await load(a.code)).main(),42n);
+ for(const invalid of [[[entries[0][0],'']],[['',entries[0][1]]],
+    [entries[0],entries[0]],[ [entries[0][0],1] ]]){
+  store.publish(a.key,Buffer.from(JSON.stringify(invalid)),...auth);
+  const before=readFileSync(file),inode=statSync(file,{bigint:true}).ino;
+  assert.throws(()=>build(opts),/E_CACHE_FRAGMENT: invalid entry/);
+  assert.deepEqual(readFileSync(file),before);
+  assert.equal(statSync(file,{bigint:true}).ino,inode);
+ }
+ const repaired=build({...opts,cold:true});
+ assert.equal(repaired.code,a.code);assert.equal(repaired.emitted,1);
+ assert.equal((await load(repaired.code)).main(),42n);
+ const inode=statSync(file,{bigint:true}).ino;
+ const warm=build(opts);assert.equal(warm.code,repaired.code);
+ assert.deepEqual([warm.emitted,warm.reused],[0,1]);
+ assert.equal(statSync(file,{bigint:true}).ino,inode);
+}));

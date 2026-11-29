@@ -5,6 +5,7 @@ on:
       - 'src/**'
       - 'tests/*fragment*.test.mjs'
       - 'verification/formal/persistent-fragment-admission.smt2'
+      - 'verification/formal/persistent-fragment-shape.smt2'
       - '.github/workflows/persistent-scalar-fragments.yml'
   workflow_dispatch:
 permissions:
@@ -35,5 +36,6 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y z3
           test "$(z3 -T:30 verification/formal/persistent-fragment-admission.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
+          test "$(z3 -T:30 verification/formal/persistent-fragment-shape.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
       - name: Full repository regression
         run: npm test

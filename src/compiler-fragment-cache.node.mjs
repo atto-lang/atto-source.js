@@ -17,7 +17,7 @@ function decodeMemo(bytes){
  const prior=new Map();
  for(const e of entries){
    if(!Array.isArray(e)||e.length!==2||typeof e[0]!=='string'||typeof e[1]!=='string'||
-      !e[0].isWellFormed()||!e[1].isWellFormed()||prior.has(e[0]))
+      !e[0].length||!e[1].length||!e[0].isWellFormed()||!e[1].isWellFormed()||prior.has(e[0]))
      throw Error('E_CACHE_FRAGMENT: invalid entry');
    prior.set(e[0],e[1]);
  }
