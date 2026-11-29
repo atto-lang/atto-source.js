@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {buildPackage} from '../src/build-package.mjs';
 import {readVerifiedPackage} from '../src/package-admission.mjs';
 import {loadTrustedNodePackage} from '../src/load-trusted-package.node.mjs';
+import {scalarInterface} from '../src/scalar-package-interface.mjs';
 const SHA='a'.repeat(40);
 const hash=b=>createHash('sha256').update(b).digest('hex');
 async function scratch(fn){
@@ -73,4 +74,38 @@ test('verified signature arrays are immutable',()=>scratch(async dir=>{
   assert.ok(Object.isFrozen(manifest.publicInterface));
   assert.ok(Object.isFrozen(manifest.publicInterface[0]));
   assert.ok(Object.isFrozen(manifest.publicInterface[0].params));
+}));
+
+test('canonical ABI commits to parameter order and target but not declaration order',()=>{
+ const sig=(name,params=[])=>({name,params,resultType:'int'});
+ const a=sig('a',['x','y']),b=sig('b'),c=sig('c',['z']);
+ const baseline=scalarInterface([a,b,c],'edge-js');
+ for(const order of [[a,b,c],[a,c,b],[b,a,c],[b,c,a],[c,a,b],[c,b,a]])
+   assert.equal(scalarInterface(order,'edge-js').sha256,baseline.sha256);
+ for(const altered of [[sig('a',['y','x']),b,c],[sig('a',['x']),b,c],[sig('a',['x','q']),b,c],[sig('d',['x','y']),b,c],[a,b]])
+   assert.notEqual(scalarInterface(altered,'edge-js').sha256,baseline.sha256);
+ assert.notEqual(scalarInterface([a,b,c],'browser').sha256,baseline.sha256);
+});
+test('signature descriptor admission denies malformed arrays without reading getters',()=>{
+ const sig=(name,params=[])=>({name,params,resultType:'int'});
+ for(const bad of [[sig('then')],[sig('init')],[sig('a'),sig('a')],[sig('a',['x','x'])],[sig('a',['bad-name'])],
+   [{...sig('a'),resultType:'bool'}],[{...sig('a'),extra:1}],Array(1),[sig('a',Array(1))],
+   Object.assign([sig('a')],{extra:1}),[sig('a',Array.from({length:129},(_,i)=>'p'+i))]])
+   assert.throws(()=>scalarInterface(bad,'edge-js'),/invalid scalar package interface/);
+ let reads=0;
+ const ordinary=sig('a',['x','y']);
+ const proxy=new Proxy(ordinary,{get(){reads++;throw Error('getter ran');}});
+ const expected=scalarInterface([ordinary],'edge-js');
+ assert.equal(scalarInterface([proxy],'edge-js').sha256,expected.sha256);
+ assert.equal(reads,0);
+ assert.ok(Object.isFrozen(expected.entries[0].params));
+});
+test('a correctly pinned artifact with wrong declared arity fails namespace admission',()=>scratch(async dir=>{
+ const a=await build(dir,'a','pub fnc f(int x):int{return x;}');
+ const module='export function f(){return 42n;}';
+ const mutated={...a.m,moduleSha256:hash(module)};
+ const raw=JSON.stringify(mutated);
+ await writeFile(join(a.expect.directory,'module.mjs'),module);
+ await writeFile(join(a.expect.directory,'manifest.json'),raw);
+ await assert.rejects(loadTrustedNodePackage({...a.expect,expectedManifestSha256:hash(raw),expectedModuleSha256:hash(module)}),/arity differs/);
 }));
