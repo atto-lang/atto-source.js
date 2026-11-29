@@ -49,6 +49,14 @@ fn clean_rejection(code: Option<i32>, stdout: &[u8], stderr: &[u8], backend: &st
     // existing clean-rejection profile until separately qualified.
     backend != "js" || message.contains("E_NATIVE_READONLY:")
 }
+// Rejection must leave no directory entry, even an empty file.
+fn artifact_absent(path: &Path) -> std::io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
 fn run(backend: &str, compiler: &Path, dir: &Path) {
     for (name, source, accepted) in cases() {
         let input = dir.join(format!("{name}.atto"));
@@ -75,16 +83,14 @@ fn run(backend: &str, compiler: &Path, dir: &Path) {
         let result = command.output().expect("execute compiler");
         if !accepted {
             assert!(clean_rejection(result.status.code(), &result.stdout, &result.stderr, backend), "{name}: expected ordinary compiler rejection, got {:?}: {}", result.status.code(), String::from_utf8_lossy(&result.stderr));
-            match fs::metadata(&out) {
-                Ok(m) => assert_eq!(m.len(), 0, "{name}: rejected source published artifact"),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
-                Err(e) => panic!("{name}: output metadata: {e}"),
-            }
+            assert!(artifact_absent(&out).expect("inspect rejected output"),
+                "{name}: rejected source published an output entry");
         } else {
             assert!(result.status.success(), "{name}: {}", String::from_utf8_lossy(&result.stderr));
             if backend == "js" {
                 checked(Command::new("node").args(["--input-type=module", "-e", "const m=await import(process.argv[1]);if(m.main()!==42n)process.exit(1)"]).arg(&out).output().expect("execute ESM"), name);
             } else {
+                assert!(!result.stdout.is_empty(), "{name}: successful native compiler emitted no artifact");
                 fs::write(&out, result.stdout).expect("write native artifact");
                 let host = dir.join("host.c");
                 let source = if backend == "forge" {
@@ -129,6 +135,24 @@ mod tests {
         }
         assert!(!clean_rejection(Some(1), b"partial artifact", expected, "js"));
         assert!(clean_rejection(Some(1), b"", b"unsupported readonly source", "forge"));
+    }
+    #[test]
+    fn rejected_artifact_contract_distinguishes_absence_from_empty_output() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
+        let dir = env::temp_dir().join(format!("atto-readonly-oracle-{}-{nonce}", std::process::id()));
+        fs::create_dir(&dir).expect("exclusive scratch directory");
+        let scratch = Scratch(dir);
+        let out = scratch.0.join("output");
+        assert!(artifact_absent(&out).unwrap());
+        fs::write(&out, []).unwrap();
+        assert!(!artifact_absent(&out).unwrap());
+        fs::write(&out, b"artifact").unwrap();
+        assert!(!artifact_absent(&out).unwrap());
+        fs::remove_file(&out).unwrap();
+        fs::create_dir(&out).unwrap();
+        assert!(!artifact_absent(&out).unwrap());
+        fs::remove_dir(&out).unwrap();
+        assert!(artifact_absent(&out).unwrap());
     }
     #[test]
     fn exact_closed_matrix() {
