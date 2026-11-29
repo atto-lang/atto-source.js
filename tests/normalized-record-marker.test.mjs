@@ -168,3 +168,65 @@ test('Pair capture, typed alias and key projection erase aggregate metadata',asy
   }
   assert.equal(cases,432);
 });
+
+test('explicit brace-colon Record preserves captures, exact keys and nested empty types',async()=>{
+  for(const body of [
+  "const name=\"Alice\";const age=22;const r={:, :name,:age};return r.age+20;",
+  "const name=\"Alice\";const age=22;const r={:,name,age};return r.age+20;",
+  "const name=\"Alice\";const age=22;const r={:,name,:age};return r.age+20;",
+  "const name=\"Alice\";const age=22;const r={:,name:name,age:age};return r.age+20;",
+  "const name=\"Alice\";const age=22;const r={:,name,age:22};return r.age+20;",
+  "const name=\"Alice\";const age=22;const r={:name,:age};return r.age+20;",
+  "const p=other:=42;const r={:,p};return r.p.value;",
+  "const p=other:=42;const r={:, :p};const k=r.p.key;const a={:,[k]=42};return a.other;",
+  "const r={:,\"first-name\"=42};return r[\"first-name\"];",
+  "const key=\"first-name\";const r={:,[key]=42};return r[\"first-name\"];",
+  "const Record<infer R> a={:};const Record<R> b={};return 42;",
+  "const Record<infer R> a={empty:{:},x:42};const Record<R> b={empty:.{},x:42};return b.x;",
+  "const Record<infer R> a={empty:{:},x:42};const Record<R> b={empty:{},x:42};return b.x;",
+  "const r={:,outer:{:,x:42}};return r.outer.x;",
+  "const Record<infer R> a={empty:{:}};const Record<R> b={empty:{||}};return 42;"
+]){
+    const js=compileIR(compileToIR(source(body)));
+    const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    assert.equal(mod.main(),42n,body);
+  }
+});
+
+test('brace-colon commitment rejects malformed fields, duplicates and mismatched kinds',()=>{
+  for(const [body,diagnostic] of [
+  [
+    "const name=42;const r={:name,name};return 0;",
+    "E_DUPLICATE_FIELD"
+  ],
+  [
+    "const name=42;const r={:,name,:name};return 0;",
+    "E_DUPLICATE_FIELD"
+  ],
+  [
+    "const r={:,};return 0;",
+    "E_LITERAL_KIND"
+  ],
+  [
+    "const r={:,42};return 0;",
+    "expected identifier"
+  ],
+  [
+    "const r={:,missing};return 0;",
+    "E_TYPE_INFER_AMBIGUOUS"
+  ],
+  [
+    "const r={:,\"x\":42};return 0;",
+    "E_LITERAL_KIND"
+  ],
+  [
+    "const r={:,x=>42};return 0;",
+    "expected =, found =>"
+  ],
+  [
+    "const Tuple r={:};return 0;",
+    "E_TUPLE_CONTEXT"
+  ]
+])
+    assert.throws(()=>compileToIR(source(body)),e=>e.name==='CompileError'&&e.message.includes(diagnostic),body);
+});
