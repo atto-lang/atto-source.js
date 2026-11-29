@@ -58,3 +58,12 @@ test('metering, current installation, owner and epoch separate persistent identi
  assert.notEqual(build({...opts,owner:'other'}).key,a.key);
  assert.throws(()=>build({...opts,metered:'yes'}),/invalid fragment options/);
 }));
+
+test('persistent generation relocates function definitions and calls across declaration reorder',()=>scratch(async root=>{
+ const opts={...base,root},a=build(opts);
+ const reordered=source.split('\n').reverse().join('\n'),b=build({...opts,source:reordered});
+ assert.equal(b.key,a.key);assert.deepEqual([b.emitted,b.reused],[0,64]);
+ assert.equal(b.code,compile(reordered));assert.equal((await load(b.code)).main(),42n);
+ const added='fnc extra():int{return 17;}\n'+reordered,c=build({...opts,source:added});
+ assert.deepEqual([c.emitted,c.reused],[1,64]);assert.equal(c.code,compile(added));assert.equal((await load(c.code)).main(),42n);
+}));
