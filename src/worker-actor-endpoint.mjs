@@ -59,9 +59,12 @@ export function installWorkerActorEndpoint({subscribe,post}) {
           if(!completed)throw new Error('actor handler must call self.done()');
           if(frame.reply&&!claimed)
             throw new Error('request completed without self.respond()');
-          reply({kind:'result',id:frame.id,ok:true,
-            value:frame.reply?response:null});
+          // A throwing transport may already have delivered this result.
+          // Revoke the session instead of attempting a second result.
+          try{reply({kind:'result',id:frame.id,ok:true,value:frame.reply?response:null});}
+          catch{fail('actor result transport failure');break;}
         }catch(error){
+          completed=true; // revoke self before error descriptor/formatting callbacks
           // A metered scalar module is permanently exhausted; revoke only its worker.
           // Do not invoke a guest error code getter when classifying termination.
           let fuelExhausted=false;
@@ -94,9 +97,10 @@ export function installWorkerActorEndpoint({subscribe,post}) {
     }
     const protocol=frame.protocol;
     if(terminal)return;
+    if(protocol!==PROTOCOL){fail('invalid actor frame');return;}
     const kind=frame.kind;
     if(terminal)return;
-    if(protocol!==PROTOCOL||(kind!=='init'&&kind!=='deliver')){
+    if(kind!=='init'&&kind!=='deliver'){
       fail('invalid actor frame');return;
     }
     if(kind==='init'){

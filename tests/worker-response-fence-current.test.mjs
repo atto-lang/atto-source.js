@@ -17,6 +17,7 @@ test('invalid protocol does not inspect kind; terminal ok getter does not inspec
   await startup;assert.equal(reads,0);assert.equal(a.terminations(),1);
   const b=client();b.emit('message',{protocol,kind:'ready'});await b.actor.ready;
   const completion=assert.rejects(b.actor.request(42n),/reentrant actor event/);
+  await Promise.resolve();
   b.emit('message',{protocol,kind:'result',id:1,get ok(){b.emit('error',Error('nested'));return true;},get value(){reads++;return 42n;}});
   await completion;assert.equal(reads,0);assert.equal(b.actor.pending,0);assert.equal(b.actor.pendingBytes,0);assert.equal(b.terminations(),1);
 });
@@ -31,10 +32,10 @@ test('mutable includes cannot widen mode or alter placement rejection',()=>{
   assert.equal(invalid,true);assert.equal(placement,true);
 });
 const hook='__atto_response_fence_test_359';
-function endpoint(guest){
+function endpoint(guest,afterPost=()=>{}){
   let listener;const frames=[];
   globalThis[hook]=guest;
-  installWorkerActorEndpoint({subscribe(f){listener=f;},post(frame){frames.push(frame);}});
+  installWorkerActorEndpoint({subscribe(f){listener=f;},post(frame){frames.push(frame);afterPost(frame);}});
   const send=frame=>listener(frame);
   const url='data:text/javascript,'+encodeURIComponent('export function receive(v,self){return globalThis.'+hook+'(v,self)}');
   send({protocol,kind:'init',moduleUrl:url,exportName:'receive',mode:'handler',maxPending:2,maxPendingBytes:1024});
@@ -70,4 +71,41 @@ test('terminal revocation during guest error formatting suppresses late result',
     assert.equal(h.frames.filter(f=>f.kind==='fatal').length,1);
     assert.equal(h.frames.filter(f=>f.kind==='result').length,0);
   }finally{delete globalThis[hook];}
+});
+
+test('reserved-only receipt cannot be settled before transport handoff',async()=>{
+  const a=client();a.emit('message',{protocol,kind:'ready'});await a.actor.ready;
+  const pending=assert.rejects(a.actor.request(7n),/actor result before delivery/);
+  let reads=0;
+  a.emit('message',{protocol,kind:'result',id:1,get ok(){reads++;return true;},value:99n});
+  await pending;assert.equal(reads,0);assert.equal(a.actor.pending,0);assert.equal(a.actor.pendingBytes,0);
+  assert.equal(a.terminations(),1);await a.actor.close();
+});
+test('ambiguous result post failure does not attempt a second result',async()=>{
+  const h=endpoint((v,self)=>{self.respond(42n);self.done();},f=>{
+    if(f.kind==='result'&&f.ok)throw Error('transport delivered then threw');
+  });
+  try{
+    await until(h,'ready');h.send({protocol,kind:'deliver',id:1,reply:true,value:0});
+    await until(h,'fatal');assert.deepEqual(h.frames.map(f=>f.kind),['ready','result','fatal']);
+    assert.equal(h.frames[1].value,42n);
+  }finally{delete globalThis[hook];}
+});
+test('handler failure revokes self before inspecting error details',async()=>{
+  let claims=0;
+  const h=endpoint((v,self)=>{throw {get message(){
+    try{self.respond(99n);claims++;}catch{}
+    try{self.done();claims++;}catch{}
+    return 'guest failed';
+  }};});
+  try{
+    await until(h,'ready');h.send({protocol,kind:'deliver',id:1,reply:true,value:0});
+    await until(h,'result');assert.equal(claims,0);assert.equal(h.frames[1].ok,false);
+  }finally{delete globalThis[hook];}
+});
+test('endpoint invalid protocol never inspects kind',()=>{
+  let send,reads=0;const frames=[];
+  installWorkerActorEndpoint({subscribe(f){send=f;},post(f){frames.push(f);}});
+  send({protocol:'wrong',get kind(){reads++;return 'init';}});
+  assert.equal(reads,0);assert.deepEqual(frames.map(f=>f.kind),['fatal']);
 });

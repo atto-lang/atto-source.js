@@ -135,6 +135,7 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
       if(closed)return;
       const entry = nativeApply(nativeGet,pending,[id]);
       if (!entry) {shutdown(new Error('unexpected actor response id'));void terminateWorker();return;}
+      if(!entry.posting){failProtocol('actor result before delivery');return;}
       // Like the response id, ok must be read exactly once before settlement.
       const ok = frame.ok;
       if(closed||nativeApply(nativeGet,pending,[id])!==entry)return;
@@ -236,11 +237,16 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
     let resolve,reject;
     const completion=new NativePromise((yes,no)=>{resolve=yes;reject=no;});
     const id=nextId++;
-    nativeApply(nativeSet,pending,[id,{resolve,reject,reply,bytes}]);
+    nativeApply(nativeSet,pending,[id,{resolve,reject,reply,bytes,posting:false}]);
     pendingBytes+=bytes;
     try {
       void nativeApply(nativeThen,deliveryReady,[() => {
-        if (!nativeApply(nativeHas,pending,[id]) || closed) return;
+        const entry=nativeApply(nativeGet,pending,[id]);
+        if (!entry || closed) return;
+        // Linearize handoff immediately before invoking the transport. A
+        // synchronous transport may reply within postMessage; a reserved-only
+        // receipt may not be settled by a premature result.
+        entry.posting=true;
         try {worker.postMessage({protocol:PROTOCOL,kind:'deliver',id,reply,value:snapshot});}
         catch (error) {release(id);reject(error);}
       },error=>{release(id);reject(error);}]);
