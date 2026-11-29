@@ -19,6 +19,13 @@ test('cleanup fails closed for immutable targets, task locals and effectful RHS'
 test('serialized cleanup rejects forged mutable target and checked RHS',()=>{
  const ir=compileToProgramIRV2(main('let int n=0;val int r=sync task<int>{defer n=42;return 0;};return n;'));
  const find=(x,k)=>x&&typeof x==='object'?(x.kind===k?x:Object.values(x).map(y=>find(y,k)).find(Boolean)):undefined;
- let a=JSON.parse(JSON.stringify(ir));find(a,'mutableIntLocal').kind='local';assert.throws(()=>compileProgramIRV2(a),/active mutable int/);
- a=JSON.parse(JSON.stringify(ir));find(a,'deferIntLocal').init={kind:'binary',op:'+',left:{kind:'int',value:'1'},right:{kind:'int',value:'2'}};assert.throws(()=>compileProgramIRV2(a),/cleanup requires pure int read/);
+ let a=JSON.parse(JSON.stringify(ir));find(a,'taskMutableLocal').kind='local';assert.throws(()=>compileProgramIRV2(a),/invalid mutable cleanup capture/);
+ a=JSON.parse(JSON.stringify(ir));find(a,'taskDeferInt').value={kind:'binary',op:'+',left:{kind:'int',value:'1'},right:{kind:'int',value:'2'}};assert.throws(()=>compileProgramIRV2(a),/cleanup requires pure int read/);
+});
+
+test('cleanup retains checked type and lexical scope',()=>{
+ for(const b of ['let int n=0;val bool b=true;return sync task<int>{defer n=b;return 42;};','return sync task<int>{defer n=42;return 0;};','let int n=0;return sync task<int>{defer n=1/0;return n;};'])assert.throws(()=>compileProgramV2(main(b)),b);
+ const ir=compileToProgramIRV2(main('let int n=0;val int r=sync task<int>{defer n=42;return 0;};return n;'));
+ const find=(x,k)=>x&&typeof x==='object'?(x.kind===k?x:Object.values(x).map(y=>find(y,k)).find(Boolean)):undefined;
+ find(ir,'taskDeferInt').slot=99999;assert.throws(()=>compileProgramIRV2(ir),/invalid mutable cleanup capture/);
 });
