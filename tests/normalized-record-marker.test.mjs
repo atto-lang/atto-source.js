@@ -230,3 +230,31 @@ test('brace-colon commitment rejects malformed fields, duplicates and mismatched
 ])
     assert.throws(()=>compileToIR(source(body)),e=>e.name==='CompileError'&&e.message.includes(diagnostic),body);
 });
+
+// Closed constexpr brace-colon construction must erase all aggregate metadata.
+// The signed scalar baseline isolates the representation from unary negation.
+function* braceColonErasureCases(){
+ for(const key of ["other","first-name","Name","name","a b",""])
+  for(const form of ["{:,p}","{:, :p}","{:,p:p}","{:p}"])
+   for(const value of ["0","42","-7"])
+    for(const alias of [false,true]){
+     const q=JSON.stringify(key),binding=alias?"const original="+q+":="+value+";const Pair<int> p=original;":"const p="+q+":="+value+";";
+     const prefix=binding+"const a="+form+";";
+     yield {body:prefix+"const k=a.p.key;const r={:,[k]="+value+"};return r["+q+"];",value};
+     yield {body:prefix+"return a.p.value;",value};
+    }
+}
+test('brace-colon Pair capture and exact keys erase aggregate metadata',async()=>{
+  let cases=0;
+  for(const {body,value} of braceColonErasureCases()){
+    const baseline=compileToIR(source('const scalar='+value+';return scalar;'));
+    const ir=compileToIR(source(body));
+    assert.deepEqual(ir,baseline,body);
+    const js=compileIR(ir);
+    assert.equal(js,compileIR(baseline),body);
+    const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    assert.equal(mod.main(),BigInt(value),body);
+    ++cases;
+  }
+  assert.equal(cases,288);
+});
