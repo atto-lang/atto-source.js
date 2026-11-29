@@ -79,6 +79,13 @@ function sameParsed(a,b) {
   return keys.length===Object.keys(b).length &&
     keys.every(k=>Object.hasOwn(b,k)&&sameParsed(a[k],b[k]));
 }
+// Copy the already bounded, accepted parser tree so the memo never aliases
+// caller-owned parser data. No public IR result aliases these entries.
+function copyParsed(value) {
+  if(value===null||typeof value!=='object')return value;
+  if(Array.isArray(value))return value.map(copyParsed);
+  return Object.fromEntries(Object.keys(value).map(k=>[k,copyParsed(value[k])]));
+}
 function convertScalarIR(parsedFunctions,previous) {
   array(parsedFunctions, MAX_FN, 'functions');
   if (!parsedFunctions.length) fail('no functions');
@@ -132,7 +139,7 @@ function convertScalarIR(parsedFunctions,previous) {
     const before=nodes;
     dependencies=next?new Map():null;
     const body=convert(fn.body,fn.params);
-    if(next)next.set(fn.name,{params:fn.params,parsed:fn.body,body,
+    if(next)next.set(fn.name,{params:[...fn.params],parsed:copyParsed(fn.body),body,
       dependencies,nodes:nodes-before});
     converted++;
     return body;
