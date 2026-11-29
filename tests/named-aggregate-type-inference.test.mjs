@@ -33,7 +33,7 @@ test('reject bad named aggregate declarations before IR',()=>{
     ['const Record<infer T> r=(a=1,b=2); const Record<T> s=(a=1);',/E_TYPE_MISMATCH/],
     ['const Tuple<infer T> r=(1,true); const Tuple<T> s=(true,1);',/E_TYPE_MISMATCH/],
     ['const Tuple<infer T> r=(1,true); const Tuple<T> s=(1,);',/E_TYPE_MISMATCH/],
-    ['const Tuple<infer T> r=(1,true); const Tuple<T> s=(1);',/E_TUPLE_ARITY/],
+    ['const Tuple<infer T> r=(1,true); const Tuple<T> s=(1);',/E_TYPE_MISMATCH/],
     ['const struct<infer T> r={a:1}; const Record<T> s=(a=1);',/E_AGGREGATE_KIND/],
     ['const Record<infer T> r=(a=unknown);',/E_TYPE_INFER_AMBIGUOUS/],
   ])assert.throws(()=>compileToIR('pub fnc main(): int { '+body+' return 0; }'),error);
@@ -243,4 +243,39 @@ test('Pair projection and conversion fail closed on invalid nominal shape',()=>{
     ['const t=Tuple.of(a:=42); const Pair<int> p=t[00]; return 0;',/E_PAIR_TYPE/],
     ['const p:=42; const Pair<int> q=p[0]; return 0;',/E_PAIR_TYPE/]
   ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),error,body);
+});
+
+test('explicit singleton Tuple context and inferred grouping preserve scalar identity',async()=>{
+  for(const body of [
+    'const Tuple t=(42);return t[0];',
+    'const Tuple t=(42,);return t[0];',
+    'const Tuple<infer T> t=(1);const Tuple<T> u=(42,);return u[0];',
+    'const x=(42);return x;',
+    'const x=(-42);return 0-x;',
+    'const x=42;const y=(x);return y;',
+    'const t=(42,);return t[0];',
+    'const x=(true);return 42;',
+    'const x=("foo");return 42;',
+  ])assert.equal(await run(body),42n,body);
+  for(const body of [
+    'const x=(42);return x[0];',
+    'const Tuple<infer T> t=(1,2);const Tuple<T> u=(42);return 0;',
+    'const x=(unknown);return 0;',
+    'const x=(1+2);return x;',
+    'const x=(1);const x=2;return x;',
+  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
+});
+test('closed singleton aggregate and grouping erase to the scalar artifact',()=>{
+  const source=body=>'pub fnc main():int{'+body+'}';
+  const baseline=compileIR(compileToIR(source('return 42;')));
+  for(const body of [
+    'const Tuple t=(42);return t[0];',
+    'const Tuple t=(42,);return t[0];',
+    'const Tuple<infer T> t=(1);const Tuple<T> u=(42,);return u[0];',
+    'const x=(42);return x;',
+    'const x=42;const y=(x);return y;',
+    'const t=(42,);return t[0];',
+    'const x=(true);return 42;',
+    'const x=("foo");return 42;',
+  ])assert.equal(compileIR(compileToIR(source(body))),baseline,body);
 });
