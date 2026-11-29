@@ -1,4 +1,5 @@
 import {canBorrowStructural} from './structural-types.mjs';
+import {snapshotIRData} from './ir-data-snapshot.mjs';
 
 /**
  * Executable scalar-field structural view for compiler-generated typed IR.
@@ -45,11 +46,24 @@ export function createStructuralDomain() {
   const allowed = new Set(['int','string','bool']);
   function validField(f) {
     exactRecord(f,['name','type','public'],['name','type','public']);
-    if (!identifier.test(f.name) || excluded.has(f.name) || !allowed.has(f.type) || typeof f.public !== 'boolean')
+    if (typeof f.name!=='string' || !identifier.test(f.name) || excluded.has(f.name) || !allowed.has(f.type) || typeof f.public !== 'boolean')
       throw new TypeError('unsupported scalar field descriptor');
     return Object.freeze({name:f.name,type:f.type,public:f.public});
   }
+  // Copy validated descriptor values before using them. Proxy descriptor traps
+  // may execute: this is trusted adapter data admission, not a JS sandbox.
+  function snapshot(input) {
+    return snapshotIRData(input,message=>{
+      if(message.includes('non-plain object')&&Array.isArray(input))throw new TypeError('untrusted array metadata');
+      if(message.includes('non-plain object'))throw new TypeError('untrusted array metadata or metadata prototype');
+      if(message.includes('unexpected array properties'))throw new TypeError('noncanonical or sparse metadata array');
+      if(message.includes('sparse or accessor array'))throw new TypeError('sparse metadata or array getters forbidden');
+      if(message.includes('accessor or missing field'))throw new TypeError('accessors and missing metadata forbidden');
+      throw new TypeError(message);
+    });
+  }
   function defineType(metadata) {
+    metadata=snapshot(metadata);
     exactRecord(metadata,['kind','name','actor','fields','methods'],['kind','fields']);
     if (!['record','class','struct'].includes(metadata.kind) ||
         (metadata.actor !== undefined && metadata.actor !== false) ||
@@ -61,7 +75,7 @@ export function createStructuralDomain() {
       throw new TypeError('unsupported typed scalar carrier methods');
     const fields = denseDataArray(metadata.fields).map(validField);
     if (new Set(fields.map(x=>x.name)).size !== fields.length) throw new TypeError('duplicate field');
-    if (metadata.kind!=='record' && (!identifier.test(metadata.name) || excluded.has(metadata.name)))
+    if (metadata.kind!=='record' && (typeof metadata.name!=='string' || !identifier.test(metadata.name) || excluded.has(metadata.name)))
       throw new TypeError('nominal carrier needs safe name');
     // A structural record has no nominal identity: never attach an own
     // `name: undefined` property. The typed-IR proof rejects such metadata.
@@ -79,6 +93,8 @@ export function createStructuralDomain() {
   }
   function createValue(token, slots) {
     const def=types.get(token);
+    if(!def)throw new TypeError('invalid typed carrier or slot arity');
+    slots=snapshot(slots);
     if (!def || !Array.isArray(slots) || slots.length!==def.shape.fields.length)
       throw new TypeError('invalid typed carrier or slot arity');
     denseDataArray(slots);
@@ -90,6 +106,8 @@ export function createStructuralDomain() {
   }
   function compileView(token, expected) {
     const def=types.get(token);
+    if(!def)throw new TypeError('unsupported view plan');
+    expected=snapshot(expected);
     exactRecord(expected,['kind','readOnly','fields','methods'],['kind','readOnly','fields']);
     if(!def || expected.readOnly !== true ||
        !Array.isArray(expected.fields) || expected.fields.length>128 ||
