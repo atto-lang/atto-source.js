@@ -246,9 +246,15 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
         // Linearize handoff immediately before invoking the transport. A
         // synchronous transport may reply within postMessage; a reserved-only
         // receipt may not be settled by a premature result.
-        entry.posting=true;
-        try {worker.postMessage({protocol:PROTOCOL,kind:'deliver',id,reply,value:snapshot});}
-        catch (error) {release(id);reject(error);}
+        try {
+          // Property lookup may invoke a host getter. Resolve the transport
+          // before granting dispatch authority, then revalidate the receipt.
+          const post=worker.postMessage;
+          if(closed||nativeApply(nativeGet,pending,[id])!==entry)return;
+          if(typeof post!=='function')throw new TypeError('invalid Worker postMessage');
+          entry.posting=true;
+          nativeApply(post,worker,[{protocol:PROTOCOL,kind:'deliver',id,reply,value:snapshot}]);
+        } catch (error) {release(id);reject(error);}
       },error=>{release(id);reject(error);}]);
     } catch(error) {
       // Defensive rollback for unexpected registration failures. The private

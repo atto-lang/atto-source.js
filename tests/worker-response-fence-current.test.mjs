@@ -109,3 +109,32 @@ test('endpoint invalid protocol never inspects kind',()=>{
   send({protocol:'wrong',get kind(){reads++;return 'init';}});
   assert.equal(reads,0);assert.deepEqual(frames.map(f=>f.kind),['fatal']);
 });
+
+test('postMessage lookup cannot grant dispatch authority or post after revocation',async()=>{
+  for(const mode of ['forge','close','throw','nonfunction','sync','normal']){
+    const callbacks=new Map();let posts=0,terminations=0;
+    const worker={on(k,f){callbacks.set(k,f);},postMessage(){},terminate(){terminations++;}};
+    const actor=createWorkerActorClient({worker,moduleUrl:'file:///unused.mjs',maxPending:1});
+    const emit=frame=>callbacks.get('message')(frame);
+    emit({protocol,kind:'ready'});await actor.ready;
+    Object.defineProperty(worker,'postMessage',{configurable:true,get(){
+      if(mode==='forge')emit({protocol,kind:'result',id:1,ok:true,value:99});
+      if(mode==='close')void actor.close();
+      if(mode==='throw')throw Error('getter failed');
+      if(mode==='nonfunction')return 1;
+      return function(frame){
+        assert.equal(this,worker);posts++;
+        if(mode==='sync')emit({protocol,kind:'result',id:frame.id,ok:true,value:42});
+      };
+    }});
+    const attempt=actor.tryRequest(42);assert.equal(attempt.accepted,true);
+    const outcome=attempt.completion.then(value=>({value}),error=>({error:error.message}));
+    await Promise.resolve();
+    if(mode==='normal')emit({protocol,kind:'result',id:1,ok:true,value:42});
+    const result=await outcome;
+    if(mode==='sync'||mode==='normal'){assert.deepEqual(result,{value:42});assert.equal(posts,1);}
+    else{assert.match(result.error,/actor result before delivery|actor closed|getter failed|invalid Worker postMessage/);assert.equal(posts,0);}
+    assert.equal(actor.pending,0);assert.equal(actor.pendingBytes,0);
+    await actor.close();assert.equal(terminations,1);
+  }
+});
