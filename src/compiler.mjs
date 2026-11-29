@@ -1,5 +1,6 @@
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
+import {SCALAR_CONVERSION_SNAPSHOT} from './scalar-conversion-cache-internal.mjs';
 import {createScalarIR,ScalarConversionSession} from './scalar-ir.mjs';
 import {snapshotIRData} from './ir-data-snapshot.mjs';
 import {rejectExecutionDomains} from './execution-domain-admission.mjs';
@@ -1605,6 +1606,9 @@ export class RelocatableScalarSession {
 export class IncrementalSemanticScalarSession {
   #conversion=new ScalarConversionSession();
   #memo=new Map();
+  [SCALAR_CONVERSION_SNAPSHOT](entries){
+    return this.#conversion[SCALAR_CONVERSION_SNAPSHOT](entries);
+  }
   build(source,{cold=false,metered=false}={}){
     if(typeof cold!=='boolean'||typeof metered!=='boolean')throw new CompileError('invalid incremental options');
     let staged;

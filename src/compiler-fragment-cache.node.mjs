@@ -3,7 +3,8 @@
 // caller executable text enters the public portable compiler API.
 // A valid HMAC is not proof of compiler provenance against a malicious signer.
 import {createHash} from 'node:crypto';
-import {compileToIR,prepareScalarConsumer} from './compiler.mjs';
+import {SCALAR_CONVERSION_SNAPSHOT} from './scalar-conversion-cache-internal.mjs';
+import {compileToIR,prepareScalarConsumer,IncrementalSemanticScalarSession} from './compiler.mjs';
 import {emitValidated} from './scalar-emission-internal.mjs';
 import {installationDigest} from './compiler-cache-identity.node.mjs';
 import {encodeCacheKey,admitLedgerRecord} from './compiler-cache-envelope.node.mjs';
@@ -52,6 +53,49 @@ export function compileCachedRelocatableScalarFragments({root,source,owner,unit,
  if(typeof cold!=='boolean'||typeof metered!=='boolean')throw Error('E_CACHE_INPUT: invalid symbolic fragment options');
  const ir=compileToIR(source);
  return persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered,ir,externalCount:0,relocatable:true});
+}
+// Trusted persistent conversion pilot. Loaded symbolic data is independently
+// checked against the current parser tree; cached node counts, dependencies
+// and numeric slots are deliberately absent. Emission uses a fresh memo.
+function decodeConversionSnapshot(bytes){
+ const entries=parseStrictJsonReport(new TextDecoder('utf-8',{fatal:true}).decode(bytes),LIMIT,'scalar conversion snapshot');
+ if(!Array.isArray(entries)||entries.length>512)throw Error('E_CACHE_CONVERSION: invalid snapshot');
+ const seen=new Set();
+ for(const e of entries){
+   if(!Array.isArray(e)||e.length!==3||typeof e[0]!=='string'||!e[0].length||e[0].length>128||
+      seen.has(e[0])||!Array.isArray(e[1])||e[1].length>128||
+      !e[1].every(p=>typeof p==='string'&&p.length>0&&p.length<=128)||
+      !e[2]||typeof e[2]!=='object'||Array.isArray(e[2]))
+     throw Error('E_CACHE_CONVERSION: invalid entry');
+   seen.add(e[0]);
+ }
+ return entries;
+}
+export function compileCachedSemanticScalar({root,source,owner,unit,expectedCompilerSha256,
+ scope,ledgerRecord,ledgerPin,master,cold=false,metered=false}={}){
+ if(typeof cold!=='boolean'||typeof metered!=='boolean')throw Error('E_CACHE_INPUT: invalid conversion options');
+ const admitted=admitLedgerRecord(scope,ledgerRecord,ledgerPin,master);admitted.fill(0);
+ const compiler=installationDigest('scalar');
+ if(compiler!==expectedCompilerSha256)throw Error('E_CACHE_COMPILER: installation digest mismatch');
+ const key=encodeCacheKey({stage:'scalar-verified-symbolic-conversion-v1',owner,unitKind:'source-unit',unit,compiler,
+   toolchain:hash(JSON.stringify([process.versions,process.platform,process.arch])),
+   target:hash('node-esm'),configuration:hash(metered?'metered-scalar-i64-wrap-v1':'closed-scalar-i64-wrap-v1'),
+   sources:hash('generation-by-verified-conversion-v1'),bindings:hash('no-imports'),generated:null,dependencies:[]});
+ const store=new TrustedArtifactStore(root),auth=[scope,ledgerRecord,ledgerPin,master];
+ const hit=cold?null:store.load(key,...auth);
+ const session=new IncrementalSemanticScalarSession();
+ if(hit!==null)session[SCALAR_CONVERSION_SNAPSHOT](decodeConversionSnapshot(hit));
+ const result=session.build(source,{cold,metered});
+ const bytes=Buffer.from(JSON.stringify(session[SCALAR_CONVERSION_SNAPSHOT]()),'utf8');
+ let retained=false,admissible=bytes.length<=LIMIT;
+ if(admissible){try{decodeConversionSnapshot(bytes);}catch{admissible=false;}}
+ if(admissible){
+   try{
+     if(hit===null||!hit.equals(bytes))store.publish(key,bytes,...auth);
+     retained=true;
+   }catch(e){if(!String(e.message).startsWith('E_CACHE_BUSY:'))throw e;}
+ }
+ return Object.freeze({...result,key,retained});
 }
 export function compileCachedScalarFragments({root,source,owner,unit,expectedCompilerSha256,
  scope,ledgerRecord,ledgerPin,master,cold=false,metered=false}={}){
