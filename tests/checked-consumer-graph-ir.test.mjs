@@ -55,8 +55,8 @@ test('checked graph IR restarts with canonical plan and actual guest',async()=>{
 });
 
 test('combined graph generation reuses checked IR and stable emission across restart and edit',async()=>{
- const first='fnc f(x:int):int{return answer(x);} pub fnc main():int{return f(40);}';
- const second='pub fnc main():int{return f(40);} fnc f(x:int):int{return answer(x);}';
+ const first='fnc f(int x):int{return answer(x);} pub fnc main():int{return f(40);}';
+ const second='pub fnc main():int{return f(40);} fnc f(int x):int{return answer(x);}';
  const edited=second.replace('f(40)','f(41)');
  const cfg={...base,source:first,providers:[p,unused],expectedCompilerSha256:installationDigest('graph'),fragments:true};
  const counts=r=>[r.frontendRuns,r.checkedIRHits,r.emitted,r.reused];
