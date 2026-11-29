@@ -2,7 +2,23 @@
 // The owner must be a trusted tenant runtime and must fence guest continuations.
 const OK = Object.freeze({ok:true});
 const failed = code => Object.freeze({ok:false,code});
-const encoder = new TextEncoder();
+// Count UTF-8 scalar bytes without allocating an encoded byte array.
+// Negative denotes malformed UTF-16; caller bounds code units before scanning.
+export function boundedUtf8Bytes(text) {
+  if(typeof text!=='string'||text.length>65536)return -1;
+  let bytes=0;
+  for(let i=0;i<text.length;i++){
+    const c=text.charCodeAt(i);
+    if(c>=0xd800&&c<=0xdbff){
+      if(++i>=text.length)return -1;
+      const low=text.charCodeAt(i);
+      if(low<0xdc00||low>0xdfff)return -1;
+      bytes+=4;
+    }else if(c>=0xdc00&&c<=0xdfff)return -1;
+    else bytes+=c<=0x7f?1:c<=0x7ff?2:3;
+  }
+  return bytes;
+}
 const bounded = (n,max) => {
   if (!Number.isSafeInteger(n) || n < 1 || n > max) throw new RangeError('invalid stdio quota');
   return n;
@@ -15,8 +31,7 @@ function receipt() {
 export class BufferedStdioHost {
   #sink; #maxRecords; #maxBytes; #maxWaiters; #maxPendingBytes;
   #queue=[]; #waiting=[]; #active=null; #bytes=0; #pendingBytes=0;
-  #physicallyDrained=receipt();
-  #scheduled=false; #running=false; #sealed=false; #failure=null; #closed=receipt();
+  #scheduled=false; #running=false; #sealed=false; #failure=null; #closed=receipt(); #quiescent=receipt();
   constructor(sink, maxRecords=1024, maxBytes=4194304, maxWaiters=64, maxPendingBytes=1048576) {
     if (typeof sink !== 'function') throw new TypeError('trusted sink function required');
     this.#sink=sink;
@@ -29,16 +44,18 @@ export class BufferedStdioHost {
     return Object.freeze({acceptedRecords:this.#queue.length+Number(this.#active!==null),
       acceptedBytes:this.#bytes, pendingRecords:this.#waiting.length,pendingBytes:this.#pendingBytes});
   }
+  // Logical terminal receipt and physical sink exit are separate witnesses.
+  get quiescence(){return this.#quiescent.promise;}
   #fits(e) {
     return this.#queue.length+Number(this.#active!==null)<this.#maxRecords &&
       e.bytes<=this.#maxBytes-this.#bytes;
   }
   #commit(e) {
     e.state='accepted'; this.#bytes+=e.bytes; this.#queue.push(e);
-    e.admission.resolve(OK);
+    e.admission?.resolve(OK);
   }
   #finish(e,outcome) {
-    e.state='terminal'; e.text=null; e.delivery.resolve(outcome);
+    e.state='terminal'; e.text=null; e.delivery?.resolve(outcome);
   }
   #reject(e,outcome) {
     e.admission.resolve(outcome); this.#finish(e,outcome);
@@ -48,6 +65,19 @@ export class BufferedStdioHost {
     while (this.#waiting.length && this.#fits(this.#waiting[0])) {
       const e=this.#waiting.shift(); this.#pendingBytes-=e.bytes; this.#commit(e);
     }
+  }
+  // Trusted scheduler fast path: null means ordinary pressure; no write was
+  // committed and the caller must use owned pending admission. No per-record
+  // Promise or delivery handle is allocated on success. Terminal failures
+  // remain observable by the descriptor owner via seal()/subsequent admission.
+  tryAdmitImmediate(text) {
+    if(this.#failure||this.#sealed)return this.#failure??failed('CLOSED');
+    const bytes=boundedUtf8Bytes(text);
+    if(bytes<0)return failed('INVALID_RECORD');
+    if(bytes>65536||bytes>this.#maxBytes)return failed('OVERSIZE');
+    const e={text,bytes,state:'new',admission:null,delivery:null};
+    if(this.#waiting.length||!this.#fits(e))return null;
+    this.#commit(e);this.#schedule();return OK;
   }
   // Outcomes are resolved rather than rejected: an unobserved delivery receipt
   // cannot generate an unhandled rejection. Cancellation wins only precommit.
@@ -62,10 +92,10 @@ export class BufferedStdioHost {
       this.#reject(e,failed('CANCELLED')); this.#promote(); this.#schedule(); return true;
     }});
     if(this.#failure || this.#sealed) {this.#reject(e,this.#failure??failed('CLOSED'));return handle;}
-    if(typeof text!=='string'||text.length>65536||!text.isWellFormed()) {
+    const bytes=boundedUtf8Bytes(text);
+    if(bytes<0) {
       this.#reject(e,failed('INVALID_RECORD'));return handle;
     }
-    const bytes=encoder.encode(text).length;
     if(bytes>65536||bytes>this.#maxBytes) {this.#reject(e,failed('OVERSIZE'));return handle;}
     e.text=text;e.bytes=bytes;
     if(!this.#waiting.length&&this.#fits(e)) this.#commit(e);
@@ -89,8 +119,8 @@ export class BufferedStdioHost {
         let sinkFailed=false;
         try {await this.#sink(e.text);}
         catch {sinkFailed=true;this.abort('SINK_FAILURE');}
-        // The active record stays charged until its physical sink call exits,
-        // even after abort has revoked the delivery receipt.
+        // Keep physical payload charge until the sink actually settles,
+        // even when its logical delivery receipt has already failed.
         this.#active=null;this.#bytes-=e.bytes;
         if(this.#failure||sinkFailed)return;
         this.#finish(e,OK);this.#promote();
@@ -100,11 +130,9 @@ export class BufferedStdioHost {
   #finishClose() {
     if(this.#sealed&&!this.#active&&!this.#queue.length) {
       this.#closed.resolve(this.#failure??OK);
-      this.#physicallyDrained.resolve(this.#failure??OK);
+      this.#quiescent.resolve(OK); // physical exit only, not delivery success
     }
   }
-  // Terminal receipt and actual sink quiescence are different witnesses.
-  get physicallyDrained() { return this.#physicallyDrained.promise; }
   seal() {
     if(!this.#sealed) {
       this.#sealed=true;
@@ -123,7 +151,8 @@ export class BufferedStdioHost {
     if(this.#active)this.#finish(this.#active,this.#failure);
     this.#waiting=[];this.#queue=[];
     this.#pendingBytes=0;this.#bytes=this.#active?.bytes??0;
-    this.#closed.resolve(this.#failure);this.#finishClose();return true;
+    this.#closed.resolve(this.#failure);
+    this.#finishClose();return true;
   }
 }
 
