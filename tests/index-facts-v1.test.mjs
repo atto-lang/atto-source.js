@@ -66,3 +66,15 @@ test('exhaustive UTF-8 logical unit oracle is a mandatory test',()=>{
   assert.equal(evidence.assertions,1118577);
   assert.ok(evidence.asciiMisses>0&&evidence.utf16BudgetMisses>0);
 });
+
+test('portable scalar declaration name bounds',()=>{
+  for(const n of [1,128]){
+    const name='a'.repeat(n);
+    const code='fnc '+name+'(int x): int { return x; } fnc main(): int { return '+name+'(42); }';
+    const rows=indexFactsV1(code,'main.atto').trim().split('\n').map(JSON.parse);
+    assert.ok(rows.some(r=>r.kind==='function'&&r.qname===name));
+  }
+  const name='a'.repeat(129);
+  const code='fnc '+name+'(int x): int { return x; } fnc main(): int { return '+name+'(42); }';
+  assert.throws(()=>indexFactsV1(code,'main.atto'));
+});
