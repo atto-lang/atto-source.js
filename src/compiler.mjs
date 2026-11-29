@@ -1005,8 +1005,8 @@ class Parser {
     // The proposed comma-marker/Pair revision has not been ratified.
     const capturedRecord=at.kind==='sym'&&['{','('].includes(at.value)&&
       first?.kind==='sym'&&first.value===':'&&sep?.kind==='id';
-    const markedRecord=at.kind==='sym'&&at.value==='('&&first?.value===':'&&
-      [',',')'].includes(sep?.value);
+    const markedRecord=at.kind==='sym'&&['{','('].includes(at.value)&&first?.value===':'&&
+      [',',at.value==='{'?'}':')'].includes(sep?.value);
     const kind=at.kind==='sym'&&(at.value==='.{'||at.value==='{'&&next==='|'||named||capturedRecord||markedRecord)?'Record':
       at.kind==='sym'&&(at.value==='.('||at.value==='('&&next==='|')?'Tuple':null;
     if(!kind)return this.readAggregateScalar(params,allowRuntime);
@@ -1026,7 +1026,7 @@ class Parser {
   }
   readAggregateLiteral(kind,params,at,allowRuntime,base,nominal,depth,expected=null){
     const open=this.peek().value;
-    let close=')', tupleOuter=false, explicitTuple=false, explicitRecord=false, groupedBracket=false, normalizedMarker=false;
+    let close=')', tupleOuter=false, explicitTuple=false, explicitRecord=false, groupedBracket=false, normalizedMarker=false, braceMarker=false;
     if(open==='.{'||open==='.('){
       if(nominal||kind!==(open==='.{'?'Record':'Tuple'))
         throw new CompileError('E_AGGREGATE_KIND: explicit dot aggregate kind mismatch',at);
@@ -1035,14 +1035,15 @@ class Parser {
     }else if(kind==='struct'){this.expect('{');close='}';}
     else if(kind==='Record'&&(open==='{'||open==='(')){
       this.pos++;close=open==='{'?'}':')';
-      if(open==='('&&this.peek().value===':'&&[',',')'].includes(this.ts[this.pos+1]?.value)){
+      if(this.peek().value===':'&&[',',close].includes(this.ts[this.pos+1]?.value)){
         if(nominal)throw new CompileError('E_RECORD_SUBTYPE_LITERAL: explicit structural Record cannot construct nominal subtype',at);
         this.expect(':');
-        normalizedMarker=true;
-        if(this.match(',')&&this.peek().value===')')
-          throw new CompileError('E_LITERAL_KIND: empty marked Record uses (:)',this.peek());
+        normalizedMarker=open==='(';
+        braceMarker=open==='{';
+        if(this.match(',')&&this.peek().value===close)
+          throw new CompileError('E_LITERAL_KIND: empty marked Record uses '+(braceMarker?'{:}':'(:)'),this.peek());
       }
-      if(open==='{'&&this.match('|')){
+      if(open==='{'&&!braceMarker&&this.match('|')){
         if(nominal)throw new CompileError('E_RECORD_SUBTYPE_LITERAL: explicit Record cannot construct nominal Record subtype',at);
         explicitRecord=true;close='|';
       }
@@ -1079,10 +1080,10 @@ class Parser {
       if(explicit.size>=64)throw new CompileError('aggregate field limit',this.peek());
       const capture=kind!=='Tuple'&&(
         this.peek().kind==='sym'&&this.match(':')||
-        normalizedMarker&&this.peek().kind==='id'&&[',',')'].includes(this.ts[this.pos+1]?.value));
+        (normalizedMarker||braceMarker)&&this.peek().kind==='id'&&[',',close].includes(this.ts[this.pos+1]?.value));
       if(capture&&this.peek().kind!=='id')
         throw new CompileError('E_RECORD_CAPTURE: capture requires a lexical identifier',this.peek());
-      const computedLabel=kind==='Record'&&(explicitRecord||normalizedMarker)&&this.peek().value==='[';
+      const computedLabel=kind==='Record'&&(explicitRecord||normalizedMarker||braceMarker)&&this.peek().value==='[';
       const quotedLabel=kind==='Record'&&['string','template'].includes(this.peek().kind);
       let key;
       if(kind==='Tuple')key=String(fields.size);
@@ -1092,8 +1093,8 @@ class Parser {
           throw new CompileError('E_RECORD_LABEL: invalid static identifier',label);
       }else if(quotedLabel){
         const label=this.peek();
-        const staticEquals=explicitRecord||normalizedMarker||this.ts[this.pos+1]?.value==='=';
-        if(staticEquals&&!nominal)key=this.readStaticRecordKey(explicitRecord||normalizedMarker);
+        const staticEquals=explicitRecord||normalizedMarker||braceMarker||this.ts[this.pos+1]?.value==='=';
+        if(staticEquals&&!nominal)key=this.readStaticRecordKey(explicitRecord||normalizedMarker||braceMarker);
         else{
           if(label.kind!=='string'||!label.value.raw.startsWith('"'))
             throw new CompileError('E_RECORD_LABEL: legacy double-quoted identifier required',label);
@@ -1117,7 +1118,7 @@ class Parser {
         // Record punctuation is independent of its delimiter. Keep nominal
         // Struct field grammar and positional Tuple grammar unchanged.
         if(kind==='Record'){
-          if(computedLabel||(explicitRecord||normalizedMarker||depth>0&&open==='{'||this.ts[this.pos-1]?.kind==='template')&&quotedLabel){
+          if(computedLabel||(explicitRecord||normalizedMarker||braceMarker||depth>0&&open==='{'||this.ts[this.pos-1]?.kind==='template')&&quotedLabel){
             if(!this.match('='))throw new CompileError('E_LITERAL_KIND: explicit/nested Record quoted labels require equals, not Map entries',this.peek());
           }else if(normalizedMarker||open==='('&&!allowRuntime){
             if(!this.match(':')&&!this.match('='))throw new CompileError('E_LITERAL_KIND: inferred parenthesized Record requires colon or equals fields',this.peek());
