@@ -37,7 +37,7 @@ export function lowerContextualScalar(tokens,fail,reserved,protectedName,maxToke
   };
   if(!exact(0,['define','class'])||!safe(tokens[2])||!exact(3,['as','pub','static','fnc'])||!safe(tokens[7])||v(8)!=='::')deny('closed source-local contextual class required');
   const owner=v(2), member=v(7);
-  if(owner===member||member==='make')deny('invalid contextual member');
+  if(owner===member||['new','make'].includes(member))deny('invalid contextual member');
   const ce=pair(9),pa=ce+1,pe=pair(pa);
   const params=(a,b,empty)=>split(tokens.slice(a+1,b),empty).map(p=>{
     if(p.length!==2||!['int','bool'].includes(p[0].value)||!safe(p[1])||p[1].value===owner)deny('typed scalar parameter required',p[0]);
