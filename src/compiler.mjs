@@ -609,13 +609,14 @@ class Parser {
         this.expect(')');this.expect(';');
         this.aggregateLocals.set(name,{kind:'Pair',key,fields:new Map([['value',field]])});return;
       }
-      if(first?.value!==':' && sep?.value!==':'){
-        if(sep?.value==='=')throw new CompileError('E_RECORD_CONTEXT: inferred parenthesized Record fields require colon',sep);
+      if(first?.value!==':' && sep?.value!==':' &&
+         !(first?.kind==='id'&&sep?.kind==='sym'&&sep.value==='=')){
+        if(sep?.value==='=')throw new CompileError('E_RECORD_CONTEXT: inferred parenthesized quoted equals fields require a Record marker',sep);
         // Only the existing bounded scalar tuple profile is extended here.
         this.readAggregateFields('Tuple',name,null,false,params,at,false);return;
       }
     }
-    if(open==='{'||open==='('||open==='struct'){
+    if(open==='{'||open==='('||open==='struct'||(open==='.'&&this.ts[this.pos+1]?.value==='{')){
       const kind=open==='struct'?'struct':'Record';
       if(kind==='struct')this.pos++;
       // No inferred positional Tuple admission. Parentheses with named
@@ -714,6 +715,75 @@ class Parser {
     this.aggregateLocals.set(name,{kind,fields});
     return true;
   }
+  // Explicit Record keys: exact decoded strings, bounded constexpr subset.
+  // No arbitrary expression evaluation or runtime key conversion in this profile.
+  decodeRecordKeyText(raw, at) {
+    let out='';
+    for(let i=0;i<raw.length;i++){
+      const c=raw[i];
+      if(c!=='\\'){out+=c;continue;}
+      const e=raw[++i];
+      if(e==='n')out+='\n';
+      else if(e==='r')out+='\r';
+      else if(e==='t')out+='\t';
+      else if(e==='u'){
+        const hex=raw.slice(i+1,i+5);
+        if(!/^[0-9a-fA-F]{4}$/.test(hex))throw new CompileError('E_RECORD_KEY_ESCAPE',at);
+        out+=String.fromCharCode(Number.parseInt(hex,16));i+=4;
+      }else if(e!==undefined&&"\\'\"\x60$".includes(e))out+=e;
+      else throw new CompileError('E_RECORD_KEY_ESCAPE: unsupported escape',at);
+    }
+    return out;
+  }
+  checkRecordKey(key, at) {
+    // Explicit bounded scalar profile: preserve exact UTF-16/scalar spelling.
+    // Control and bidi keys are deliberately outside this initial subset.
+    if(key.length>1024||/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(key))
+      throw new CompileError('E_RECORD_KEY_DOMAIN: key outside scalar profile',at);
+    return key;
+  }
+  constRecordKeyName(name, at) {
+    const field=this.scalarConsts?.get(name);
+    if(field?.type!=='string'||!field.value?.parts||field.value.kind!=='string')
+      throw new CompileError('E_RECORD_KEY_CONST: initialized const string required',at);
+    return this.decodeRecordKeyText(field.value.parts[0].raw,at);
+  }
+  readRecordKeyLiteral() {
+    const token=this.peek();
+    if(!['string','template'].includes(token.kind))
+      throw new CompileError('E_RECORD_KEY_TYPE: string key required',token);
+    let key='';
+    for(const part of token.value.parts){
+      if(part.kind==='text')key+=this.decodeRecordKeyText(part.raw,token);
+      else {
+        const name=part.source.trim();
+        if(!isIdentifier(name))throw new CompileError('E_RECORD_KEY_CONST: simple const string interpolation required',token);
+        key+=this.constRecordKeyName(name,token);
+      }
+      if(key.length>1024)throw new CompileError('E_RECORD_KEY_DOMAIN: key budget',token);
+    }
+    this.pos++;
+    return this.checkRecordKey(key,token);
+  }
+  readRecordKeyAtom() {
+    const token=this.peek();
+    if(token.kind==='string'||token.kind==='template')return this.readRecordKeyLiteral();
+    if(token.kind==='id'){
+      const key=this.constRecordKeyName(token.value,token);
+      this.pos++;
+      return this.checkRecordKey(key,token);
+    }
+    throw new CompileError('E_RECORD_KEY_TYPE: const string operand required',token);
+  }
+  readRecordKeyOperand() {
+    const at=this.peek();
+    let key=this.readRecordKeyAtom(), terms=1;
+    while(this.match('+')){
+      if(++terms>64)throw new CompileError('E_RECORD_KEY_DOMAIN: too many key terms',at);
+      key=this.checkRecordKey(key+this.readRecordKeyAtom(),at);
+    }
+    return key;
+  }
   readStaticPairKey(){
     const token=this.peek();
     if(token.kind!=='string')throw new CompileError('E_PAIR_KEY_TYPE: static string required',token);
@@ -729,10 +799,35 @@ class Parser {
     this.expect(';');
     this.aggregateLocals.set(name,{kind:'Pair',key,fields:new Map([['value',field]])});
   }
+  // Closed constexpr Record metadata only. No runtime aggregate allocation,
+  // nominal conversion or implicit ownership operation. Bound unfolded
+  // occurrences, not unique nodes: a DAG can expand exponentially.
+  checkedRecordShape(fields,at,depth=0,budget={left:4096}){
+    if(depth>=24||--budget.left<0)throw new CompileError('E_AGGREGATE_DEPTH: recursive Record budget',at);
+    const shape=[];
+    for(const [key,field] of [...fields].sort(([a],[b])=>a<b?-1:a>b?1:0)){
+      if(--budget.left<0)throw new CompileError('E_AGGREGATE_DEPTH: recursive Record budget',at);
+      if(field.type==='record'){
+        shape.push([key,this.checkedRecordShape(field.value.fields,at,depth+1,budget)]);
+      }else{
+        if(!['int','bool','string'].includes(field.type)||
+           (field.type==='int'&&typeof field.value!=='bigint'))
+          throw new CompileError('E_RECORD_CAPTURE: requires constexpr Record fields',at);
+        shape.push([key,field.type]);
+      }
+    }
+    return shape;
+  }
+  recordCaptureField(key,at){
+    const row=this.aggregateLocals.get(key);
+    if(row?.kind!=='Record')return undefined;
+    const shape=this.checkedRecordShape(row.fields,at);
+    return {type:'record',value:row,shape:JSON.stringify(shape)};
+  }
   readConstRecordOperand(){
     const at=this.peek(),name=this.aggregateIdentifier();
     const record=this.aggregateLocals.get(name);
-    if(record?.kind!=='Record'||[...record.fields.values()].some(f=>f.type==='int'&&typeof f.value!=='bigint'))
+    if(record?.kind!=='Record'||[...record.fields.values()].some(f=>f.type==='record'||f.type==='int'&&typeof f.value!=='bigint'))
       throw new CompileError('E_RECORD_SPREAD: requires an initialized compile-time scalar Record',at);
     return record;
   }
@@ -792,14 +887,28 @@ class Parser {
     this.readAggregateFields(kind,name,alias,binder,params,at,true,base);
   }
   readAggregateFields(kind,name,alias,binder,params,at,allowRuntime,base=null,nominal=null){
+    const dot=this.peek(),brace=this.ts[this.pos+1];
+    const explicitDot=kind==='Record'&&dot.value==='.'&&brace?.value==='{'&&
+      dot.line===brace.line&&dot.col+1===brace.col;
+    if(explicitDot){
+      if(nominal||base)throw new CompileError('E_AGGREGATE_KIND: explicit Record cannot construct nominal or update receiver',dot);
+      this.pos++;
+    }
     const open=this.peek().value;
     if(kind==='struct')this.expect('{');
     else if(kind==='Record'&&(open==='{'||open==='('))this.pos++;
     else this.expect('(');
     const close=open==='{'?'}':')', fields=new Map(base?.fields), explicit=new Set(), spreadConflicts=new Set();
-    let entryCount=0;
+    let entryCount=0,marker=false;
+    if(kind==='Record'&&open==='('&&this.peek().value===':'&&
+       [')',','].includes(this.ts[this.pos+1]?.value)){
+      if(nominal)throw new CompileError('E_AGGREGATE_KIND: explicit Record cannot construct nominal receiver',at);
+      marker=true;this.pos++;
+      if(this.match(',')&&this.peek().value===close)
+        throw new CompileError('E_RECORD_FIELD: expected item after Record marker',this.peek());
+    }
     if(base&&open!=='{')throw new CompileError('E_RECORD_SPREAD: with requires braces',at);
-    if(this.peek().value===close && kind==='Record'&&!allowRuntime&&!base)
+    if(this.peek().value===close && kind==='Record'&&!allowRuntime&&!base&&!explicitDot&&!marker)
       throw new CompileError('E_EMPTY_AGGREGATE: untyped empty braces are ambiguous',at);
     if(this.peek().value===close && kind==='struct')
       throw new CompileError('E_EMPTY_AGGREGATE: empty Struct not admitted in scalar profile',at);
@@ -810,7 +919,10 @@ class Parser {
         const source=this.readConstRecordOperand();
         for(const [key,field] of source.fields){
           if(explicit.has(key))throw new CompileError('E_RECORD_SPREAD: spread overrides explicit field '+key,this.peek());
-          if(fields.has(key))spreadConflicts.add(key);
+          if(fields.has(key)){
+            if(explicitDot)throw new CompileError('E_DUPLICATE_FIELD: '+key,this.peek());
+            spreadConflicts.add(key);
+          }
           fields.set(key,field);
           if(fields.size>64)throw new CompileError('aggregate field limit',this.peek());
         }
@@ -819,9 +931,28 @@ class Parser {
         continue;
       }
       if(explicit.size>=64)throw new CompileError('aggregate field limit',this.peek());
-      const capture=kind!=='Tuple'&&this.match(':');
+      const colonCapture=kind!=='Tuple'&&this.match(':');
+      if(colonCapture&&this.peek().kind!=='id')
+        throw new CompileError('E_RECORD_CAPTURE: capture requires a lexical identifier',this.peek());
+      const capture=colonCapture||(marker&&this.peek().kind==='id'&&
+        [',',close].includes(this.ts[this.pos+1]?.value));
+      const quotedField=['string','template'].includes(this.peek().kind);
+      const computedField=(explicitDot||marker)&&!capture&&this.peek().value==='[';
       let key;
       if(kind==='Tuple')key=String(fields.size);
+      else if(computedField){
+        const label=this.peek();
+        this.expect('[');key=this.readRecordKeyOperand();this.expect(']');
+        if(marker&&(!isIdentifier(key)||key.length>128||AGGREGATE_RESERVED_WORDS.has(key)||key==='infer'))
+          throw new CompileError('E_RECORD_LABEL: invalid static identifier',label);
+      }else if(kind==='Record'&&explicitDot&&quotedField){
+        key=this.readRecordKeyLiteral();
+      }else if(kind==='Record'&&marker&&quotedField){
+        const label=this.peek();
+        key=this.readRecordKeyLiteral();
+        if(!isIdentifier(key)||key.length>128||AGGREGATE_RESERVED_WORDS.has(key)||key==='infer')
+          throw new CompileError('E_RECORD_LABEL: invalid static identifier',label);
+      }
       else if(kind==='Record'&&this.peek().kind==='string'){
         const label=this.peek();
         if(!label.value.raw.startsWith('"'))throw new CompileError('E_RECORD_LABEL: ordinary double-quoted identifier required',label);
@@ -829,25 +960,35 @@ class Parser {
         if(!isIdentifier(key)||key.length>128||AGGREGATE_RESERVED_WORDS.has(key)||key==='infer')
           throw new CompileError('E_RECORD_LABEL: invalid static identifier',label);
       }else key=this.aggregateIdentifier();
-      if(explicit.has(key))throw new CompileError('E_DUPLICATE_FIELD: '+key,this.peek());
+      if(explicit.has(key)||(explicitDot&&fields.has(key)))throw new CompileError('E_DUPLICATE_FIELD: '+key,this.peek());
       explicit.add(key);spreadConflicts.delete(key);
       let field,pairEntry=false;
       if(capture){
         if(nominal)throw new CompileError('E_RECORD_SUBTYPE_LITERAL: capture into nominal Record not admitted',at);
         // Capture only already resolved compile-time scalar bindings. A
         // parameter is not a compile-time constant; do not invent its value.
-        field=this.scalarConsts?.get(key);
-        if(!field)throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture needs a local const scalar',this.peek());
+        field=this.scalarConsts?.get(key)??(kind==='Record'?this.recordCaptureField(key,at):undefined);
+        if(!field)throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture needs a local const scalar or closed constexpr Record',this.peek());
       }else{
         // Record punctuation is independent of its delimiter. Keep nominal
         // Struct field grammar and positional Tuple grammar unchanged.
         if(kind==='Record'){
-          if(open==='('&&!allowRuntime){
-            if(!this.match(':'))throw new CompileError('E_LITERAL_KIND: inferred parenthesized Record requires colon fields',this.peek());
-          }else if(this.match(':='))pairEntry=true;
+          if(open==='('&&!allowRuntime&&!marker){
+            if(!this.match(':')&&(quotedField||!this.match('=')))
+              throw new CompileError('E_LITERAL_KIND: inferred parenthesized Record requires identifier colon or equals fields',this.peek());
+          }else if(this.match(':=')){
+            if(explicitDot)throw new CompileError('E_LITERAL_KIND: reflective Pair field requires typed lowering',this.peek());
+            pairEntry=true;
+          }
           else if(!this.match(':'))this.expect('=');
         }else if(kind==='struct')this.expect(':');
-        field=this.readAggregateScalar(params,allowRuntime);
+        const rhs=this.peek();
+        const next=this.ts[this.pos+1];
+        if(kind==='Record'&&!nominal&&!pairEntry&&rhs.kind==='id'&&[',',close].includes(next?.value)){
+          field=this.recordCaptureField(rhs.value,at);
+          if(field)this.pos++;
+        }
+        if(!field)field=this.readAggregateScalar(params,allowRuntime);
       }
       fields.set(key,field);
       if(fields.size>64)throw new CompileError('aggregate field limit',this.peek());
@@ -865,7 +1006,11 @@ class Parser {
       throw new CompileError('E_TUPLE_ARITY: singleton tuple requires trailing comma',at);
     this.expect(close);this.expect(';');
     if(spreadConflicts.size)throw new CompileError('E_RECORD_SPREAD: unresolved spread overlap',at);
-    const shape={kind,fields:new Map([...fields].map(([k,v])=>[k,v.type]))};
+    if([...fields.values()].some(f=>f.type==='record')){
+      if(nominal||kind!=='Record')throw new CompileError('E_AGGREGATE_KIND: nested Record metadata only in structural Record',at);
+      this.checkedRecordShape(fields,at);
+    }
+    const shape={kind,fields:new Map([...fields].map(([k,v])=>[k,v.type==='record'?'record:'+v.shape:v.type]))};
     if(alias!==null&&!binder){
       const expected=this.aggregateTypes.get(alias);
       if(expected.kind!==kind)throw new CompileError('E_AGGREGATE_KIND: '+alias,at);
@@ -892,6 +1037,8 @@ class Parser {
       if(index.kind!=='int'||!/^(0|[1-9][0-9]*)$/.test(index.value))
         throw new CompileError('tuple projection requires a static index',index);
       key=index.value;this.pos++;this.expect(']');
+    }else if(aggregate.kind==='Record'&&this.match('[')){
+      key=this.readRecordKeyOperand();this.expect(']');
     }else{
       this.expect('.');key=this.aggregateIdentifier();
     }
@@ -933,6 +1080,13 @@ class Parser {
     if(!field)throw new CompileError('E_NO_FIELD: '+key,at);
     if(aggregate.kind==='Tuple'&&field.type==='Pair'){
       this.expect('.');this.expect('value');field=field.payload;
+    }
+    let depth=0;
+    while(field.type==='record'){
+      if(++depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: recursive projection budget',at);
+      this.expect('.');key=this.aggregateIdentifier();
+      field=field.value.fields.get(key);
+      if(!field)throw new CompileError('E_NO_FIELD: '+key,at);
     }
     if(field.type!=='int')throw new CompileError('JS scalar aggregate profile supports only int projections',at);
     return typeof field.value==='bigint' ? {kind:'int',n:field.value} : {...field.value};

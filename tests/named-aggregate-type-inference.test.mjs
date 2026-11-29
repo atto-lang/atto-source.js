@@ -61,7 +61,7 @@ test('capture resolves only initialized lexical scalar constants and preserves t
     'const name="Alice"; const z={:name}; return z.name;',
     'const age=42; const age=5; return age;',
     'const z={:age}; const age=42; return 0;',
-    'const age=42; const z=(:age); const w=(:z); return 0;',
+    'const age=42; const z=(:age); const w=(:z); return w.z;',
   ]) assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
   assert.throws(()=>compileToIR('pub fnc f(int age):int{const z=(:age);return z.age;}'));
   assert.throws(()=>compileToIR('fnc f():int{const age=42;return age;} pub fnc main():int{const z=(:age);return z.age;}'));
@@ -176,8 +176,8 @@ test('revised declaration-local product grammar preserves supported scalar value
 test('revised syntax rejects invalid shapes and separately fences unsupported recursive products',()=>{
   for(const [body,error] of [
     ['const r={}; return 0;',/E_EMPTY_AGGREGATE/],
-    ['const r=(a=1); return 0;',/E_RECORD_CONTEXT/],
-    ['const r=(a:1,b=2); return 0;',/E_LITERAL_KIND/],
+    ['const r=(a=1,2); return 0;',/identifier/],
+    ['const r=(a:1,b=2,3); return 0;',/identifier/],
     ['const r=(a:1,b:=2); return 0;',/E_LITERAL_KIND/],
     ['const r={"a":1,a:=2}; return 0;',/E_DUPLICATE_FIELD/],
     ['const r={"a-b":1}; return 0;',/E_RECORD_LABEL/],
