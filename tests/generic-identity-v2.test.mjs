@@ -61,3 +61,11 @@ test('canonical imperative do disambiguates comparisons and generic calls',async
     'pub fnc main(): int { return if true do return 42; fi; }'
   ])assert.throws(()=>compileProgramV2(source),/error: program/,source);
 });
+
+test('generic specialization cannot leak through exports or static Product apply',()=>{
+  for(const source of [
+    template+'export identity; pub fnc main():int{return 42;}',
+    template+'pub fnc main():int{return identity.apply((42,));}',
+    'fnc identity<int>(int v):int{return v;} pub fnc main():int{return 42;}'
+  ]) assert.throws(()=>compileProgramV2(source),/error: program/,source);
+});
