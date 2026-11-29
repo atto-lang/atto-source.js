@@ -1,6 +1,6 @@
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
-import {createScalarIR} from './scalar-ir.mjs';
+import {createScalarIR,resolveScalarIR} from './scalar-ir.mjs';
 import {snapshotIRData} from './ir-data-snapshot.mjs';
 import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
@@ -1482,7 +1482,7 @@ function lowerReusableSlot(tokens,source) {
 }
 
 export function compileToIR(source) { return compileScalarSource(source,[]); }
-function compileScalarSource(source,external) {
+function compileScalarSource(source,external,resolution=null) {
   const {tokens,ownershipBang}=lex(source);
   // Reject affine Future violations at the compiler core boundary before IR.
   // Valid Future code still cannot execute in the scalar-only JS backend.
@@ -1507,7 +1507,7 @@ function compileScalarSource(source,external) {
   const parser=new Parser(tokens);
   const parsed=parser.parse();
   try {
-    const ir=createScalarIR([...external,...parsed]);
+    const ir=resolution?resolution([...external,...parsed]):createScalarIR([...external,...parsed]);
     // A JS engine's BigInt storage and allocation behavior are not statically
     // controlled by this ESM backend. Never silently accept @noalloc.
     const allocation=parser.guarantees.find(x=>x.marker==='noalloc');
@@ -1532,6 +1532,17 @@ function compileScalarSource(source,external) {
     throw error;
   }
 }
+// Internal authenticated-cache adapter. Never accepts user-provided IR as
+// source authority. All lexer/parser/preflight/effect checks still execute.
+export function prepareScalarResolution(source,entries,prior){
+  let result=null;
+  const ir=compileScalarSource(source,entries?scalarProviderStubs(entries):[],parsed=>{
+    result=resolveScalarIR(parsed,prior);return result.ir;
+  });
+  // Specialized source lowering may recursively use the ordinary compiler.
+  if(!result)return {ir,context:null,keys:[],resolved:ir.functions.length,reused:0};
+  return result;
+}
 export function compileIR(input) {
   return emitValidated(input,new Map()).code;
 }
@@ -1546,7 +1557,7 @@ export function compileIRUntrusted(input) {
  */
 // Internal preparation boundary used by the trusted persistent adapter.
 // No memo, generated code, or unchecked IR enters this function.
-export function prepareScalarConsumer(source,providerEntries){
+function scalarProviderStubs(providerEntries){
   const fail=()=>{throw new CompileError('invalid scalar provider interface');};
   const entries=snapshotIRData(providerEntries,fail,{maxNodes:16898,maxDepth:3,requireEnumerableArrayElements:true});
   if(!Array.isArray(entries)||entries.length<1||entries.length>128)fail();
@@ -1557,6 +1568,14 @@ export function prepareScalarConsumer(source,providerEntries){
        e.resultType!=='int'||!Array.isArray(e.params)||e.params.length>128)fail();
     return {name:e.name,params:e.params,pub:false,body:{kind:'int',n:0n}};
   });
+  return external;
+}
+// Snapshot and validate only the current provider ABI, without parsing source.
+export function checkedScalarProviderEntries(providerEntries){
+  return createScalarIR(scalarProviderStubs(providerEntries)).functions.map(({name,params,resultType})=>({name,params,resultType}));
+}
+export function prepareScalarConsumer(source,providerEntries){
+  const external=scalarProviderStubs(providerEntries);
   const ir=compileScalarSource(source,external);
   const publicInterface=ir.functions.slice(external.length).filter(f=>f.pub)
     .map(({name,params,resultType})=>Object.freeze({name,params:Object.freeze([...params]),resultType}));
