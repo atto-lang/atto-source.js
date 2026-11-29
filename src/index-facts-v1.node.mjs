@@ -1,16 +1,12 @@
 // Host-only declaration projection from the actual validated Atto scalar IR.
 // No source scanning for declarations and no guest execution or runtime dependency.
 import {createHash} from 'node:crypto';
+import {validIndexUnitPath} from './index-unit-path-v1.mjs';
 import {compileToAttoScalarIRV1,compileProgramIRV2,tokenizeCountedProfileSource} from './program-v2.mjs';
 
 const nameOK=s=>typeof s==='string'&&/^[A-Za-z_][A-Za-z0-9_]*$/.test(s);
-function unitOK(s){
-  return typeof s==='string'&&s.length<=1024&&s.endsWith('.atto')&&
-    s.split('/').every(p=>p!=='.'&&p!=='..'&&/^[A-Za-z0-9_.-]+$/.test(p));
-}
-
 export function indexFactsV1(source,unit){
-  if(!unitOK(unit))throw Error('invalid logical unit');
+  if(!validIndexUnitPath(unit))throw Error('invalid logical unit');
   if(typeof source!=='string'||source.startsWith('\uFEFF')||source.includes('\0')||
      Buffer.byteLength(source,'utf8')>262144||Buffer.from(source,'utf8').toString('utf8')!==source)
     throw Error('invalid or oversized exact-byte source');

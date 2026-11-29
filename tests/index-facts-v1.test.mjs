@@ -46,3 +46,13 @@ test('host CLI emits exact JSONL or no stdout on rejection',()=>{
     }
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+test('logical unit Unicode and UTF-8 byte boundary match Rust admission',()=>{
+  for(const unit of ['src/é.atto','src/漢字.atto','src/🙂.atto','src/a"b.atto','src/a b.atto']){
+    const head=JSON.parse(indexFactsV1(source,unit).split('\n')[0]);
+    assert.equal(head.unit,unit);
+  }
+  assert.doesNotThrow(()=>indexFactsV1(source,'é'.repeat(509)+'a.atto'));
+  for(const unit of ['é'.repeat(510)+'.atto','\ud800.atto','src/\u0085x.atto','x.atto\n'])
+    assert.throws(()=>indexFactsV1(source,unit));
+});
