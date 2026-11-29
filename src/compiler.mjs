@@ -1,6 +1,7 @@
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
 import {createScalarIR, validateScalarIR} from './scalar-ir.mjs';
+import {snapshotIRData} from './ir-data-snapshot.mjs';
 import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
 import {scanStringLiteral} from './string-literal-syntax.mjs';
@@ -1483,7 +1484,8 @@ function lowerReusableSlot(tokens,source) {
   return 'pub fnc main(): int { return '+literal+'; }';
 }
 
-export function compileToIR(source) {
+export function compileToIR(source) { return compileScalarSource(source,[]); }
+function compileScalarSource(source,external) {
   const {tokens,ownershipBang}=lex(source);
   // Reject affine Future violations at the compiler core boundary before IR.
   // Valid Future code still cannot execute in the scalar-only JS backend.
@@ -1497,8 +1499,10 @@ export function compileToIR(source) {
   rejectUnloweredActorHeap(tokens);
   rejectUnsupportedSelect(tokens);
   rejectAmbiguousProductFactories(tokens);
-  if(tokens.some(t=>t.kind==='id'&&t.value==='RawPointer'))
+  if(tokens.some(t=>t.kind==='id'&&t.value==='RawPointer')){
+    if(external.length)throw new CompileError('external scalar slots do not support RawPointer lowering');
     return compileToIR(lowerReusableSlot(tokens,source));
+  }
   // Keep existing affine Future and ownership diagnostics ahead of the
   // unsupported-effect admission decision; never emit a synchronous guest.
   const suspension=tokens.find(t=>t.kind==='id'&&t.value==='suspends');
@@ -1506,7 +1510,7 @@ export function compileToIR(source) {
   const parser=new Parser(tokens);
   const parsed=parser.parse();
   try {
-    const ir=createScalarIR(parsed);
+    const ir=createScalarIR([...external,...parsed]);
     // A JS engine's BigInt storage and allocation behavior are not statically
     // controlled by this ESM backend. Never silently accept @noalloc.
     const allocation=parser.guarantees.find(x=>x.marker==='noalloc');
@@ -1517,7 +1521,7 @@ export function compileToIR(source) {
       // calls, arithmetic helpers or dynamic dispatch admitted in v1.
       const scalar=e=>e.kind==='int'||e.kind==='param'||
         (e.kind==='call'&&e.args.every(scalar));
-      if(!ir.functions.every(f=>scalar(f.body)))
+      if(external.length||!ir.functions.every(f=>scalar(f.body)))
         throw new CompileError('E_NOCOPY: unproven payload-copy effects in scalar module',copy.token);
     }
     return ir;
@@ -1540,8 +1544,11 @@ export function compileIR(input) {
 export function compileIRUntrusted(input) {
   return emitValidated(input,new Map(),true).code;
 }
-function emitValidated(input,prior,metered=false) {
+function emitValidated(input,prior,metered=false,externalCount=0) {
   const ir = validateScalarIR(input);
+  if(!Number.isSafeInteger(externalCount)||externalCount<0||externalCount>128||externalCount>=ir.functions.length||
+     (externalCount&&metered)||ir.functions.slice(0,externalCount).some(f=>f.pub||f.body.kind!=='int'||f.body.value!=='0'))
+    throw new CompileError('invalid external scalar slot boundary');
   const next=new Map();let emitted=0,reused=0;
   const fns = ir.functions;
   function lower(e, depth = 0) {
@@ -1573,8 +1580,20 @@ function emitValidated(input,prior,metered=false) {
     'function _int(v){if(typeof v!=="bigint"||v<-(1n<<63n)||v>(1n<<63n)-1n)throw new TypeError("Oreslang int requires a signed i64 BigInt");return v;}',
   ];
   if(metered) out.push(...ENTRY_METERING_PRELUDE);
+  if(externalCount){
+    out.push('export function bindProvider(bindings){',
+      'if(!Array.isArray(bindings)||Object.getPrototypeOf(bindings)!==Array.prototype||Object.getOwnPropertyDescriptor(bindings,"length")?.value!=='+externalCount+'||Reflect.ownKeys(bindings).length!=='+(externalCount+1)+')throw new TypeError("invalid provider bindings");');
+    for(let i=0;i<externalCount;i++){
+      const params=fns[i].params.map((_,j)=>'_p'+j);
+      out.push('const _d'+i+'=Object.getOwnPropertyDescriptor(bindings,"'+i+'");',
+        'if(!_d'+i+'||!Object.hasOwn(_d'+i+',"value")||typeof _d'+i+'.value!=="function")throw new TypeError("missing provider binding");',
+        'const _b'+i+'=_d'+i+'.value;',
+        'function _f'+i+'('+params.join(',')+'){return _int(_b'+i+'('+params.map(p=>'_int('+p+')').join(',')+'));}');
+    }
+  }
   fns.forEach((f,i) => {
-    const key=JSON.stringify([metered,i,f]);
+    if(i<externalCount)return;
+    const key=JSON.stringify([metered,externalCount,i,f]);
     let body=prior.get(key);
     if(body===undefined){
       const params=f.params.map((_,j)=>'_p'+j);
@@ -1583,11 +1602,38 @@ function emitValidated(input,prior,metered=false) {
     }else reused++;
     next.set(key,body);out.push(body);
   });
+  if(externalCount){
+    out.push('const api=Object.create(null);');
+    fns.forEach((f,i)=>{if(f.pub)out.push('api['+JSON.stringify(f.name)+']=_f'+i+';');});
+    out.push('return Object.freeze(api);','}');
+    return {code:out.join('\n')+'\n',next,emitted,reused};
+  }
   // String-literal export names prevent ECMAScript keyword collisions.
   fns.forEach((f,i) => {
     if (f.pub) out.push('export { _f' + i + ' as ' + JSON.stringify(f.name) + ' };');
   });
   return {code:out.join('\n')+'\n',next,emitted,reused};
+}
+/** Compile trusted scalar consumers against an explicit ordered signature table.
+ * No provider bodies are compiled or executed; no metered/borrow guarantee.
+ */
+export function compileScalarConsumer(source,providerEntries){
+  const fail=()=>{throw new CompileError('invalid scalar provider interface');};
+  const entries=snapshotIRData(providerEntries,fail);
+  if(!Array.isArray(entries)||entries.length<1||entries.length>128)fail();
+  const external=entries.map(e=>{
+    if(!e||typeof e!=='object'||Array.isArray(e)||Reflect.ownKeys(e).length!==3||
+       !['name','params','resultType'].every(k=>Object.hasOwn(e,k))||
+       typeof e.name!=='string'||!isIdentifier(e.name)||e.name.startsWith('_atto_record_')||
+       e.resultType!=='int'||!Array.isArray(e.params)||e.params.length>128)fail();
+    return {name:e.name,params:e.params,pub:false,body:{kind:'int',n:0n}};
+  });
+  const ir=compileScalarSource(source,external);
+  const publicInterface=ir.functions.slice(external.length).filter(f=>f.pub)
+    .map(({name,params,resultType})=>Object.freeze({name,params:Object.freeze([...params]),resultType}));
+  if(!publicInterface.length)throw new CompileError('consumer requires public entrypoint');
+  return Object.freeze({moduleSource:emitValidated(ir,new Map(),false,external.length).code,
+    publicInterface:Object.freeze(publicInterface)});
 }
 /** One previous validated scalar module. No persisted cache or skipped type checking. */
 export class IncrementalSession {
