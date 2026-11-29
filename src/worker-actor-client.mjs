@@ -1,5 +1,16 @@
 import {copyOwnedValue,copyOwnedValueWithBytes} from './worker-actor-copy.mjs';
 const PROTOCOL = 'ores.js.worker.v1';
+// Keep private ledger and admission checks attached to captured host intrinsics.
+// This is resilience for the trusted adapter, not a hostile-JS sandbox.
+const nativeApply=Reflect.apply,nativeSafeInteger=Number.isSafeInteger;
+const nativeFreeze=Object.freeze,nativeHasOwn=Object.prototype.hasOwnProperty;
+const NativeMap=Map,nativeGet=Map.prototype.get,nativeSet=Map.prototype.set;
+const nativeHas=Map.prototype.has,nativeDelete=Map.prototype.delete;
+const nativeValues=Map.prototype.values,nativeClear=Map.prototype.clear;
+const nativeSize=Object.getOwnPropertyDescriptor(Map.prototype,'size').get;
+const nativeNext=Object.getPrototypeOf(nativeApply(nativeValues,new NativeMap(),[])).next;
+const pendingSize=m=>nativeApply(nativeSize,m,[]);
+
 // An Error message is not necessarily stringifiable (e.g. null-prototype
 // structured-clone records). Never allow logging to interrupt settlement.
 const errorText = error => {
@@ -9,7 +20,7 @@ const errorText = error => {
 const DEFAULT_MAX_PENDING_BYTES=32*1024*1024;
 const MAX_CONFIGURED_PENDING_BYTES=256*1024*1024;
 // Single Worker per actor: fail closed on unsupported scheduling authority.
-const UNSUPPORTED_PLACEMENT_KEYS = Object.freeze([
+const UNSUPPORTED_PLACEMENT_KEYS = nativeFreeze([
   'placement','cpuAffinity','maxParallelTurns',
   'accelerator','gpuDeviceId','maxGpuInFlight',
   'maxParallelism','max_parallelism','minParallelism','min_parallelism',
@@ -21,8 +32,9 @@ const UNSUPPORTED_PLACEMENT_KEYS = Object.freeze([
 export function rejectUnsupportedWorkerPlacement(options) {
   if (!options || typeof options !== 'object')
     throw new TypeError('worker actor options must be an object');
-  for (const key of UNSUPPORTED_PLACEMENT_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(options,key)) {
+  for(let i=0;i<UNSUPPORTED_PLACEMENT_KEYS.length;i++){
+    const key=UNSUPPORTED_PLACEMENT_KEYS[i];
+    if(nativeApply(nativeHasOwn,options,[key])) {
       throw new TypeError(
         (['placement','cpuAffinity','maxParallelTurns','accelerator','gpuDeviceId','maxGpuInFlight'].includes(key)
           ? 'JavaScript Worker backend cannot guarantee CPU/GPU placement: '
@@ -37,12 +49,12 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
   if (typeof moduleUrl !== 'string' || !moduleUrl || typeof exportName !== 'string' ||
       !/^[A-Za-z_][A-Za-z0-9_]*$/.test(exportName) || !['handler','call'].includes(mode))
     throw new TypeError('invalid entrypoint');
-  if (!Number.isSafeInteger(maxPending) || maxPending < 1 || maxPending > 65536)
+  if (!nativeSafeInteger(maxPending) || maxPending < 1 || maxPending > 65536)
     throw new RangeError('invalid mailbox limit');
-  if(!Number.isSafeInteger(maxPendingBytes)||maxPendingBytes<1||
+  if(!nativeSafeInteger(maxPendingBytes)||maxPendingBytes<1||
      maxPendingBytes>MAX_CONFIGURED_PENDING_BYTES)
     throw new RangeError('invalid actor mailbox byte limit');
-  const pending = new Map();
+  const pending = new NativeMap();
   let pendingBytes=0;
   let nextId = 1, closed = false, ready = false;
   let readyResolve, readyReject;
@@ -68,14 +80,15 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
     if (closed) return;
     closed = true;
     if (!ready) readyReject(error);
-    for (const p of pending.values()) p.reject(error);
-    pending.clear();
+    const it=nativeApply(nativeValues,pending,[]);
+    for(let step=nativeApply(nativeNext,it,[]);!step.done;step=nativeApply(nativeNext,it,[]))step.value.reject(error);
+    nativeApply(nativeClear,pending,[]);
     pendingBytes=0;
   }
   function release(id){
-    const entry=pending.get(id);
+    const entry=nativeApply(nativeGet,pending,[id]);
     if(!entry)return;
-    pending.delete(id);
+    nativeApply(nativeDelete,pending,[id]);
     pendingBytes-=entry.bytes;
   }
   // Worker frames are from the trusted adapter, but malformed/unexpected
@@ -105,7 +118,7 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
       // Control properties may be accessors in custom Worker transports.
       // Match and release the very same receipt, even if an id getter changes.
       const id=frame.id;
-      const entry = pending.get(id);
+      const entry = nativeApply(nativeGet,pending,[id]);
       if (!entry) {shutdown(new Error('unexpected actor response id'));void terminateWorker();return;}
       // Like the response id, ok must be read exactly once before settlement.
       const ok = frame.ok;
@@ -119,7 +132,7 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
           failProtocol('invalid actor response payload');
           return;
         }
-        if(closed||pending.get(id)!==entry)return;
+        if(closed||nativeApply(nativeGet,pending,[id])!==entry)return;
         release(id);
         entry.resolve(snapshot);
       } else if (ok === false) {
@@ -128,7 +141,7 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
         // outstanding promise, including this one. Releasing first would
         // orphan the promise because shutdown no longer finds its entry.
         const reason=errorText(frame.error);
-        if(closed||pending.get(id)!==entry)return;
+        if(closed||nativeApply(nativeGet,pending,[id])!==entry)return;
         release(id);
         entry.reject(new Error('actor delivery failed: '+reason));
       } else {
@@ -180,39 +193,39 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
   // Synchronous, atomic host-side admission. Success reserves a private
   // owned snapshot, not an actor execution or an acknowledged send.
   function trySend(value, reply) {
-    if (closed) return Object.freeze({accepted:false,reason:'actor closed'});
-    if (pending.size >= maxPending)
-      return Object.freeze({accepted:false,reason:'actor mailbox capacity exceeded'});
-    if (!Number.isSafeInteger(nextId))
-      return Object.freeze({accepted:false,reason:'actor message id exhausted'});
+    if (closed) return nativeFreeze({accepted:false,reason:'actor closed'});
+    if (pendingSize(pending) >= maxPending)
+      return nativeFreeze({accepted:false,reason:'actor mailbox capacity exceeded'});
+    if (!nativeSafeInteger(nextId))
+      return nativeFreeze({accepted:false,reason:'actor message id exhausted'});
     // Reject invalid payloads as errors, never classify them as capacity.
     // Snapshot before consuming message ID or byte credit.
     let snapshot,bytes;
     try {({value:snapshot,bytes}=copyOwnedValueWithBytes(value));}
     catch (error) {
-      if(closed)return Object.freeze({accepted:false,reason:'actor closed'});
+      if(closed)return nativeFreeze({accepted:false,reason:'actor closed'});
       throw error;
     }
     // Host proxy descriptor traps can reenter send/close during validation.
     // Revalidate every reservation predicate before committing a receipt.
-    if(closed)return Object.freeze({accepted:false,reason:'actor closed'});
-    if(pending.size>=maxPending)
-      return Object.freeze({accepted:false,reason:'actor mailbox capacity exceeded'});
-    if(!Number.isSafeInteger(nextId))
-      return Object.freeze({accepted:false,reason:'actor message id exhausted'});
+    if(closed)return nativeFreeze({accepted:false,reason:'actor closed'});
+    if(pendingSize(pending)>=maxPending)
+      return nativeFreeze({accepted:false,reason:'actor mailbox capacity exceeded'});
+    if(!nativeSafeInteger(nextId))
+      return nativeFreeze({accepted:false,reason:'actor message id exhausted'});
     if (bytes>maxPendingBytes-pendingBytes)
-      return Object.freeze({accepted:false,reason:'actor mailbox byte capacity exceeded'});
+      return nativeFreeze({accepted:false,reason:'actor mailbox byte capacity exceeded'});
     const id=nextId++;
     pendingBytes+=bytes;
     const completion=new Promise((resolve,reject) => {
-      pending.set(id,{resolve,reject,reply,bytes});
+      nativeApply(nativeSet,pending,[id,{resolve,reject,reply,bytes}]);
       void readyPromise.then(() => {
-        if (!pending.has(id) || closed) return;
+        if (!nativeApply(nativeHas,pending,[id]) || closed) return;
         try {worker.postMessage({protocol:PROTOCOL,kind:'deliver',id,reply,value:snapshot});}
         catch (error) {release(id);reject(error);}
       },reject);
     });
-    return Object.freeze({accepted:true,completion});
+    return nativeFreeze({accepted:true,completion});
   }
   function send(value, reply) {
     try {
@@ -220,9 +233,9 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
       return attempt.accepted ? attempt.completion : Promise.reject(new Error(attempt.reason));
     } catch(error) {return Promise.reject(error);}
   }
-  return Object.freeze({
+  return nativeFreeze({
     get ready() {return readyPromise;},
-    get pending() {return pending.size;},
+    get pending() {return pendingSize(pending);},
     get pendingBytes() {return pendingBytes;},
     request(value) {return send(value,true);},
     tell(value) {return send(value,false);},
