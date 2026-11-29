@@ -71,7 +71,7 @@ try {
     if(rawArgs.length!==3 || rawArgs[1].startsWith('--'))
       throw Error('usage: oreslang-jsc --index-facts-v1 SOURCE LOGICAL.atto');
     const source=await readSource(resolve(rawArgs[1]),{rejectBom:true});
-    process.stdout.write(indexDeclarationsV1(source,rawArgs[2]));
+    await writeStdout(indexDeclarationsV1(source,rawArgs[2]));
     // The ordinary compiler route must not run or emit an artifact here.
   } else {
   // Explicit experimental dialect flag. Default scalar-v1 behavior stays stable
