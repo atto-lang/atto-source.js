@@ -139,3 +139,29 @@ test('exhaustive bounded marked field spellings refine explicit scalar fields',a
  assert.equal(checked,680);
  assert.equal(denied,160);
 });
+
+
+test('exact field/key/term budgets and decoded-key identity',async()=>{
+ const field=n=>Array.from({length:n},(_,i)=>'f'+i+':42').join(',');
+ const key=n=>JSON.stringify('x'.repeat(n));
+ const terms=n=>Array(n).fill('"x"').join('+');
+ for(const b of [
+  'const r={:,'+field(64)+'};return r.f63;',
+  'const r={:,'+key(1024)+'=42};return r['+key(1024)+'];',
+  'const r={:,['+terms(64)+']=42};return r['+key(64)+'];',
+  'const r={:,"x"=40,"X"=2};return r.x+r.X;',
+  'const r={:,"\\u0078"=42};return r.x;'
+ ]){
+  const js=compileIR(compileToIR(source(b)));
+  const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+  assert.equal(mod.main(),42n,b);
+ }
+ for(const [b,d] of [
+  ['const r={:,'+field(65)+'};return 0;','aggregate entry limit'],
+  ['const r={:,'+key(1025)+'=42};return 0;','E_RECORD_KEY_DOMAIN'],
+  ['const r={:,['+terms(65)+']=42};return 0;','E_RECORD_KEY_DOMAIN'],
+  ['const r={:,"\\u0078"=1,x:2};return 0;','E_DUPLICATE_FIELD'],
+  ['const r={:,['+key(1024)+'+"x"]=42};return 0;','E_RECORD_KEY_DOMAIN'],
+  ['const r={:,"x"=1,[""+"x"]=2};return 0;','E_DUPLICATE_FIELD']
+ ])assert.throws(()=>compileToIR(source(b)),e=>e.name==='CompileError'&&e.message.includes(d),b);
+});
