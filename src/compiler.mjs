@@ -1593,7 +1593,9 @@ function emitValidated(input,prior,metered=false,externalCount=0) {
   }
   fns.forEach((f,i) => {
     if(i<externalCount)return;
-    const key=JSON.stringify([metered,externalCount,i,f]);
+    // Names and visibility affect the rebuilt export table, not the numeric
+    // function fragment. The validated body contains resolved slot indices.
+    const key=JSON.stringify([metered,externalCount,i,f.params.length,f.body]);
     let body=prior.get(key);
     if(body===undefined){
       const params=f.params.map((_,j)=>'_p'+j);
@@ -1617,9 +1619,9 @@ function emitValidated(input,prior,metered=false,externalCount=0) {
 /** Compile trusted scalar consumers against an explicit ordered signature table.
  * No provider bodies are compiled or executed; no metered/borrow guarantee.
  */
-export function compileScalarConsumer(source,providerEntries){
+function prepareScalarConsumer(source,providerEntries){
   const fail=()=>{throw new CompileError('invalid scalar provider interface');};
-  const entries=snapshotIRData(providerEntries,fail);
+  const entries=snapshotIRData(providerEntries,fail,{maxNodes:16898,maxDepth:3,requireEnumerableArrayElements:true});
   if(!Array.isArray(entries)||entries.length<1||entries.length>128)fail();
   const external=entries.map(e=>{
     if(!e||typeof e!=='object'||Array.isArray(e)||Reflect.ownKeys(e).length!==3||
@@ -1632,16 +1634,29 @@ export function compileScalarConsumer(source,providerEntries){
   const publicInterface=ir.functions.slice(external.length).filter(f=>f.pub)
     .map(({name,params,resultType})=>Object.freeze({name,params:Object.freeze([...params]),resultType}));
   if(!publicInterface.length)throw new CompileError('consumer requires public entrypoint');
-  return Object.freeze({moduleSource:emitValidated(ir,new Map(),false,external.length).code,
-    publicInterface:Object.freeze(publicInterface)});
+  return {ir,externalCount:external.length,publicInterface:Object.freeze(publicInterface)};
+}
+export function compileScalarConsumer(source,providerEntries){
+  const p=prepareScalarConsumer(source,providerEntries);
+  return Object.freeze({moduleSource:emitValidated(p.ir,new Map(),false,p.externalCount).code,
+    publicInterface:p.publicInterface});
 }
 /** One previous validated scalar module. No persisted cache or skipped type checking. */
 export class IncrementalSession {
   #memo=new Map();
-  build(source,{cold=false}={}){
-    const result=emitValidated(compileToIR(source),cold?new Map():this.#memo);
+  build(source,{cold=false,metered=false}={}){
+    if(typeof cold!=='boolean'||typeof metered!=='boolean')throw new CompileError('invalid incremental options');
+    const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,metered);
     this.#memo=result.next;
     return {code:result.code,emitted:result.emitted,reused:result.reused};
+  }
+  buildConsumer(source,providerEntries,{cold=false}={}){
+    if(typeof cold!=='boolean')throw new CompileError('invalid incremental options');
+    const p=prepareScalarConsumer(source,providerEntries);
+    const result=emitValidated(p.ir,cold?new Map():this.#memo,false,p.externalCount);
+    this.#memo=result.next;
+    return Object.freeze({moduleSource:result.code,publicInterface:p.publicInterface,
+      emitted:result.emitted,reused:result.reused});
   }
 }
 export function compile(source) {
