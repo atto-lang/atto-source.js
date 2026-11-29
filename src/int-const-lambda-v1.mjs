@@ -88,7 +88,24 @@ export function compileIntConstLambdaDirect(tokens) {
         p.type = signature[k];
       });
     }
-    expect(':'); expect('int'); expect('->');
+    let block = false;
+    // The five explicit result spellings all require exactly int in this
+    // bounded profile. Parentheses are not treated as casts.
+    if (take(':') || take('=>')) {
+      expect('int'); expect('->');
+    } else {
+      expect('->');
+      if (take('<')) { expect('int'); expect('>'); }
+      else if (has('(') && tokens[i+1]?.value === 'int' && tokens[i+2]?.value === ')') {
+        expect('('); expect('int'); expect(')');
+      } else if (take('int')) {
+        expect('{'); block = true;
+      } else {
+        fail('E_SYNTAX', 'explicit int result annotation required in this profile');
+      }
+    }
+    if (!block && take('{')) block = true;
+    if (block) expect('return');
     // Body is a single signed literal or an int parameter optionally plus a
     // signed literal. No external reads, member access, arbitrary statements.
     let body;
@@ -103,6 +120,7 @@ export function compileIntConstLambdaDirect(tokens) {
       body = {kind:'param',index,offset:take('+') ? number() : 0n};
     } else fail('E_SYNTAX', 'only a bounded scalar lambda body is lowered');
     expect(';');
+    if (block) { expect('}'); take(';'); }
     return {functionName,params,body};
   };
   const parseMainHeader = () => {
