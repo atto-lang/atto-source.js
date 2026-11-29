@@ -1,3 +1,4 @@
+import {compile_actor_state_counter} from './actor-state-counter.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
 import {preflightCoreFutureOwnership} from './core-future-ownership.mjs';
 import { transpile_result_int_parse_tokens } from './result-int-parse-compiler.mjs';
@@ -199,6 +200,8 @@ function checked_tokens(source) {
 export function transpile_to_worker(source) {
   const tokens=checked_tokens(source);
   if(tokens.includes('<<')||tokens.includes('>>'))throw new TranspileError('E_IO_UNSUPPORTED');
+  if(tokens[0]==='define'&&tokens.includes('handle_state'))
+    return compile_actor_state_counter(tokens,code=>{throw new TranspileError(code);});
   if(tokens[0]==='define')return transpile_actor_tokens(tokens);
   if(tokens.includes('Result')||tokens.includes('match')||tokens.includes('parse')) {
     try { return transpile_result_int_parse_tokens(tokens); }
