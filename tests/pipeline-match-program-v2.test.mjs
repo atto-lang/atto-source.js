@@ -176,7 +176,13 @@ test('owner exact mixed Pattern[] syntax preserves checked guest dispatch',async
     assert.equal((await load(src)).main(),42n);
   }
   assert.equal((await load(prefix+'pub fnc main():int { return match 5 over in ps when false -> 0, on _ -> 42 end; }')).main(),42n);
+  assert.equal((await load(prefix+'pub fnc main():int { return match 7 over in ps when true -> 42 end; }')).main(),42n);
+  assert.equal((await load(prefix+'pub fnc main():int { return match 5 over in ps when false -> 1 / 0, on _ -> 42 end; }')).main(),42n);
   for(const tail of [
+    'pub fnc main():int { return match 5 over in ps when false -> 42 end; }',
+    'pub fnc main():int { return match 5 over in ps when false -> true, on _ -> 42 end; }',
+    'pub fnc main():int { return match 5 over in ps when 1 -> 42, on _ -> 0 end; }',
+    'pub fnc main():int { return match 5 over in ps when true -> 42, on _ -> 0 end; }',
     'pub fnc main():int { return match 5 over is in ps -> 42 end; }',
     'pub fnc main():int { return ps; }',
     'pub fnc main():int { return match true over in ps -> 42, on _ -> 0 end; }'
