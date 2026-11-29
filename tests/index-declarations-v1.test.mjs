@@ -66,3 +66,18 @@ test('real CLI emits only JSONL and rejects an invalid disk unit',async()=>{
     const bom=run('main.atto');assert.notEqual(bom.status,0);assert.equal(bom.stdout,'');
   } finally {await rm(dir,{recursive:true,force:true});}
 });
+
+test('canonical Unicode logical identity and byte boundaries match other producers',()=>{
+  for(const unit of ['src/é.atto','src/模块.atto','src/a b.atto','src/a"b.atto','é'.repeat(509)+'.atto']){
+    const [head]=parse(indexDeclarationsV1(chain,unit));
+    assert.equal(head.unit,unit);
+  }
+  for(const unit of ['a\u0085.atto','a\uD800.atto','é'.repeat(510)+'.atto','src/./a.atto','src/a.atto/'])
+    assert.throws(()=>indexDeclarationsV1(chain,unit));
+});
+
+test('header counts LF-delimited source lines like Rust and LLVM',()=>{
+  const source='fnc main():int{\rreturn 42;\r}\r';
+  assert.equal(parse(indexDeclarationsV1(source,'main.atto'))[0].lines,1);
+  assert.equal(parse(indexDeclarationsV1(source.replaceAll('\r','\r\n'),'main.atto'))[0].lines,3);
+});
