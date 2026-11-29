@@ -9,7 +9,10 @@ const fail=()=>{throw Error('invalid scalar package interface');};
 export function scalarInterface(input,target){
   if(!['browser','edge-js'].includes(target))fail();
   // Capture descriptor values before checking names, sorting or hashing.
-  const entries=snapshotIRData(input,fail);
+  // At most 128 entries, each with an object, name, params array, result
+  // and 128 parameter strings: 1+128*(4+128)=16897 visited values.
+  // Reserve one additional unit for the snapshot array length-key check.
+  const entries=snapshotIRData(input,fail,{maxNodes:16898,maxDepth:3,requireEnumerableArrayElements:true});
   if(!Array.isArray(entries)||entries.length>128)fail();
   const names=new Set();
   for(const entry of entries){

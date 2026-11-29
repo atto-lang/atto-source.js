@@ -4,6 +4,9 @@ on:
     paths:
       - 'src/**'
       - 'tests/scalar-package-linkage-v2.test.mjs'
+      - 'tests/scalar-package-admission-fixtures.test.mjs'
+      - 'tests/scalar-package-interface-budget.test.mjs'
+      - 'verification/formal/scalar-interface-budget.smt2'
       - 'verification/formal/scalar-package-abi.smt2'
       - '.github/workflows/scalar-package-abi-current.yml'
   workflow_dispatch:
@@ -28,12 +31,13 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git rev-parse HEAD^{tree}
-          node --test tests/scalar-package-linkage-v2.test.mjs tests/package-admission-security.test.mjs tests/host-bridge.test.mjs
+          node --test --test-timeout=30000 tests/scalar-package-interface-budget.test.mjs tests/scalar-package-admission-fixtures.test.mjs tests/scalar-package-linkage-v2.test.mjs tests/package-admission-security.test.mjs tests/host-bridge.test.mjs
       - name: ABI downgrade and arity proof
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y z3
           test "$(z3 -T:30 verification/formal/scalar-package-abi.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
+          test "$(z3 -T:30 verification/formal/scalar-interface-budget.smt2)" = "$(printf 'unsat\nunsat\nsat\nsat')"
       - name: Full repository regression
         run: npm test
