@@ -93,3 +93,17 @@ test('portable option uses captured descriptor value rather than caller getter t
  assert.match(compileStructuralProjectionIR(ir(),options),/standalone static typed-IR projection/);
  assert.equal(reads,0);
 });
+
+test('combined portable and runtime projections agree without publishing unused private slots',async()=>{
+ for(const scalar of ['-9223372036854775808','0','42','9223372036854775807']){
+   for(const select of ['id','label','flag']){
+     const input=ir({carrier:{kind:'record',fields:[f('id','int'),f('label','string'),f('flag','bool'),f('secret','string',false)]},
+       view:{kind:'interface',readOnly:true,fields:[f('id','int'),f('label','string'),f('flag','bool')]},
+       slots:[scalar,'hello',true,'PRIVATE_SENTINEL'],select});
+     const portable=compileStructuralProjectionIR(input,{portable:true});
+     const guest=await import('data:text/javascript,'+encodeURIComponent(portable));
+     assert.equal(guest.main(),await run(input));
+     assert.doesNotMatch(portable,/PRIVATE_SENTINEL|createValue|structural-runtime/);
+   }
+ }
+});
