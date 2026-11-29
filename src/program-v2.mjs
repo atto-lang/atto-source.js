@@ -302,6 +302,7 @@ function tokenize(source, scheduledFutureFormals=false) {
           !(source.slice(pos+1,pos+3)==='eq' && !isIdentifierPart(identifierCharAt(source,pos+3))))
         {
           if(scheduledFutureFormals&&word==='take'){advance();word='take!';}
+          else if(word==='copy'){advance();word+='!';if(source[pos]==='!'){advance();word+='!';}}
           else fail('OWNERSHIP_BANG_BACKEND_UNSUPPORTED: typed ownership and worker transfer lowering required',start);
         }
       // Canonical bang exceptional control requires typed Error/Result and
@@ -1279,7 +1280,7 @@ class Parser {
         case 'stageSelf':add(expr.inner);break;
         case 'closedNamedStage':add(expr.input);add(expr.body);break;
         case 'tryCatch':add(expr.body);add(expr.handler);break;
-        case 'neg':case 'not':case 'trap':case 'immediateAwait':case 'intTypeTest':case 'inlineScalarTask':add(expr.inner);break;
+        case 'neg':case 'not':case 'trap':case 'scalarCopy':case 'immediateAwait':case 'intTypeTest':case 'inlineScalarTask':add(expr.inner);break;
         case 'binary':case 'compare':add(expr.left);add(expr.right);break;
         case 'closedRecur':
           for(const state of expr.states)add(state.init);
@@ -1865,6 +1866,7 @@ class Parser {
     return {kind:'closedNamedStage',input,body:validateNamedStageBody(close(body))};
   }
   primary() {
+    if(this.eat('copy!')||this.eat('copy!!'))return {kind:'scalarCopy',inner:this.expression(30)};
     if(this.peek().kind==='id' && this.peek().value==='spawn' && this.tokens[this.i+1]?.kind==='id')
       fail('actor spawn requires typed initialization, resource admission and runtime lowering',this.peek(),'E_SPAWN_OPTIONS_UNSUPPORTED');
     if(this.peek().value==='loop'&&this.tokens[this.i+1]?.value==='('){
@@ -2759,6 +2761,14 @@ function resolveProgram(parsed) {
         const operandType=resolvedType(inner,owner);
         if(!['int','bool','option<int>','result<int,int>','trapResult','trapOptionResult','trapBoolResult'].includes(operandType))fail('trap requires int, Option<int> or closed Result operand');
         return {kind:'trap',operandType,inner};
+      }
+      case 'scalarCopy':{
+        const inner=resolve(expr.inner,owner,depth+1,bindings);
+        if(!['int','bool'].includes(resolvedType(inner,owner)))
+          fail('E_COPY_UNSUPPORTED_TYPE: only identity-free int and bool copies are admitted');
+        // Identity-free values preserve the original checked expression once.
+        // The final typed IR validator still checks all operand types/effects.
+        return inner;
       }
       case 'neg':case 'not':{
         const inner=resolve(expr.inner,owner,depth+1,bindings);
