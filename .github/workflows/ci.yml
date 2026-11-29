@@ -60,6 +60,8 @@ jobs:
         run: npm run test:class-methods
       - name: Execute opt-in checked scalar compatibility
         run: npm run test:atto-scalar-v1
+      - name: Verify pinned source corpus and emitted ESM
+        run: npm run test:final-esm
       - run: npm test
       - run: npm run check
       - run: npm run parity:js

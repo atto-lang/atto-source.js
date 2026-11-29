@@ -3319,6 +3319,7 @@ function emitProgram(program) {
   }
   const hasSymbol=program.functions.some(fn=>fn.returnType==='symbol'||
     fn.paramTypes?.includes('symbol')||usesSymbol(fn.body))||
+    (program.generators??[]).some(gen=>gen.yields.some(usesSymbol))||
     classMethods.some(method=>method.returnType==='symbol'||
       method.paramTypes.includes('symbol')||(method.body!==null&&usesSymbol(method.body)));
   if(hasSymbol) {
@@ -3374,6 +3375,7 @@ function emitProgram(program) {
   if(program.functions.some(fn=>['option<int>','result<int,int>'].includes(fn.returnType)||
       fn.paramTypes?.some(t=>['option<int>','result<int,int>'].includes(t))||
       usesPortableRuntime(fn.body))||
+     (program.generators??[]).some(gen=>gen.yields.some(usesPortableRuntime))||
      classMethods.some(method=>['option<int>','result<int,int>'].includes(method.returnType)||
       method.paramTypes.some(t=>['option<int>','result<int,int>'].includes(t))||
       (method.body!==null&&usesPortableRuntime(method.body)))) {
@@ -3463,7 +3465,13 @@ function emitProgram(program) {
           if(!check)fail('unsupported method parameter type');
           out.push('const _p'+i+'=_args['+i+'];'+check+'(_p'+i+');');
         });
-        out.push(method.returnType==='void'?'return;':'return '+emitExpr(method.body)+';','}');
+        if(method.returnType==='void')out.push('return;');
+        else {
+          const check={int:'_check',bool:'_checkbool',symbol:'_checksymbol','option<int>':'_checkoption','result<int,int>':'_checkresult'}[method.returnType];
+          if(!check)fail('unsupported method return type');
+          out.push('return '+check+'('+emitExpr(method.body)+');');
+        }
+        out.push('}');
       }
       out.push('default:throw new TypeError("method arity mismatch");','}','}');
     }
@@ -3477,6 +3485,7 @@ function emitProgram(program) {
       out.push('yield _check('+emitExpr(yielded)+');');
     out.push('}');
     out.push('function _g'+i+'('+params.join(',')+'){');
+    params.forEach(p=>out.push('_check('+p+');'));
     out.push('const _inner=_gbody'+i+'('+params.join(',')+');');
     out.push('let _closed=false,_failure=null;');
     out.push('const _iter=Object.create(null);');
@@ -3496,7 +3505,14 @@ function emitProgram(program) {
       if(!check)fail('unsupported portable parameter type');
       out.push(check+'('+p+');');
     });
-    out.push(fn.returnType==='void'?'return;':'return '+emitExpr(fn.body)+';','}');
+    const returnType=fn.returnType??'int';
+    const check={int:'_check',bool:'_checkbool',symbol:'_checksymbol','option<int>':'_checkoption','result<int,int>':'_checkresult'}[returnType];
+    // Private string Result has a separate checked representation; preserve it.
+    if(returnType==='void')out.push('return;');
+    else if(check)out.push('return '+check+'('+emitExpr(fn.body)+');');
+    else if(returnType==='result<int,string>'&&!fn.pub)out.push('return '+emitExpr(fn.body)+';');
+    else fail('unsupported portable return type');
+    out.push('}');
   });
   let dispatcherNumber=0;
   function publicCallableGroups(module) {

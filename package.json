@@ -87,6 +87,8 @@
     "test:attached-struct-v1": "ATTO_ATTACHED_STRUCT_REQUIRED=1 node --test tests/attached-struct-v1.test.mjs",
     "test:core-linked": "node --test tests/core-static-link.test.mjs",
     "test:core-linked-browser": "node scripts/browser-core-smoke.mjs linked",
-    "test:atto-scalar-v1": "node --test tests/atto-scalar-v1-compat.test.mjs"
+    "test:atto-scalar-v1": "node --test tests/atto-scalar-v1-compat.test.mjs",
+    "test:final-esm": "node --test tests/generator-v1.test.mjs tests/final-esm-native-source-97-20261107.test.mjs tests/final-esm-typed-return-boundaries-20261107.test.mjs tests/final-esm-corpus-guard-20261107.test.mjs",
+    "test:corpus-integrity": "node --test tests/final-esm-corpus-guard-20261107.test.mjs"
   }
 }

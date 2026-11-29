@@ -33,19 +33,11 @@ test('program-v2 sync gen* is lazy and yields typed signed-i64 values',async()=>
   assert.equal(Object.isFrozen(done),true);
   assert.equal(iterator.next().done,true);
 
-  // Native generator function bodies do not run at construction. The Oreslang
-  // parameter boundary is therefore checked on the first pull, not creation.
-  // Once it fails, later pulls must preserve the same terminal failure instead
-  // of laundering it into successful DONE.
-  const invalid=ns.values(41);
-  let firstFailure=null;
-  assert.throws(()=>invalid.next(),error=>{
-    firstFailure=error;
-    return /Oreslang signed i64 BigInt required/.test(error?.message??'');
-  });
-  assert.throws(()=>invalid.next(),error=>error===firstFailure);
-  invalid.close();
-  assert.deepEqual(invalid.next(),{value:undefined,done:true});
+  // Validate host arguments at invocation; evaluating yields stays lazy.
+  for(const bad of [41,null,undefined,true,{},'41'])assert.throws(()=>ns.values(bad),/BigInt required/);
+  for(const bad of [1n<<63n,-(1n<<63n)-1n])assert.throws(()=>ns.values(bad),/OVERFLOW/);
+  const unpulled=ns.values(41n);unpulled.close();
+  assert.deepEqual(unpulled.next(),{value:undefined,done:true});
 });
 
 test('close is idempotent, terminal is sticky, and host generator controls are sealed',async()=>{
@@ -165,4 +157,12 @@ test('unsupported generator semantics fail closed instead of parser-only parity'
     'gen* if(): Iterator<int> {yield 1;return;}',
     'gen* values(int return): Iterator<int> {yield return;return;}'
   ]) assert.throws(()=>compileProgramV2(source),/error: program v2:/,source);
+});
+
+test('generator-only helper discovery and lazy checked failure',async()=>{
+  const ns=await load('pub gen* values(int n):Iterator<int>{yield #ready eq #ready ? n : 0;yield Option.unwrap_or(Option.some(42),0);yield Integer.rem(1,0);return;}');
+  const unopened=ns.values(41n);unopened.close();assert.deepEqual(unopened.next(),{value:undefined,done:true});
+  const it=ns.values(41n);assert.deepEqual(it.next(),{value:41n,done:false});assert.deepEqual(it.next(),{value:42n,done:false});
+  let error;assert.throws(()=>it.next(),e=>(error=e,/DIVISION_BY_ZERO/.test(e.message)));assert.throws(()=>it.next(),e=>e===error);
+  it.close();assert.deepEqual(it.next(),{value:undefined,done:true});
 });

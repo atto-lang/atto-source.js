@@ -1,0 +1,3 @@
+# Final ESM parity corpus (source-only evidence)
+
+17 exact LLVM source fixtures are pinned independently in `scripts/final-esm-corpus-guard.mjs`, alongside 80 generated arithmetic cases using the current named remainder syntax. `npm run test:corpus-integrity` checks the source manifest and 31 tamper cases. `npm run test:final-esm` executes the actual JS compiler, typed-IR roundtrip and guest ESM, including generator and function/method return boundaries. Neither a manifest nor locally generated receipt is native LLVM/Java or hosted CI attestation. The source-org execution receipt and historical mutation harnesses need separate current-main reconciliation; no PASS is asserted here.
