@@ -19,13 +19,13 @@ test('localized edits reuse parser-to-IR conversion and symbolic emission',async
  r=same(s,source.replace('x+39','x+40'));
  assert.equal(r.converted,0);assert.equal(r.conversionReused,4);
 });
-test('numeric slot shifts invalidate only dependent conversions, not templates',()=>{
+test('numeric slot shifts relocate dependent conversions without recomputing templates',()=>{
  const s=new IncrementalSemanticScalarSession();same(s,source);
  let r=same(s,[...decls].reverse().join(' '));
- assert.equal(r.converted,2);assert.equal(r.conversionReused,2);
+ assert.equal(r.converted,0);assert.equal(r.conversionReused,4);assert.equal(r.conversionRelocated,2);
  assert.equal(r.emitted,0);assert.equal(r.reused,4);
  r=same(s,'fnc inserted():int{return 9;} '+[...decls].reverse().join(' '));
- assert.equal(r.converted,3);assert.equal(r.conversionReused,2);
+ assert.equal(r.converted,1);assert.equal(r.conversionReused,4);assert.equal(r.conversionRelocated,2);
  assert.equal(r.emitted,1);assert.equal(r.reused,4);
 });
 test('changed arity, missing names and global cycles reject with cold diagnostics and roll back',()=>{
@@ -44,4 +44,32 @@ test('parameter rebinding, profile change and cold mode retain full checks',()=>
  let r=same(s,renamed);assert.equal(r.converted,1);assert.equal(r.conversionReused,3);
  r=same(s,renamed,{metered:true});assert.equal(r.conversionReused,4);assert.equal(r.emitted,4);
  r=same(s,renamed,{cold:true});assert.equal(r.converted,4);assert.equal(r.emitted,4);
+});
+
+test('all 24 declaration permutations reuse semantic conversions and execute cold-identical guests',async()=>{
+ function* permutations(xs){
+   if(!xs.length){yield [];return;}
+   for(const x of xs)for(const tail of permutations(xs.filter(y=>y!==x)))yield [x,...tail];
+ }
+ const s=new IncrementalSemanticScalarSession();same(s,source);
+ for(const order of permutations(decls)){
+   const r=same(s,order.join(' '));
+   assert.equal(r.converted,0);assert.equal(r.conversionReused,4);
+   assert.equal(r.emitted,0);assert.equal(r.reused,4);
+   assert.equal((await load(r.code)).main(),42n);
+ }
+});
+test('nested and repeated call relocations preserve argument evaluation and reject stale arity',async()=>{
+ const functions=['fnc f(int x):int{return x+1;}','fnc g(int x,int y):int{return x*10+y;}','pub fnc main():int{return g(f(1),f(f(2)));}'];
+ const src=functions.join(' '),rev=[...functions].reverse().join(' ');
+ const s=new IncrementalSemanticScalarSession();same(s,src);
+ const r=same(s,rev);
+ assert.equal(r.converted,0);assert.equal(r.conversionReused,3);
+ assert.equal(r.conversionRelocated,1);assert.equal(r.emitted,0);
+ assert.equal((await load(r.code)).main(),24n);
+ const changed=rev.replace('int x):','int x,int z):');
+ let message;try{compile(changed)}catch(e){message=e.message}
+ assert.ok(message);assert.throws(()=>s.build(changed),e=>e.message===message);
+ const recovered=same(s,rev);assert.equal(recovered.conversionReused,3);
+ assert.equal(recovered.conversionRelocated,0);
 });

@@ -1618,7 +1618,8 @@ export class IncrementalSemanticScalarSession {
     if(staged)staged.commit();else this.#conversion=new ScalarConversionSession();
     this.#memo=result.next;
     return {code:result.code,emitted:result.emitted,reused:result.reused,
-      converted:staged?.converted??ir.functions.length,conversionReused:staged?.reused??0};
+      converted:staged?.converted??ir.functions.length,conversionReused:staged?.reused??0,
+      conversionRelocated:staged?.relocated??0};
   }
 }
 export function compile(source) {
