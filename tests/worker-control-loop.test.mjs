@@ -374,3 +374,32 @@ test('terminal request seals an executing owner and retires only after return or
     assert.deepEqual(seen.slice(-2),['peer','fresh']);
   }
 });
+
+test('fault shutdown retains each physical owner until the final lease closes',()=>{
+ const h=harness({maxSuspended:4}),l=h.loop;
+ l.attachOwner('a',1);l.attachOwner('b',1);l.attachOwner('idle',1);
+ const a=l.retainOwner('a',1),a2=l.retainOwner('a',1),b=l.retainOwner('b',1);
+ l.admitData('idle',1,()=>{});const callback=h.scheduled[0];h.step();callback();
+ assert.equal(l.stats.closed,true);assert.equal(l.retirementReady,false);
+ assert.equal(l.stats.owners,2);assert.equal(l.stats.retainedOwners,3);
+ assert.equal(l.attachOwner('a',2),false);assert.equal(l.retainOwner('a',1),null);
+ assert.equal(a.close(),true);assert.equal(l.stats.owners,2);
+ assert.equal(a.close(),false);assert.equal(a2.close(),true);assert.equal(l.stats.owners,1);
+ assert.equal(l.retirementReady,false);assert.equal(b.close(),true);
+ assert.equal(l.stats.owners,0);assert.equal(l.stats.retainedOwners,0);assert.equal(l.retirementReady,true);
+});
+test('fault during executing quantum defers physical owner release through error observer',()=>{
+ const h=harness(),l=h.loop,seen=[];l.attachOwner('a',1);l.attachOwner('idle',1);
+ let duplicate;
+ l.admitData('a',1,()=>{
+   duplicate();seen.push([l.stats.closed,l.stats.owners,l.retirementReady]);
+   assert.equal(l.attachOwner('a',2),false);
+ });
+ duplicate=h.scheduled[0];h.step();
+ assert.deepEqual(seen,[[true,1,false]]);assert.equal(l.stats.owners,0);assert.equal(l.retirementReady,true);
+});
+test('ordinary closure readiness requires all leases returned',()=>{
+ const h=harness(),l=h.loop;l.attachOwner('a',1);
+ const lease=l.retainOwner('a',1);assert.equal(l.close(),false);
+ assert.equal(l.retirementReady,false);lease.close();l.close();assert.equal(l.retirementReady,true);
+});

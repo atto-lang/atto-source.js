@@ -59,10 +59,16 @@ export function createWorkerControlLoop({
     try {onTurnError(error);} catch { /* Error observers cannot break the loop. */ }
   }
 
+  // Fault shutdown revokes logical admission immediately, but physical
+  // owner identities survive until both execution and retained leases end.
+  function releaseClosedOwner(owner) {
+    if(closed && runningOwner!==owner && !ownerFences.has(owner))owners.delete(owner);
+  }
   function failClosed(error) {
     if (closed) return;
     closed = true;
-    owners.clear(); epochs.clear(); waiting.clear(); cooperatePending.clear(); ready.length = 0;
+    for(const owner of owners.keys())releaseClosedOwner(owner);
+    epochs.clear(); waiting.clear(); cooperatePending.clear(); ready.length = 0;
     control.length = 0; settled.length = 0;
     report(error);
   }
@@ -141,7 +147,9 @@ export function createWorkerControlLoop({
         completed++;
       } catch (error) {report(error);}
     } finally {
+      const finishedOwner=runningOwner;
       runningOwner = null;
+      if(finishedOwner!==null)releaseClosedOwner(finishedOwner);
       if (retiringOwner !== null) {
         const owner = retiringOwner;
         retiringOwner = null;
@@ -217,7 +225,10 @@ export function createWorkerControlLoop({
         held=false;
         lease.close();
         retainedOwners--;
-        if (fence.executing===0) ownerFences.delete(owner);
+        if (fence.executing===0) {
+          ownerFences.delete(owner);
+          releaseClosedOwner(owner);
+        }
         return true;
       }});
     },
@@ -302,6 +313,8 @@ export function createWorkerControlLoop({
       closed = true;
       owners.clear(); epochs.clear(); waiting.clear(); cooperatePending.clear(); ready.length = 0; control.length = 0; settled.length = 0;
     },
+    // Host-side retirement predicate; not proof of native arena reclamation.
+    get retirementReady() {return closed && !executing && retainedOwners===0 && owners.size===0;},
     get stats() {
       return Object.freeze({closed, owners: owners.size, suspended: waiting.size,
         ready: ready.length, control: control.length, settled: settled.length, completed, dropped, errors,
