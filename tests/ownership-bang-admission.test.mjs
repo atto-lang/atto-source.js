@@ -43,6 +43,22 @@ test('compiler CLI denies ownership operators before ESM publication', () => {
         assert.match(result.stderr, /OWNERSHIP_BANG_BACKEND_UNSUPPORTED/, expression);
         assert.equal(existsSync(output), false, expression);
       }
+      // Both explicit checked program profiles must execute scalar copies;
+      // the default legacy frontend remains reject-only.
+      for (const expression of options.length ? ['copy! 42', 'copy!! (20 + 22)'] : []) {
+        writeFileSync(input, source(expression));
+        const compiled = spawnSync(process.execPath, [cli, ...options, input, '--out='+output],
+          {encoding:'utf8', timeout:10000});
+        assert.ifError(compiled.error);
+        assert.equal(compiled.status, 0, compiled.stderr);
+        const ran = spawnSync(process.execPath,
+          ['--input-type=module', '-e', 'const guest = await import(process.argv[1]); console.log(String(guest.main()));',
+            pathToFileURL(output).href], {encoding:'utf8', timeout:10000});
+        assert.ifError(ran.error);
+        assert.equal(ran.status, 0, ran.stderr);
+        assert.equal(ran.stdout.trim(), '42');
+        rmSync(output);
+      }
       writeFileSync(input, source('42 /* inert borrow! mut and copy!! */'));
       const good = spawnSync(process.execPath, [cli, ...options, input, '--out='+output],
         {encoding:'utf8', timeout:10000});
@@ -122,4 +138,24 @@ test('checked program-v2 scalar copy compiles and executes without aliasing or u
   assert.throws(()=>compileToProgramIRV2(source('copy!! 1.5')),/E_COPY_UNSUPPORTED_TYPE/);
   assert.throws(()=>compileToProgramIRV2(source('copy! unknown')),/unresolved identifier/);
   assert.throws(()=>compileToProgramIRV2(source('copy!!! 42')),/E_BANG_KEYWORD_WHITESPACE/);
+});
+
+// Preserve the ordinary checked IR exactly, including a single call operand.
+test('scalar copying preserves checked IR identity and never creates a reference alias', async()=>{
+  const plain='fnc answer(): int { return 42; } pub fnc main(): int { return answer(); }';
+  for(const operator of ['copy!','copy!!']){
+    const copied=plain.replace('return answer();','return '+operator+' answer();');
+    assert.deepEqual(compileToProgramIRV2(copied),compileToProgramIRV2(plain));
+    const emitted=compileProgramV2(copied);
+    assert.equal((await import('data:text/javascript;base64,'+Buffer.from(emitted).toString('base64'))).main(),42n);
+  }
+});
+
+test('scalar copy preserves IR and ESM across signed-i64 boundary corpus',()=>{
+ for(const expr of ['0','1','-1','9223372036854775807','(-9223372036854775808)','(20+22)'])
+  for(const op of ['copy!','copy!!']){
+   const plain=source(expr),copied=source(op+' ('+expr+')');
+   assert.deepEqual(compileToProgramIRV2(copied),compileToProgramIRV2(plain));
+   assert.equal(compileProgramV2(copied),compileProgramV2(plain));
+  }
 });
