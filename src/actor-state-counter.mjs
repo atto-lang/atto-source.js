@@ -96,7 +96,7 @@ export function compile_actor_state_counter(tokens, fail) {
   expect('spawn'); expect(actor); expect('('); expect(')'); expect(';');
   expect(actorRef); expect('.'); expect('send'); expect('(');
   const sentValue = literal(); expect(')'); expect(';');
-  expect('return'); const mainValue = literal(); expect(';'); expect('}');
+  if(!take('^'))expect('return'); const mainValue = literal(); expect(';'); expect('}');
   if (i !== tokens.length) fail('E_TRAILING_SOURCE');
 
   // This is a *bounded trusted-JS adapter*, not a general Wasm actor guest.
@@ -108,7 +108,7 @@ export function compile_actor_state_counter(tokens, fail) {
     'export async function create_tenant({tenant,generation}={}){',
     ' if(typeof tenant!=="string"||tenant.length===0||tenant.length>128',
     '    ||tenant.trim()!==tenant)throw new Error("E_TENANT_ID");',
-    ' if(!Number.isSafeInteger(generation)||generation<=0)',
+    ' if(!Number.isSafeInteger(generation)||generation<=0||generation>2147483647)',
     '    throw new Error("E_TENANT_GENERATION");',
     ' let started=false,retired=false,draining=false;',
     ` let count=${initial}n;`,
