@@ -88,6 +88,7 @@ function lex(src) {
     }
     if(isIdentifierStart(identifierCharAt(src,i))){
       let s='';while(i<src.length&&isIdentifierPart(identifierCharAt(src,i))){const ch=identifierCharAt(src,i);s+=ch;for(let j=0;j<ch.length;j++)advance();}
+      if(s==='unsafe') throw new CompileError('E_UNSAFE_UNSUPPORTED: unsafe effects and native grants are unavailable in JS guest code',loc);
       // A typed Topic receiver may be a local, parameter or import. Until
       // scalar ESM owns actor/group capabilities, share! and Result lowering,
       // reject actual member publication before producing source/IR artifacts.
