@@ -609,6 +609,18 @@ class Parser {
         this.expect(')');this.expect(';');
         this.aggregateLocals.set(name,{kind:'Pair',key,fields:new Map([['value',field]])});return;
       }
+      // A complete untyped scalar grouping is not a singleton Tuple.
+      const negative=first?.kind==='sym'&&first.value==='-';
+      const leaf=this.ts[this.pos+(negative?2:1)];
+      const end=this.ts[this.pos+(negative?3:2)];
+      const semi=this.ts[this.pos+(negative?4:3)];
+      const scalar=leaf&&(leaf.kind==='int'||(!negative&&
+        (leaf.kind==='string'||(leaf.kind==='id'&&
+          (['true','false'].includes(leaf.value)||this.scalarConsts.has(leaf.value))))));
+      if(scalar&&end?.kind==='sym'&&end.value===')'&&semi?.kind==='sym'&&semi.value===';'){
+        this.expect('(');const value=this.readAggregateScalar([],false);
+        this.expect(')');this.expect(';');this.scalarConsts.set(name,value);return;
+      }
       if(first?.value!==':' && sep?.value!==':' &&
          !(first?.kind==='id'&&sep?.kind==='sym'&&sep.value==='=')){
         if(sep?.value==='=')throw new CompileError('E_RECORD_CONTEXT: inferred parenthesized quoted equals fields require a Record marker',sep);
@@ -999,10 +1011,9 @@ class Parser {
       }
       if(this.peek().value===close)break;
     }
-    // A single scalar with no comma is grouping, not a singleton Tuple.
-    // The bounded aggregate parser handles only actual Tuples; reject
-    // that unsupported scalar grouping instead of silently changing shape.
-    if(kind==='Tuple'&&fields.size===1&&this.ts[this.pos-1]?.value!==',')
+    // A concrete Tuple declaration supplies context for a singleton.
+    // Anonymous scalar grouping is handled separately before aggregate parsing.
+    if(kind==='Tuple'&&!allowRuntime&&fields.size===1&&this.ts[this.pos-1]?.value!==',')
       throw new CompileError('E_TUPLE_ARITY: singleton tuple requires trailing comma',at);
     this.expect(close);this.expect(';');
     if(spreadConflicts.size)throw new CompileError('E_RECORD_SPREAD: unresolved spread overlap',at);
