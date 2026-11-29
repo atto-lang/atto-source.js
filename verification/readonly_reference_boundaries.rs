@@ -35,6 +35,20 @@ impl Drop for Scratch { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0)
 fn checked(out: Output, context: &str) {
     assert!(out.status.success(), "{context}: {}", String::from_utf8_lossy(&out.stderr));
 }
+// Require a compiler diagnostic, not a crash, missing executable or wrapper failure.
+fn clean_rejection(code: Option<i32>, stdout: &[u8], stderr: &[u8], backend: &str) -> bool {
+    if !code.is_some_and(|c| (1..126).contains(&c)) || !stdout.is_empty() ||
+       stderr.is_empty() || stderr.len() > 65536 { return false; }
+    let Ok(message) = std::str::from_utf8(stderr) else { return false; };
+    let lower = message.to_ascii_lowercase();
+    if lower.trim().is_empty() || ["segmentation fault", "internal compiler error", "stack overflow",
+        "panicked at", "traceback", "assertion failed", "core dumped"].iter().any(|s| lower.contains(s)) {
+        return false;
+    }
+    // Exact JS rejection category is known; native diagnostics retain their
+    // existing clean-rejection profile until separately qualified.
+    backend != "js" || message.contains("E_NATIVE_READONLY:")
+}
 fn run(backend: &str, compiler: &Path, dir: &Path) {
     for (name, source, accepted) in cases() {
         let input = dir.join(format!("{name}.atto"));
@@ -60,7 +74,7 @@ fn run(backend: &str, compiler: &Path, dir: &Path) {
         };
         let result = command.output().expect("execute compiler");
         if !accepted {
-            assert!(result.status.code().is_some_and(|c| c > 0) && result.stdout.is_empty(), "{name}: expected ordinary rejection with no stdout");
+            assert!(clean_rejection(result.status.code(), &result.stdout, &result.stderr, backend), "{name}: expected ordinary compiler rejection, got {:?}: {}", result.status.code(), String::from_utf8_lossy(&result.stderr));
             match fs::metadata(&out) {
                 Ok(m) => assert_eq!(m.len(), 0, "{name}: rejected source published artifact"),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
@@ -103,6 +117,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejection_oracle_denies_crashes_and_unrelated_js_diagnostics() {
+        let expected = b"error: E_NATIVE_READONLY: unsupported closed class reference profile";
+        assert!(clean_rejection(Some(1), b"", expected, "js"));
+        for status in [None, Some(0), Some(126), Some(127), Some(139), Some(255)] {
+            assert!(!clean_rejection(status, b"", expected, "js"));
+        }
+        for message in [b"".as_slice(), b"   ", b"cannot find module", b"E_NATIVE_READONLY: segmentation fault", b"E_NATIVE_READONLY: internal compiler error"] {
+            assert!(!clean_rejection(Some(1), b"", message, "js"));
+        }
+        assert!(!clean_rejection(Some(1), b"partial artifact", expected, "js"));
+        assert!(clean_rejection(Some(1), b"", b"unsupported readonly source", "forge"));
+    }
     #[test]
     fn exact_closed_matrix() {
         let c = cases();
