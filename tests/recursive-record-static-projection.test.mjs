@@ -56,3 +56,17 @@ test('bounded nested static projections refine independent index-and-key selecti
   }
   assert.equal(comparisons,72);
 });
+
+// Shared #350 subset: check artifact equality against direct scalar source.
+test('static Record array erasure produces the direct scalar artifact',async()=>{
+  for(const [body,direct] of [
+    ['const Record r={x:[1,2,39]};return r.x[0]+r.x[1]+r.x[2];','return 1+2+39;'],
+    ['const Record r={x:[[n,2],[3,4]]};return r.x[0][0]+r.x[0][1];','return n+2;'],
+    ['const r={x:[20,22,]};return r.x[0]+r.x[1];','return 20+22;'],
+    ['const Record<infer T> r={x:[1]};const Record<T> s={x:[n,2]};return s.x[0]+s.x[1];','return n+2;'],
+    ['const Record<infer T> r={x:[[1]]};const Record<T> s={x:[[n,2]]};return s.x[0][0]+s.x[0][1];','return n+2;']
+  ]) {
+    assert.equal(compileIR(compileToIR(source(body))),compileIR(compileToIR(source(direct))),body);
+    assert.equal(await run(body),42n,body);
+  }
+});
