@@ -2,13 +2,34 @@
 import {open, writeFile, link, lstat, unlink} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {basename, dirname, join, resolve, isAbsolute} from 'node:path';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,createHash} from 'node:crypto';
 import {TextDecoder} from 'node:util';
 import {compile, check} from '../src/compiler.mjs';
+import {compileCountedReadyV1} from '../src/counted-select-ready-compiler.mjs';
 import {staticFactsV0} from '../src/static-facts-v0.node.mjs';
-import {compileProgramV2, checkProgramV2} from '../src/program-v2.mjs';
+import {compileProgramV2, checkProgramV2, compileAttoScalarV1, checkAttoScalarV1} from '../src/program-v2.mjs';
+import {compileReadonlyReferenceV1} from '../src/readonly-reference-v1.mjs';
+import {compileClassMethodsV1,checkClassMethodsV1} from '../src/class-methods-v1.mjs';
 import {compileFreestandingCore,checkFreestandingCore} from '../src/freestanding-core.mjs';
+import {compileLinkedFreestandingCore,checkLinkedFreestandingCore} from '../src/freestanding-core-link.mjs';
 import {compileCoreLinkedProgram,checkCoreLinkedProgram} from '../src/core-static-link.mjs';
+
+// CLI writes must observe backpressure and surface pipe errors. Node may
+// invoke the write callback AND emit an 'error' event (notably EPIPE); handling
+// only the callback turns an otherwise caught failure into an uncaught crash.
+// Keep one listener for the CLI lifetime so the event cannot outlive a write.
+let stdoutError = null;
+process.stdout.on('error', error => {
+  stdoutError ??= error;
+  process.exitCode = 1;
+});
+async function writeStdout(data) {
+  if (stdoutError) throw stdoutError;
+  await new Promise((resolve, reject) => {
+    process.stdout.write(data, error => error ? reject(error) : resolve());
+  });
+  if (stdoutError) throw stdoutError;
+}
 
 const MAX_SOURCE_BYTES=262144;
 async function readSource(path, {rejectBom = false} = {}) {
@@ -47,45 +68,71 @@ try {
   const rawArgs=process.argv.slice(2);
   // Explicit experimental dialect flag. Default scalar-v1 behavior stays stable
   // until cross-backend semantics and host ABI have been independently validated.
+  const countedReady=rawArgs[0]==='--counted-ready-v1';
+  const readonly=rawArgs[0]==='--readonly-reference-v1';
   const extended=rawArgs[0]==='--program-v2';
+  const attoScalar=rawArgs[0]==='--atto-scalar-v1';
+  const methodOnly=rawArgs[0]==='--class-methods-v1';
   const freestanding=rawArgs[0]==='--freestanding-core';
+  const linkedCore=rawArgs[0]==='--linked-core';
   const coreLinked=rawArgs[0]==='--core-linked';
-  const args=(extended||freestanding||coreLinked)?rawArgs.slice(1):rawArgs;
+  let args=(countedReady||readonly||extended||attoScalar||methodOnly||freestanding||linkedCore||coreLinked)?rawArgs.slice(1):rawArgs;
+  let coreInput=null,coreSha256=null;
+  if(linkedCore) {
+    if(!args[0]?.startsWith('--core=')||args[0].length<8)
+      throw Error('linked-core requires --core=/path/to/core.ores before app input');
+    coreInput=args[0].slice('--core='.length);
+    args=args.slice(1);
+    if(args[0]?.startsWith('--core-sha256=')) {
+      coreSha256=args[0].slice('--core-sha256='.length);
+      if(!/^[a-f0-9]{64}$/.test(coreSha256))
+        throw Error('core-sha256 requires 64 lowercase hex digits');
+      args=args.slice(1);
+    }
+  }
   const checkOnly=args[0]==='--check';
   const factOnly=args[0]==='--static-facts';
-  if (factOnly && (extended||freestanding||coreLinked)) throw Error('facts mode does not admit alternate dialects');
+  if (factOnly && (countedReady||readonly||extended||attoScalar||methodOnly||freestanding||linkedCore||coreLinked)) throw Error('facts mode does not admit alternate dialects');
   const input=checkOnly||factOnly?args[1]:args[0];
-  const extras=args.slice(checkOnly||factOnly?2:1);
-  const usage='usage: oreslang-jsc [--program-v2|--freestanding-core|--core-linked] [--check] input.ores [--core-source=/absolute/core.ores] [--out=/absolute/output.mjs]';
-  if (!input || input.startsWith('--')) throw Error(usage);
-  const coreOptions=extras.filter(x=>x.startsWith('--core-source='));
-  const outputOptions=extras.filter(x=>x.startsWith('--out='));
-  if (coreLinked) {
-    if(coreOptions.length!==1 || outputOptions.length>1 ||
-       extras.length!==coreOptions.length+outputOptions.length || (checkOnly && outputOptions.length))
-      throw Error(usage);
-  } else if(extras.length>1 || coreOptions.length ||
-            (extras.length && outputOptions.length!==1) ||
-            ((checkOnly||factOnly) && extras.length)) throw Error(usage);
-  const corePath=coreLinked?coreOptions[0].slice('--core-source='.length):null;
-  if(coreLinked && (!corePath || !isAbsolute(corePath)))throw Error('--core-source requires an absolute path');
+  let extras=args.slice(checkOnly||factOnly?2:1);
+  if(coreLinked){
+    const opts=extras.filter(x=>x.startsWith('--core-source='));
+    if(opts.length!==1)throw Error('--core-linked requires exactly one --core-source=/absolute/core.ores');
+    coreInput=opts[0].slice('--core-source='.length);
+    if(!isAbsolute(coreInput))throw Error('--core-source requires an absolute path');
+    extras=extras.filter(x=>x!==opts[0]);
+  }
+  if (!input || input.startsWith('--') || extras.length>1 ||
+      (extras.length && !extras[0].startsWith('--out=')))
+    throw Error('usage: oreslang-jsc [--counted-ready-v1|--readonly-reference-v1|--program-v2|--atto-scalar-v1|--class-methods-v1|--freestanding-core|--linked-core --core=/absolute/core.ores [--core-sha256=HEX]|--core-linked] [--check] input.ores [--core-source=/absolute/core.ores] [--out=/absolute/output.mjs]');
+  if ((checkOnly||factOnly) && extras.length) throw Error('check/facts modes do not accept --out');
   const source=await readSource(resolve(input), {rejectBom:factOnly});
-  const coreSource=coreLinked?await readSource(resolve(corePath),{rejectBom:true}):null;
+  const coreSource=(linkedCore||coreLinked)?await readSource(resolve(coreInput),{rejectBom:coreLinked}):null;
+  if(coreSha256!==null &&
+     createHash('sha256').update(coreSource,'utf8').digest('hex')!==coreSha256)
+    throw Error('linked core SHA-256 mismatch');
   if (factOnly) {
-    process.stdout.write(JSON.stringify(staticFactsV0(source))+'\n');
+    await writeStdout(JSON.stringify(staticFactsV0(source))+'\n');
   } else if (checkOnly) {
-    if (coreLinked) checkCoreLinkedProgram(source,coreSource);
+    if (countedReady) compileCountedReadyV1(source);
+    else if (readonly) compileReadonlyReferenceV1(source);
+    else if (linkedCore) checkLinkedFreestandingCore({coreSource,appSource:source});
+    else if (coreLinked) checkCoreLinkedProgram(source,coreSource);
     else if (freestanding) checkFreestandingCore(source);
     else if (extended) checkProgramV2(source);
+    else if (attoScalar) checkAttoScalarV1(source);
+    else if (methodOnly) checkClassMethodsV1(source);
     else check(source);
-    process.stdout.write('OK\n');
+    await writeStdout('OK\n');
   } else {
-    const output=coreLinked?compileCoreLinkedProgram(source,coreSource):
+    const output=countedReady?compileCountedReadyV1(source):readonly?compileReadonlyReferenceV1(source):linkedCore?compileLinkedFreestandingCore({coreSource,appSource:source}):coreLinked?compileCoreLinkedProgram(source,coreSource):
       freestanding?compileFreestandingCore(source):
-      extended?compileProgramV2(source):compile(source);
-    if (!outputOptions.length) process.stdout.write(output);
+      extended?compileProgramV2(source):
+      attoScalar?compileAttoScalarV1(source):
+      methodOnly?compileClassMethodsV1(source):compile(source);
+    if (!extras.length) await writeStdout(output);
     else {
-      const outputPath=outputOptions[0].slice('--out='.length);
+      const outputPath=extras[0].slice('--out='.length);
       if (!outputPath || !isAbsolute(outputPath))
         throw Error('--out requires an absolute destination path');
       const dest=resolve(outputPath);
@@ -105,3 +152,4 @@ try {
 } finally {
   if(temp)await unlink(temp).catch(()=>{});
 }
+

@@ -1,9 +1,13 @@
 name: Freestanding core Node and browser
 on:
   push:
+    branches: [main]
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   core:
     runs-on: ubuntu-latest
@@ -20,15 +24,25 @@ jobs:
         run: npm test
       - name: Test core CLI specifically
         run: npm run test:core
+      - name: Run explicit closed-world core application link and CLI checks
+        run: npm run test:core-link
+      - name: Verify typed boolean portable core
+        run: npm run test:core-bool
+      - name: Validate concrete Option/Result core types and tagged ABI
+        run: npm run test:core-option-result
+      - name: Validate exhaustive ADT match, payload scope, and forged IR negatives
+        run: npm run test:core-adt-match
+      - name: Execute SHA-pinned portable Option/Result matching contract
+        run: npm run test:core-adt-conformance
       - name: Verify a real Chrome executable
         run: google-chrome --version
       - name: Compile and execute canonical core in browser
         env:
           CHROME_BIN: google-chrome
         run: npm run test:core-browser
-      - name: Compile exact pure core plus consumer via Node CLI
+      - name: Compile static core aliases and execute Node CLI
         run: npm run test:core-linked
-      - name: Compile/import linked core in real Chrome
+      - name: Execute linked core in Chrome
         env:
           CHROME_BIN: google-chrome
         run: npm run test:core-linked-browser

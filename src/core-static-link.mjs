@@ -3,8 +3,8 @@
 // has no filesystem reads, fetches, host grants or dynamic loaders. Supply trusted source bytes.
 // This is a narrow adapter; the canonical cross-backend module resolver and
 // dependency/effect closure are not yet implemented.
-import {compileFreestandingCore} from './freestanding-core.mjs';
-import {compileToProgramIRV2,compileProgramIRV2} from './program-v2.mjs';
+import {compileToLinkedFreestandingIR} from './freestanding-core-link.mjs';
+import {compileProgramIRV2} from './program-v2.mjs';
 
 export class CoreLinkError extends Error {
   constructor(message) {
@@ -51,7 +51,7 @@ export function compileToCoreLinkedIR(applicationSource,coreSource) {
     throw new CoreLinkError('source inputs must be strings');
   // The standard parser enforces byte budgets, strict declarations, exact
   // signatures, duplicate-module rejection and typed call resolution.
-  if(applicationSource.length+coreSource.length>DIRECTIVE_COUNT)
+  if(applicationSource.length+coreSource.length>DIRECTIVE_COUNT || new TextEncoder().encode(applicationSource).length+new TextEncoder().encode(coreSource).length>DIRECTIVE_COUNT)
     throw new CoreLinkError('combined source exceeds linker size budget');
   const offset=leadingTrivia(applicationSource);
   const match=CORE_DIRECTIVE.exec(applicationSource.slice(offset));
@@ -59,19 +59,8 @@ export function compileToCoreLinkedIR(applicationSource,coreSource) {
   const body=applicationSource.slice(offset+match[0].length);
   if(!body.trim())throw new CoreLinkError('application has no declarations');
 
-  // Independently establish that the exact core source is a pure integer-only
-  // module, before allowing it into the same compile-time resolution scope.
-  // This is source-only effect exclusion, not a signed package identity check.
-  compileFreestandingCore(coreSource);
-  const linked=coreSource+'\n'+body;
-  const ir=compileToProgramIRV2(linked);
-  if(ir.modules.filter(m=>m==='core').length!==1 ||
-     !ir.functions.some(fn=>fn.module!=='core'))
-    throw new CoreLinkError('application must define a noncore callable');
-  // The compiler's resolver rejects calls to private members, unresolved
-  // identifiers and unadmitted functions. The resulting IR contains no host
-  // imports or reflection entrypoints.
-  return ir;
+  // Preserve the current stricter closed-world linker after normalizing the header.
+  return compileToLinkedFreestandingIR({coreSource,appSource:'import module core from "core";\n'+body});
 }
 export function compileCoreLinkedProgram(applicationSource,coreSource) {
   return compileProgramIRV2(compileToCoreLinkedIR(applicationSource,coreSource));
