@@ -1544,7 +1544,9 @@ export function compileIRUntrusted(input) {
 /** Compile trusted scalar consumers against an explicit ordered signature table.
  * No provider bodies are compiled or executed; no metered/borrow guarantee.
  */
-function prepareScalarConsumer(source,providerEntries){
+// Internal preparation boundary used by the trusted persistent adapter.
+// No memo, generated code, or unchecked IR enters this function.
+export function prepareScalarConsumer(source,providerEntries){
   const fail=()=>{throw new CompileError('invalid scalar provider interface');};
   const entries=snapshotIRData(providerEntries,fail,{maxNodes:16898,maxDepth:3,requireEnumerableArrayElements:true});
   if(!Array.isArray(entries)||entries.length<1||entries.length>128)fail();
