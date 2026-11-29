@@ -5,6 +5,7 @@ import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
 import {scanStringLiteral} from './string-literal-syntax.mjs';
 import {preflightCoreFutureOwnership} from './core-future-ownership.mjs';
+import {ENTRY_METERING_PRELUDE} from './entry-metering-v1.mjs';
 /** Experimental fail-closed Oreslang scalar-to-ESM compiler. */
 const MAX_BYTES = 262144;
 const I64_MAX = (1n << 63n) - 1n;
@@ -633,6 +634,18 @@ class Parser {
         this.expect(')');this.expect(';');
         this.aggregateLocals.set(name,{kind:'Pair',key,fields:new Map([['value',field]])});return;
       }
+      // A complete untyped scalar grouping is not a singleton Tuple.
+      const negative=first?.kind==='sym'&&first.value==='-';
+      const leaf=this.ts[this.pos+(negative?2:1)];
+      const end=this.ts[this.pos+(negative?3:2)];
+      const semi=this.ts[this.pos+(negative?4:3)];
+      const scalar=leaf&&(leaf.kind==='int'||(!negative&&
+        (leaf.kind==='string'||(leaf.kind==='id'&&
+          (['true','false'].includes(leaf.value)||this.scalarConsts.has(leaf.value))))));
+      if(scalar&&end?.kind==='sym'&&end.value===')'&&semi?.kind==='sym'&&semi.value===';'){
+        this.expect('(');const value=this.readAggregateScalar([],false);
+        this.expect(')');this.expect(';');this.scalarConsts.set(name,value);return;
+      }
       if(first?.value!==':' && sep?.value!==':' &&
          !(first?.kind==='id'&&sep?.kind==='sym'&&sep.value==='=')){
         if(sep?.value==='=')throw new CompileError('E_RECORD_CONTEXT: inferred parenthesized quoted equals fields require a Record marker',sep);
@@ -1026,10 +1039,9 @@ class Parser {
       }
       if(this.peek().value===close)break;
     }
-    // A single scalar with no comma is grouping, not a singleton Tuple.
-    // The bounded aggregate parser handles only actual Tuples; reject
-    // that unsupported scalar grouping instead of silently changing shape.
-    if(kind==='Tuple'&&fields.size===1&&this.ts[this.pos-1]?.value!==',')
+    // A concrete Tuple declaration supplies context for a singleton.
+    // Anonymous scalar grouping is handled separately before aggregate parsing.
+    if(kind==='Tuple'&&!allowRuntime&&fields.size===1&&this.ts[this.pos-1]?.value!==',')
       throw new CompileError('E_TUPLE_ARITY: singleton tuple requires trailing comma',at);
     this.expect(close);this.expect(';');
     if(spreadConflicts.size)throw new CompileError('E_RECORD_SPREAD: unresolved spread overlap',at);
@@ -1464,7 +1476,11 @@ export function compileIR(input) {
 }
 // Canonical checked IR includes exact function slots and call target indices.
 // Full source and IR validation precede reuse; exports are rebuilt every time.
-function emitValidated(input,prior) {
+// Metered and trusted emission have distinct memo keys; trusted output is unchanged.
+export function compileIRUntrusted(input) {
+  return emitValidated(input,new Map(),true).code;
+}
+function emitValidated(input,prior,metered=false) {
   const ir = validateScalarIR(input);
   const next=new Map();let emitted=0,reused=0;
   const fns = ir.functions;
@@ -1496,12 +1512,13 @@ function emitValidated(input,prior) {
     '// Oreslang JS scalar subset. Signed i64 wrapping is PROVISIONAL, not proven Java parity.',
     'function _int(v){if(typeof v!=="bigint"||v<-(1n<<63n)||v>(1n<<63n)-1n)throw new TypeError("Oreslang int requires a signed i64 BigInt");return v;}',
   ];
+  if(metered) out.push(...ENTRY_METERING_PRELUDE);
   fns.forEach((f,i) => {
-    const key=JSON.stringify([i,f]);
+    const key=JSON.stringify([metered,i,f]);
     let body=prior.get(key);
     if(body===undefined){
       const params=f.params.map((_,j)=>'_p'+j);
-      body=['function _f'+i+'('+params.join(',')+'){',...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
+      body=['function _f'+i+'('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
       emitted++;
     }else reused++;
     next.set(key,body);out.push(body);
@@ -1523,6 +1540,9 @@ export class IncrementalSession {
 }
 export function compile(source) {
   return compileIR(compileToIR(source));
+}
+export function compileUntrusted(source) {
+  return compileIRUntrusted(compileToIR(source));
 }
 export function check(source) {
   compile(source);

@@ -4,7 +4,7 @@ import {constants} from 'node:fs';
 import {basename, dirname, join, resolve, isAbsolute} from 'node:path';
 import {randomBytes,createHash} from 'node:crypto';
 import {TextDecoder} from 'node:util';
-import {compile, check} from '../src/compiler.mjs';
+import {compile, check, compileUntrusted} from '../src/compiler.mjs';
 import {compileCountedReadyV1} from '../src/counted-select-ready-compiler.mjs';
 import {staticFactsV0} from '../src/static-facts-v0.node.mjs';
 import {compileProgramV2, checkProgramV2, compileAttoScalarV1, checkAttoScalarV1} from '../src/program-v2.mjs';
@@ -68,6 +68,7 @@ try {
   const rawArgs=process.argv.slice(2);
   // Explicit experimental dialect flag. Default scalar-v1 behavior stays stable
   // until cross-backend semantics and host ABI have been independently validated.
+  const meteredScalar=rawArgs[0]==='--entry-metered-scalar';
   const countedReady=rawArgs[0]==='--counted-ready-v1';
   const readonly=rawArgs[0]==='--readonly-reference-v1';
   const extended=rawArgs[0]==='--program-v2';
@@ -76,7 +77,7 @@ try {
   const freestanding=rawArgs[0]==='--freestanding-core';
   const linkedCore=rawArgs[0]==='--linked-core';
   const coreLinked=rawArgs[0]==='--core-linked';
-  let args=(countedReady||readonly||extended||attoScalar||methodOnly||freestanding||linkedCore||coreLinked)?rawArgs.slice(1):rawArgs;
+  let args=(meteredScalar||countedReady||readonly||extended||attoScalar||methodOnly||freestanding||linkedCore||coreLinked)?rawArgs.slice(1):rawArgs;
   let coreInput=null,coreSha256=null;
   if(linkedCore) {
     if(!args[0]?.startsWith('--core=')||args[0].length<8)
@@ -92,7 +93,7 @@ try {
   }
   const checkOnly=args[0]==='--check';
   const factOnly=args[0]==='--static-facts';
-  if (factOnly && (countedReady||readonly||extended||attoScalar||methodOnly||freestanding||linkedCore||coreLinked)) throw Error('facts mode does not admit alternate dialects');
+  if (factOnly && (meteredScalar||countedReady||readonly||extended||attoScalar||methodOnly||freestanding||linkedCore||coreLinked)) throw Error('facts mode does not admit alternate dialects');
   const input=checkOnly||factOnly?args[1]:args[0];
   let extras=args.slice(checkOnly||factOnly?2:1);
   if(coreLinked){
@@ -104,7 +105,7 @@ try {
   }
   if (!input || input.startsWith('--') || extras.length>1 ||
       (extras.length && !extras[0].startsWith('--out=')))
-    throw Error('usage: oreslang-jsc [--counted-ready-v1|--readonly-reference-v1|--program-v2|--atto-scalar-v1|--class-methods-v1|--freestanding-core|--linked-core --core=/absolute/core.ores [--core-sha256=HEX]|--core-linked] [--check] input.ores [--core-source=/absolute/core.ores] [--out=/absolute/output.mjs]');
+    throw Error('usage: oreslang-jsc [--entry-metered-scalar|--counted-ready-v1|--readonly-reference-v1|--program-v2|--atto-scalar-v1|--class-methods-v1|--freestanding-core|--linked-core --core=/absolute/core.ores [--core-sha256=HEX]|--core-linked] [--check] input.ores [--core-source=/absolute/core.ores] [--out=/absolute/output.mjs]');
   if ((checkOnly||factOnly) && extras.length) throw Error('check/facts modes do not accept --out');
   const source=await readSource(resolve(input), {rejectBom:factOnly});
   const coreSource=(linkedCore||coreLinked)?await readSource(resolve(coreInput),{rejectBom:coreLinked}):null;
@@ -122,6 +123,7 @@ try {
     else if (extended) checkProgramV2(source);
     else if (attoScalar) checkAttoScalarV1(source);
     else if (methodOnly) checkClassMethodsV1(source);
+    else if (meteredScalar) compileUntrusted(source);
     else check(source);
     await writeStdout('OK\n');
   } else {
@@ -129,7 +131,7 @@ try {
       freestanding?compileFreestandingCore(source):
       extended?compileProgramV2(source):
       attoScalar?compileAttoScalarV1(source):
-      methodOnly?compileClassMethodsV1(source):compile(source);
+      methodOnly?compileClassMethodsV1(source):meteredScalar?compileUntrusted(source):compile(source);
     if (!extras.length) await writeStdout(output);
     else {
       const outputPath=extras[0].slice('--out='.length);
