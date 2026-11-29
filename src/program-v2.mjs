@@ -1161,14 +1161,40 @@ class Parser {
         this.expect('case');
         const start=this.i+(this.peek().value==='-'?1:0);
         if(this.tokens[start]?.kind==='int'&&[':',','].includes(this.tokens[start+1]?.value)){
-          let count=0;
+          const labels=[];
           do{
             const value=this.patternLiteral();
-            if(typeof value!=='string'||seen.has(value)||++count>64||seen.size>=256)fail('invalid or duplicate integer switch label',this.peek());
+            if(typeof value!=='string'||seen.has(value)||labels.length>=64||seen.size>=256)fail('invalid or duplicate integer switch label',this.peek());
             seen.add(value);
-            const test={kind:'compare',op:'==',left:{kind:'variable',name:slot},right:{kind:'int',value}};
-            condition=condition?{kind:'if',condition,yes:{kind:'bool',value:true},no:test}:test;
+            labels.push(value);
           }while(this.eat(','));
+          // Match the checked Rust scalar candidate: absolute low-seven-bit
+          // residues are injective inside a signed interval of width <=128.
+          // Keep the existing typed IR, local subject and ordered arm chain.
+          const values=labels.map(BigInt);
+          const lo=values.reduce((a,b)=>a<b?a:b),hi=values.reduce((a,b)=>a>b?a:b);
+          const subject=()=>({kind:'variable',name:slot});
+          const lit=v=>({kind:'int',value:v.toString()});
+          const cmp=(op,left,right)=>({kind:'compare',op,left,right,scalarSwitch:true});
+          const bin=(op,left,right)=>({kind:'binary',op,left,right});
+          const choose=(condition,yes,no)=>({kind:'if',condition,yes,no});
+          const miss=()=>({kind:'bool',value:false});
+          if(labels.length>=8&&hi-lo<128n){
+            const words=[0n,0n];
+            for(const v of values){
+              const residue=v&127n;
+              words[Number(residue>>6n)]|=1n<<(residue&63n);
+            }
+            const word=choose(cmp('==',bin('&',subject(),lit(64n)),lit(0n)),
+              lit(BigInt.asIntN(64,words[0])),lit(BigInt.asIntN(64,words[1])));
+            const shifted=bin('>>>',word,bin('&',subject(),lit(63n)));
+            const hit=cmp('==',bin('&',shifted,lit(1n)),lit(1n));
+            condition=choose(cmp('>=',subject(),lit(lo)),
+              choose(cmp('<=',subject(),lit(hi)),hit,miss()),miss());
+          }else for(const value of labels){
+            const test={kind:'compare',op:'==',left:subject(),right:{kind:'int',value}};
+            condition=condition?choose(condition,{kind:'bool',value:true},test):test;
+          }
         }else{
           condition=this.expression();
           const scalar=e=>e.kind==='int'||e.kind==='variable'||(e.kind==='neg'&&e.inner.kind==='int');
