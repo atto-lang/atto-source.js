@@ -92,6 +92,10 @@ test('combined resolution memo avoids conversion on body edits, fences slot chan
  const edited=source.replace('x+1','x+2');
  const b=build({...opts,source:edited});assert.deepEqual(counts(b),[1,2,1,2]);assert.equal(b.code,compile(edited));
  assert.equal((await load(b.code)).main(),43n);
+ // The same ordered names with different arity must re-resolve all bodies.
+ const arity=edited.replace('fnc f(int x)','fnc f(int x,int y)').replace('f(x)','f(x,0)');
+ const changed=build({...opts,source:arity});assert.equal(changed.reusedResolutions,0);assert.equal(changed.resolvedFunctions,3);assert.equal(changed.code,compile(arity));
+ const restore=build({...opts,source:edited});assert.equal(restore.resolvedFunctions,3);
  const before=snap(root);
  for(const invalid of [edited.replace('x+2','g(x)'),edited.replace('f(x)','f()'),edited.replace('x+2','unknown')]){
    assert.throws(()=>build({...opts,source:invalid}));assert.deepEqual(snap(root),before);

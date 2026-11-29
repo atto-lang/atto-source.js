@@ -63,6 +63,38 @@ function integer(value) {
   return value;
 }
 
+// Parser output only. The prefix sequence records node kind, payload and
+// child arity in order; each JSON token is delimited by a newline (escaped
+// inside strings). Unretainable keys fall back to ordinary resolution.
+function expressionIdentity(fn,remaining){
+  const chunks=[];let size=0,nodes=0;
+  function add(value){
+    const piece=JSON.stringify(value)+'\n';
+    if(piece.length>65536-size)return false;
+    chunks.push(piece);size+=piece.length;return true;
+  }
+  if(!add(fn.params))return null;
+  const stack=[[fn.body,0]];
+  while(stack.length){
+    const [e,depth]=stack.pop();
+    if(++nodes>remaining||depth>MAX_DEPTH)return null;
+    const child=x=>stack.push([x,depth+1]);
+    switch(e.kind){
+      case 'int': if(!add(['int',String(e.n)]))return null;break;
+      case 'var': if(!add(['var',e.name]))return null;break;
+      case 'neg': if(!add(['neg']))return null;child(e.inner);break;
+      case 'binary': if(!add(['binary',e.op]))return null;child(e.right);child(e.left);break;
+      case 'entryProjection': if(!add(['entryProjection',e.field]))return null;child(e.second);child(e.first);break;
+      case 'call':
+        if(!add(['call',e.name,e.args.length]))return null;
+        for(let i=e.args.length-1;i>=0;i--)child(e.args[i]);
+        break;
+      default:return null;
+    }
+  }
+  return {key:chunks.join(''),nodes};
+}
+
 // Resolve lexical parameter names and function calls into numeric references.
 // No JS identifiers from the IR are ever emitted as executable expressions.
 export function createScalarIR(parsedFunctions) { return resolveScalarIR(parsedFunctions,null,false).ir; }
@@ -116,27 +148,19 @@ export function resolveScalarIR(parsedFunctions,prior=null,track=true) {
     functions: parsedFunctions.map((fn,i) => {
       let key=null,body;
       if(track){
-        // Parser-owned AST only; BigInt literals have an unambiguous tag.
-        // Deep or large expressions are compiled normally without memoization.
-        try{
-          const text=JSON.stringify([fn.params,fn.body],(_,v)=>typeof v==='bigint'?{integer:v.toString()}:v);
-          if(text.length<=65536)key=text;
-        }catch(e){if(!(e instanceof RangeError))throw e;}
-      }
-      if(track&&compatible&&key!==null&&prior.keys[i]===key){
-        body=prior.ir.functions[i].body;
-        // Count every reused expression towards the same module-wide bound.
-        const stack=[body];
-        while(stack.length){
-          const e=stack.pop();
-          if(++nodes>MAX_NODES)fail('expression limit exceeded');
-          if(e.kind==='neg')stack.push(e.inner);
-          else if(e.kind==='binary')stack.push(e.left,e.right);
-          else if(e.kind==='entryProjection')stack.push(e.first,e.second);
-          else if(e.kind==='call')for(const a of e.args)stack.push(a);
+        // Explicit bounded prefix encoding of parser-owned expressions.
+        // Avoid recursively expanding shared AST subtrees before admission.
+        const identity=expressionIdentity(fn,MAX_NODES-nodes);
+        if(identity)key=identity.key;
+        if(compatible&&key!==null&&prior.keys[i]===key){
+          body=prior.ir.functions[i].body;
+          nodes+=identity.nodes;
+          reused++;
         }
-        reused++;
-      }else{body=convert(fn.body,fn.params);resolved++;}
+      }
+      if(body===undefined){
+        body=convert(fn.body,fn.params);resolved++;
+      }
       keys.push(key);
       return {name:fn.name,pub:fn.pub,params:[...fn.params],resultType:'int',body};
     })
