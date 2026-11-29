@@ -61,7 +61,7 @@ export function compileIntConstLambdaDirect(tokens) {
       } while (take(','));
       expect(')'); expect('->'); expect('int');
     } else {
-      expect('const'); expect('fnc'); functionName = name();
+      expect('const'); take('fnc'); functionName = name();
     }
     expect('='); expect('|');
     const params = [];
