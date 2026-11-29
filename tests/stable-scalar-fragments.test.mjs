@@ -45,5 +45,5 @@ test('persistent stable closed and consumer generations relocate current slots',
  }finally{rmSync(root,{recursive:true,force:true});}
 });
 test('stable mode rejects nonboolean options and retains legacy defaults',()=>{
- const s=new IncrementalSession();assert.throws(()=>s.build(a,{stable:'yes'}));s.build(a);assert.equal(s.build(b).emitted,3);
+ const s=new IncrementalSession();assert.throws(()=>s.build(a,{stable:'yes'}));s.build(a);const r=s.build(b);assert.deepEqual([r.emitted,r.reused],[2,1]);assert.equal(r.code,compile(b));
 });
