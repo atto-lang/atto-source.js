@@ -15,3 +15,8 @@ test('checked unwrap commits earlier writes, skips later writes and preserves RH
 test('task unwrap is not a general method or host call gate',()=>{
  for(const b of ['val int n=42;return sync task<int>{return n.unwrap();};','return sync task<int>{return unknown.unwrap();};','val Option<int> n=None;return sync task<int>{return n.unwrap(42);};','val Option<int> n=None;return sync task<int>{return n.expect("bad");};','return sync task<int>{return Option.none();};'])assert.throws(()=>compileProgramV2(main(b)),b);
 });
+
+test('checked unwrap and cleanup preserve ordered prefix and lexical exit read together',async()=>{
+ const b='let int n=0;let int v=40;val Option<int> missing=None;val Result<int,Error> r=trap! sync task<int>{defer n=v;v=v+2;val int x=missing.unwrap();v=1;return x;};guard r.is_err(){return 1;}return n;';
+ assert.equal(await run(b),42n,b);
+});
