@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {buildPackage} from '../src/build-package.mjs';
 import {readVerifiedPackage} from '../src/package-admission.mjs';
+import {loadTrustedNodePackage} from '../src/load-trusted-package.node.mjs';
 import {invokeTrustedModule} from '../src/host-bridge.mjs';
 
 // These are LOCAL FIXTURE hashes only, NOT independently trusted release approvals.
@@ -142,5 +143,32 @@ test('exact reviewed hashes do not authorize a declared then or init package exp
      await writeFile(join(dest,'manifest.json'),raw);
      await assert.rejects(readVerifiedPackage({...expect,expectedManifestSha256:hash(raw),expectedModuleSha256:hash(module)}),/invalid or unsupported package manifest/);
    }
+ });
+});
+
+test('trusted loader inspects actual namespace without implicit then invocation',async()=>{
+ await fixture(async({dest,manifest,expect})=>{
+   const marker='__attoPackageThenAudit';
+   globalThis[marker]=0;
+   try{
+     for(const module of [
+       'export function main(){return 42n;} export function then(resolve){globalThis.__attoPackageThenAudit++;resolve({main:()=>99n});}',
+       'export function main(){return 42n;} export function then(){globalThis.__attoPackageThenAudit++;throw Error("then invoked");}',
+       'export function main(){return 42n;} export const then=0;'
+     ]){
+       const mutated={...manifest,moduleSha256:hash(module)};
+       const raw=JSON.stringify(mutated);
+       await writeFile(join(dest,'module.mjs'),module);
+       await writeFile(join(dest,'manifest.json'),raw);
+       await assert.rejects(loadTrustedNodePackage({...expect,expectedManifestSha256:hash(raw),expectedModuleSha256:hash(module)}),/module exports do not match reviewed manifest/);
+       assert.equal(globalThis[marker],0);
+     }
+   }finally{delete globalThis[marker];}
+ });
+});
+test('namespace wrapper preserves ordinary trusted compiler package execution',async()=>{
+ await fixture(async({expect})=>{
+   const loaded=await loadTrustedNodePackage(expect);
+   assert.deepEqual(loaded.invoke('main',[]),{type:'int64',value:'42'});
  });
 });

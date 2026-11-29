@@ -13,7 +13,11 @@ import {invokeTrustedNodeModule} from './host-bridge.node.mjs';
 export async function loadTrustedNodePackage(options){
   const {manifest,moduleBase64}=await readVerifiedPackage(options);
   const specifier='data:text/javascript;base64,'+moduleBase64;
-  const namespace=await import(specifier);
+  // Import a namespace re-export through an inert wrapper. Dynamic import
+  // of the target itself can invoke its exported "then" before inspection.
+  // This still evaluates trusted top-level JS; it is not a sandbox.
+  const wrapper='export * as packageNamespace from '+JSON.stringify(specifier)+';';
+  const {packageNamespace:namespace}=await import('data:text/javascript;base64,'+Buffer.from(wrapper,'utf8').toString('base64'));
   const actual=Object.getOwnPropertyNames(namespace).sort();
   const declared=[...manifest.publicEntrypoints].sort();
   if(actual.length!==declared.length || actual.some((name,i)=>name!==declared[i])){
