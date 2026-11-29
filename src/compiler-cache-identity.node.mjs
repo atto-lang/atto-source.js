@@ -5,14 +5,15 @@ export const SCALAR_CACHE_FILES=Object.freeze([
  'compiler.mjs','scalar-ir.mjs','portable-unicode-identifier-v1.mjs',
  'bang-keyword-separator.mjs','execution-domain-admission.mjs',
  'http-actor-admission.mjs','string-literal-syntax.mjs','core-future-ownership.mjs',
- 'entry-metering-v1.mjs','ir-data-snapshot.mjs',
+ 'entry-metering-v1.mjs','ir-data-snapshot.mjs','compile-error.mjs','scalar-emitter-internal.mjs',
+ 'compile-persistent-scalar-fragments.node.mjs','parity-json-strict.mjs',
  'compiler-cache-envelope.node.mjs','compiler-artifact-store.node.mjs',
  'compiler-cache-identity.node.mjs','compile-cached-scalar-unit.node.mjs'
 ].sort());
 export const GRAPH_CACHE_FILES=Object.freeze([
  ...SCALAR_CACHE_FILES,'build-scalar-graph.node.mjs','build-cached-scalar-graph.node.mjs',
  'scalar-dependency-plan.mjs','scalar-package-interface.mjs','host-bridge.mjs',
- 'package-entrypoint.mjs','parity-json-strict.mjs'
+ 'package-entrypoint.mjs'
 ].sort());
 const hash=b=>createHash('sha256').update(b).digest('hex');
 export function installationDigest(profile){
