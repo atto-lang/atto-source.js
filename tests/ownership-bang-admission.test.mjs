@@ -150,3 +150,12 @@ test('scalar copying preserves checked IR identity and never creates a reference
     assert.equal((await import('data:text/javascript;base64,'+Buffer.from(emitted).toString('base64'))).main(),42n);
   }
 });
+
+test('scalar copy preserves IR and ESM across signed-i64 boundary corpus',()=>{
+ for(const expr of ['0','1','-1','9223372036854775807','(-9223372036854775808)','(20+22)'])
+  for(const op of ['copy!','copy!!']){
+   const plain=source(expr),copied=source(op+' ('+expr+')');
+   assert.deepEqual(compileToProgramIRV2(copied),compileToProgramIRV2(plain));
+   assert.equal(compileProgramV2(copied),compileProgramV2(plain));
+  }
+});
