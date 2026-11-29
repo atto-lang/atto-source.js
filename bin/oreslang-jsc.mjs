@@ -7,6 +7,7 @@ import {TextDecoder} from 'node:util';
 import {compile, check, compileUntrusted} from '../src/compiler.mjs';
 import {compileCountedReadyV1} from '../src/counted-select-ready-compiler.mjs';
 import {staticFactsV0} from '../src/static-facts-v0.node.mjs';
+import {indexDeclarationsV1} from '../src/index-declarations-v1.node.mjs';
 import {compileProgramV2, checkProgramV2, compileAttoScalarV1, checkAttoScalarV1} from '../src/program-v2.mjs';
 import {compileReadonlyReferenceV1} from '../src/readonly-reference-v1.mjs';
 import {compileClassMethodsV1,checkClassMethodsV1} from '../src/class-methods-v1.mjs';
@@ -66,6 +67,13 @@ async function readSource(path, {rejectBom = false} = {}) {
 let temp=null;
 try {
   const rawArgs=process.argv.slice(2);
+  if(rawArgs[0]==='--index-facts-v1'){
+    if(rawArgs.length!==3 || rawArgs[1].startsWith('--'))
+      throw Error('usage: oreslang-jsc --index-facts-v1 SOURCE LOGICAL.atto');
+    const source=await readSource(resolve(rawArgs[1]),{rejectBom:true});
+    process.stdout.write(indexDeclarationsV1(source,rawArgs[2]));
+    // The ordinary compiler route must not run or emit an artifact here.
+  } else {
   // Explicit experimental dialect flag. Default scalar-v1 behavior stays stable
   // until cross-backend semantics and host ABI have been independently validated.
   const meteredScalar=rawArgs[0]==='--entry-metered-scalar';
@@ -147,6 +155,7 @@ try {
       await unlink(temp);
       temp=null;
     }
+  }
   }
 } catch(e) {
   console.error(e instanceof Error?e.message:String(e));
