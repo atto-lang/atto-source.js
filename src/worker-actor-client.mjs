@@ -4,6 +4,7 @@ const PROTOCOL = 'ores.js.worker.v1';
 // This is resilience for the trusted adapter, not a hostile-JS sandbox.
 const nativeApply=Reflect.apply,nativeSafeInteger=Number.isSafeInteger;
 const nativeFreeze=Object.freeze,nativeHasOwn=Object.prototype.hasOwnProperty;
+const NativePromise=Promise,nativeThen=Promise.prototype.then,nativeReject=Promise.reject;
 const NativeMap=Map,nativeGet=Map.prototype.get,nativeSet=Map.prototype.set;
 const nativeHas=Map.prototype.has,nativeDelete=Map.prototype.delete;
 const nativeValues=Map.prototype.values,nativeClear=Map.prototype.clear;
@@ -58,8 +59,8 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
   let pendingBytes=0;
   let nextId = 1, closed = false, ready = false;
   let readyResolve, readyReject;
-  const readyPromise = new Promise((resolve,reject) => {readyResolve = resolve; readyReject = reject;});
-  void readyPromise.catch(() => {}); // callers can await actor.ready explicitly
+  const readyPromise = new NativePromise((resolve,reject) => {readyResolve = resolve; readyReject = reject;});
+  void nativeApply(nativeThen,readyPromise,[undefined,()=>{}]); // callers can await actor.ready explicitly
   // Failed Worker termination must not create an unhandled host rejection.
   // Record the termination promise before calling the Worker to handle
   // reentrant error events and ensure exactly one termination attempt.
@@ -67,11 +68,11 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
   function terminateWorker() {
     if (terminationPromise) return terminationPromise;
     let resolveTermination, rejectTermination;
-    terminationPromise = new Promise((resolve, reject) => {
+    terminationPromise = new NativePromise((resolve, reject) => {
       resolveTermination = resolve;
       rejectTermination = reject;
     });
-    void terminationPromise.catch(() => {});
+    void nativeApply(nativeThen,terminationPromise,[undefined,()=>{}]);
     try { resolveTermination(worker.terminate()); }
     catch (error) { rejectTermination(error); }
     return terminationPromise;
@@ -215,23 +216,31 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
       return nativeFreeze({accepted:false,reason:'actor message id exhausted'});
     if (bytes>maxPendingBytes-pendingBytes)
       return nativeFreeze({accepted:false,reason:'actor mailbox byte capacity exceeded'});
+    // Create the completion before mutating the ledger. A failed setup
+    // after admission must release its exact receipt and settle the promise.
+    let resolve,reject;
+    const completion=new NativePromise((yes,no)=>{resolve=yes;reject=no;});
     const id=nextId++;
+    nativeApply(nativeSet,pending,[id,{resolve,reject,reply,bytes}]);
     pendingBytes+=bytes;
-    const completion=new Promise((resolve,reject) => {
-      nativeApply(nativeSet,pending,[id,{resolve,reject,reply,bytes}]);
-      void readyPromise.then(() => {
+    try {
+      void nativeApply(nativeThen,readyPromise,[() => {
         if (!nativeApply(nativeHas,pending,[id]) || closed) return;
         try {worker.postMessage({protocol:PROTOCOL,kind:'deliver',id,reply,value:snapshot});}
         catch (error) {release(id);reject(error);}
-      },reject);
-    });
+      },error=>{release(id);reject(error);}]);
+    } catch(error) {
+      // Native then can still throw during registration through a custom species.
+      // The admitted receipt is returned, settled, and never left charged.
+      release(id);reject(error);
+    }
     return nativeFreeze({accepted:true,completion});
   }
   function send(value, reply) {
     try {
       const attempt=trySend(value,reply);
-      return attempt.accepted ? attempt.completion : Promise.reject(new Error(attempt.reason));
-    } catch(error) {return Promise.reject(error);}
+      return attempt.accepted ? attempt.completion : nativeApply(nativeReject,NativePromise,[new Error(attempt.reason)]);
+    } catch(error) {return nativeApply(nativeReject,NativePromise,[error]);}
   }
   return nativeFreeze({
     get ready() {return readyPromise;},

@@ -39,3 +39,41 @@ test('patched Array iterator cannot hide forbidden placement',()=>{
   }finally{Array.prototype[Symbol.iterator]=original;}
   assert.equal(denied,true);
 });
+
+test('Promise rebinding and public readiness then override cannot strand a receipt',async()=>{
+  for(const mode of ['constructor','then']){
+    const h=fake(),a=createWorkerActorClient({worker:h.worker,moduleUrl:'file:///unused.mjs',maxPending:1,maxPendingBytes:8});
+    h.emit('message',{protocol,kind:'ready'});await a.ready;
+    const NativePromise=globalThis.Promise;let receipt;
+    try{
+      if(mode==='constructor')globalThis.Promise=class {constructor(){throw Error('poisoned constructor');}};
+      else Object.defineProperty(a.ready,'then',{value(){throw Error('poisoned then');},configurable:true});
+      receipt=a.tryRequest('abcd');
+    }finally{globalThis.Promise=NativePromise;delete a.ready.then;}
+    assert.equal(receipt.accepted,true);
+    await NativePromise.resolve();
+    h.emit('message',{protocol,kind:'result',id:1,ok:true,value:'done'});
+    assert.equal(await receipt.completion,'done');
+    assert.equal(a.pending,0);assert.equal(a.pendingBytes,0);
+    await a.close();
+  }
+});
+test('throwing Promise species rolls back the accepted receipt and permits subsequent admission',async()=>{
+  const h=fake(),a=createWorkerActorClient({worker:h.worker,moduleUrl:'file:///unused.mjs',maxPending:1,maxPendingBytes:8});
+  h.emit('message',{protocol,kind:'ready'});await a.ready;
+  let receipt;
+  try{
+    Object.defineProperty(a.ready,'constructor',{value:{get [Symbol.species](){throw Error('poisoned species');}},configurable:true});
+    receipt=a.tryRequest('abcd');
+  }finally{delete a.ready.constructor;}
+  assert.equal(receipt.accepted,true);
+  await assert.rejects(receipt.completion,/poisoned species/);
+  assert.equal(a.pending,0);assert.equal(a.pendingBytes,0);
+  const next=a.tryRequest('abcd');
+  assert.equal(next.accepted,true);
+  await Promise.resolve();
+  h.emit('message',{protocol,kind:'result',id:2,ok:true,value:'done'});
+  assert.equal(await next.completion,'done');
+  assert.equal(a.pending,0);assert.equal(a.pendingBytes,0);
+  await a.close();
+});
