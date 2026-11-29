@@ -13,3 +13,16 @@ test('computed keys reject dynamic operands, decoded collisions and wrong roles'
 for(const body of ["const foo=\"xyz\";const r=.{[foo]=1,`xyz`=2};","const foo=\"xyz\";const r=.{`${foo}`=1,[foo]=2};","const foo=\"x-y\";const r=(:,[foo]=1);","const foo=\"x-y\";const r=(:,`${foo}`=1);","const foo=42;const r=.{[foo]=1};","const r=.{[missing]=1};","const r=.{`${missing}`=1};","const foo=\"x\";const r=.{[foo]:1};","const foo=\"x\";const r=.{[foo]:=1};","const foo=\"x\";const r=.{[foo]=>1};","const foo=\"x\";const r=.{`${foo+foo}`=1};","const foo=\"x\";const r=.{[foo*foo]=1};","const foo=\"x\";const r=.{[foo]=1,\"\\u0078\"=2};","const foo=\"x\";const r=.{[foo]=1,${foo}=2};"])assert.throws(()=>compileToIR(source(body+'return 0;')),undefined,body);
 assert.throws(()=>compileToIR('pub fnc main(int foo):int{const r=.{[foo]=1};return 0;}'),/E_RECORD_LABEL/);
 });
+
+// Compiler metadata may allocate; these closed scalar Records must be erased
+// before emitted guest code. Equality is stronger than a runtime result alone.
+// This does not certify JS engine GC, BigInt allocation, or native AOT.
+test('computed closed Record lowering erases keys and shape metadata',()=>{
+ const baseline=compileToIR(source('return 42;'));
+ const emitted=compileIR(baseline);
+ for(const body of ["const foo=\"xyz\";const r=.{[foo]=42};return r.xyz;","const foo=\"xyz\";const r=.{`${foo}`=42};return r.xyz;","const r=.{`xyz`=42};return r.xyz;","const foo=\"xyz\";const r=(:,[foo]=42);return r.xyz;","const foo=\"xyz\";const r={|[foo]=42|};return r.xyz;","const foo=\"xyz\";const r=.{inner:.{[foo]=42}};return r.inner.xyz;"]){
+  const ir=compileToIR(source(body));
+  assert.deepEqual(ir,baseline,body);
+  assert.equal(compileIR(ir),emitted,body);
+ }
+});
