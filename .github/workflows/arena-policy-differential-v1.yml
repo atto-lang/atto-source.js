@@ -8,6 +8,7 @@ on:
       - 'tests/arena-quota-lifecycle-guest.test.mjs'
       - 'tests/arena-policy-bounds.test.mjs'
       - 'verification/formal/arena-policy-bounds.smt2'
+      - 'verification/formal/arena-mask-equivalence.smt2'
       - 'tests/fixtures/arena-quota-lifecycle-guest.atto'
       - 'tests/run-arena-policy-differential.sh'
       - 'pom.xml'
@@ -34,3 +35,5 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y z3
           test "$(z3 -T:30 verification/formal/arena-policy-bounds.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nunsat\nunsat\nsat')"
+          expected=$(for i in $(seq 1 63); do printf 'unsat\n'; done; printf 'sat\n')
+          test "$(z3 -T:30 verification/formal/arena-mask-equivalence.smt2)" = "$expected"
