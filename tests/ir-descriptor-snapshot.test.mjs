@@ -140,3 +140,14 @@ test('program function descriptor body remains stable after admission', async ()
   assert.equal((await execute(emitted)).main(),42n);
   assert.equal(fn.reads(),0);
 });
+
+test('descriptor snapshot rejects cycles and accessors without running getters',()=>{
+ for(const [compileSource,emit] of [[compileToIR,compileIR],[compileToProgramIRV2,compileProgramIRV2]]){
+  const ir=compileSource('pub fnc main():int{return 42;}');
+  const cyclic={kind:'neg'};cyclic.inner=cyclic;
+  assert.throws(()=>emit({...ir,functions:[{...ir.functions[0],body:cyclic}]}),/cyclic IR data/);
+  let calls=0;const a={kind:'int',get value(){calls++;return '42';}};
+  assert.throws(()=>emit({...ir,functions:[{...ir.functions[0],body:a}]}),/accessor/);
+  assert.equal(calls,0);
+ }
+});

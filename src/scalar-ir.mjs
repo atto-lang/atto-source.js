@@ -1,3 +1,5 @@
+import {snapshotIRData} from './ir-data-snapshot.mjs';
+import {isIdentifier} from './portable-unicode-identifier-v1.mjs';
 // Versioned, JSON-safe Oreslang scalar IR for the experimental JS backend.
 // This contract is intentionally narrower than Oreslang's eventual shared typed IR.
 export const SCALAR_IR_VERSION = 1;
@@ -11,7 +13,6 @@ export class ScalarIRError extends Error {
   }
 }
 const fail = message => { throw new ScalarIRError(message); };
-const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const decimal = /^(?:0|[1-9][0-9]*|-[1-9][0-9]*)$/;
 const MAX_FN = 512;
 const MAX_PARAMS = 128;
@@ -28,37 +29,27 @@ function record(value, fields, context) {
   if (keys.length !== fields.length || keys.some(k => typeof k !== 'string' || !fields.includes(k))) {
     fail(context + ': unexpected or missing field');
   }
-  // Consume descriptor data, not later property reads. A Proxy can report a
-  // valid descriptor while its get trap returns a different (unsafe) value.
-  const snapshot = Object.create(null);
   for (const key of fields) {
     const desc = Object.getOwnPropertyDescriptor(value, key);
     if (!desc || !Object.hasOwn(desc, 'value')) fail(context + ': accessor or missing field ' + key);
-    snapshot[key] = desc.value;
   }
-  return snapshot;
 }
 function name(value, context) {
-  if (typeof value !== 'string' || value.length > 128 || !identifier.test(value)) fail(context + ': invalid identifier');
+  if (typeof value !== 'string' || value.length > 128 || !isIdentifier(value)) fail(context + ': invalid identifier');
   return value;
 }
 function array(value, maximum, context) {
-  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype)
-    fail(context + ': invalid array size');
-  const length = Object.getOwnPropertyDescriptor(value, 'length')?.value;
-  if (!Number.isSafeInteger(length) || length < 0 || length > maximum)
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype || value.length > maximum)
     fail(context + ': invalid array size');
   const keys = Reflect.ownKeys(value);
-  if (keys.length !== length + 1 ||
-      keys.some(k => k !== 'length' && (typeof k !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(k) || Number(k) >= length)))
+  if (keys.length !== value.length + 1 ||
+      keys.some(k => k !== 'length' && (!/^(?:0|[1-9][0-9]*)$/.test(k) || Number(k) >= value.length)))
     fail(context + ': unexpected array properties');
-  const snapshot = new Array(length);
-  for (let i = 0; i < length; i++) {
+  for (let i = 0; i < value.length; i++) {
     const desc = Object.getOwnPropertyDescriptor(value, i);
     if (!desc || !Object.hasOwn(desc, 'value')) fail(context + ': sparse or accessor array');
-    snapshot[i] = desc.value;
   }
-  return snapshot;
+  return value;
 }
 function index(value, maximum, context) {
   if (!Number.isSafeInteger(value) || Object.is(value, -0) || value < 0 || value >= maximum)
@@ -99,6 +90,10 @@ export function createScalarIR(parsedFunctions) {
         left: convert(expr.left, params, depth + 1),
         right: convert(expr.right, params, depth + 1)
       };
+      case 'entryProjection':
+        return {kind:'entryProjection', field:expr.field,
+          first:convert(expr.first,params,depth+1),
+          second:convert(expr.second,params,depth+1)};
       case 'call': {
         const target = slots.get(expr.name);
         if (target === undefined) fail('unresolved identifier ' + expr.name);
@@ -126,21 +121,23 @@ export function createScalarIR(parsedFunctions) {
 // Validate and canonicalize all externally supplied IR before code generation.
 // This is a format/type gate, NOT a sandbox for adversarial JS objects.
 export function validateScalarIR(ir) {
-  ir = record(ir, ['schemaVersion', 'dialect', 'integerModel', 'functions'], 'module');
+  ir=snapshotIRData(ir,fail);
+  record(ir, ['schemaVersion', 'dialect', 'integerModel', 'functions'], 'module');
   if (ir.schemaVersion !== SCALAR_IR_VERSION || ir.dialect !== SCALAR_IR_DIALECT ||
       ir.integerModel !== SCALAR_IR_INT_MODEL) fail('unsupported IR version/dialect/integer model');
-  const inputFunctions = array(ir.functions, MAX_FN, 'functions');
-  if (!inputFunctions.length) fail('no functions');
+  array(ir.functions, MAX_FN, 'functions');
+  if (!ir.functions.length) fail('no functions');
   const seen = new Set();
-  const headers = inputFunctions.map(fn => {
-    fn = record(fn, ['name', 'pub', 'params', 'resultType', 'body'], 'function');
+  const headers = ir.functions.map(fn => {
+    record(fn, ['name', 'pub', 'params', 'resultType', 'body'], 'function');
     const fnName = name(fn.name, 'function');
     if (seen.has(fnName)) fail('duplicate function ' + fnName);
     seen.add(fnName);
     if (typeof fn.pub !== 'boolean' || fn.resultType !== 'int') fail('invalid function signature');
-    const params = array(fn.params, MAX_PARAMS, 'parameters').map(p => name(p, 'parameter'));
+    array(fn.params, MAX_PARAMS, 'parameters');
+    const params = fn.params.map(p => name(p, 'parameter'));
     if (new Set(params).size !== params.length) fail('duplicate parameter');
-    return {name: fnName, pub: fn.pub, params, resultType: 'int', body: fn.body};
+    return {name: fnName, pub: fn.pub, params, resultType: 'int'};
   });
   let nodes = 0;
   const dependencies = headers.map(() => new Set());
@@ -153,33 +150,39 @@ export function validateScalarIR(ir) {
     if (!kind || !Object.hasOwn(kind, 'value')) fail('expression: missing or accessor kind');
     switch (kind.value) {
       case 'int':
-        expr = record(expr, ['kind', 'value'], 'int');
+        record(expr, ['kind', 'value'], 'int');
         return {kind: 'int', value: integer(expr.value)};
       case 'param':
-        expr = record(expr, ['kind', 'index'], 'parameter reference');
+        record(expr, ['kind', 'index'], 'parameter reference');
         return {kind: 'param', index: index(expr.index, headers[owner].params.length, 'parameter')};
       case 'neg':
-        expr = record(expr, ['kind', 'inner'], 'negation');
+        record(expr, ['kind', 'inner'], 'negation');
         return {kind: 'neg', inner: checkExpr(expr.inner, owner, depth + 1)};
       case 'binary':
-        expr = record(expr, ['kind', 'op', 'left', 'right'], 'binary');
-        if (!['+', '-', '*', '%'].includes(expr.op)) fail('unsupported binary operator');
+        record(expr, ['kind', 'op', 'left', 'right'], 'binary');
+        if (!['+', '-', '*', '%', 'mod', '^'].includes(expr.op)) fail('unsupported binary operator');
         return {kind: 'binary', op: expr.op,
           left: checkExpr(expr.left, owner, depth + 1),
           right: checkExpr(expr.right, owner, depth + 1)};
+      case 'entryProjection':
+        record(expr, ['kind','field','first','second'], 'entry projection');
+        if (expr.field!=='key'&&expr.field!=='value') fail('invalid entry projection field');
+        return {kind:'entryProjection',field:expr.field,
+          first:checkExpr(expr.first,owner,depth+1),
+          second:checkExpr(expr.second,owner,depth+1)};
       case 'call': {
-        expr = record(expr, ['kind', 'target', 'args'], 'call');
+        record(expr, ['kind', 'target', 'args'], 'call');
         const target = index(expr.target, headers.length, 'function target');
-        const args = array(expr.args, MAX_PARAMS, 'call arguments');
-        if (args.length !== headers[target].params.length) fail('call arity mismatch');
+        array(expr.args, MAX_PARAMS, 'call arguments');
+        if (expr.args.length !== headers[target].params.length) fail('call arity mismatch');
         dependencies[owner].add(target);
-        return {kind: 'call', target, args: args.map(e => checkExpr(e, owner, depth + 1))};
+        return {kind: 'call', target, args: expr.args.map(e => checkExpr(e, owner, depth + 1))};
       }
       default: fail('unsupported expression kind');
     }
   }
   const functions = headers.map((fn, i) => ({
-    ...fn, body: checkExpr(fn.body, i)
+    ...fn, body: checkExpr(ir.functions[i].body, i)
   }));
   // This subset has only eager return expressions, so any reachable call cycle
   // is unconditionally nonterminating. General Oreslang recursion is not banned.
