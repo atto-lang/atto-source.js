@@ -1,0 +1,28 @@
+# AttoIndex facts-v1 declaration pilot
+
+Run `node bin/oreslang-jsc.mjs --index-facts-v1 SOURCE LOGICAL.atto`.
+The logical path must be relative, ASCII and canonical. The CLI admits
+bounded regular UTF-8 files without a BOM and publishes JSONL only after
+the compiler accepts the unit. No artifact is written by this command.
+The existing static-facts-v0 and ordinary compile routes remain separate.
+
+The opt-in projection uses the checked integer scalar IR from the normal
+compiler pipeline. It rejects module identity erasure, RawPointer source
+rewriting and nominal/synthesized method declarations. Function and ordered
+parameter identities are actual compiler-resolved metadata; all functions
+are explicitly partial and have unknown positions. Boolean parameters,
+body facts, ownership, effects, source spans and other profiles are not
+claimed. Source SHA-256 binds the admitted UTF-8 bytes, not compiler
+attestation. This is a host-only pilot, not proof of native AOT or zero GC.
+
+`node --test tests/index-declarations-v1.test.mjs` exercises the portable
+integer scalar-chain corpus, ordered parameters, ESM byte stability,
+invalid inputs and the real CLI. The scalar-chain fixture is independently
+authored and shared with the Rust/Java/LLVM producer tests. Its expected
+source digest is 0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6.
+
+Component evidence: 23 checks passed at source commit 7b5d218 using actual
+compiler/exporter module bodies in a V8 isolate with a static import/export
+adapter and independent UTF-8/SHA-256 implementations. The generated scalar
+guest returned 22. This did not execute native Node module loading, filesystem
+CLI or the full test suite. No release or cross-backend qualification claim.
