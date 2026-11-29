@@ -10,14 +10,14 @@ function matrix(decl){
     const action={read:"",mutate:"p.add(2);",rebind:"p=Cell(42);",mutate_seed:"seed.add(1);"}[op];
     const source=decl+"pub fnc main():int { val mut seed=Cell(40); "+binding+" p="+initializer+"; "+action+" return p.read()*100+seed.read(); }";
     const writable=binding.endsWith(" mut");
-    const error=op==="rebind"?(writable?"expected .":"immutable receiver"):op==="mutate"&&!writable?"immutable receiver":null;
-    const result=op==="mutate"?4240:op==="mutate_seed"?4041:4040;
+    const error=op==="rebind"&&!binding.startsWith("let")?"immutable or unknown binding":op==="mutate"&&!writable?"immutable receiver":null;
+    const result=op==="mutate"||op==="rebind"?4240:op==="mutate_seed"?4041:4040;
     rows.push({source,error,result,label:[binding,initializer,op].join(" / ")});
   }
   return rows;
 }
 let sequence=0;
-test('bounded fixed-binding compiler-to-guest differential matrix',async()=>{
+test('bounded four-mode compiler-to-guest differential matrix',async()=>{
   let pass=0,reject=0;
   for(const c of matrix(decl)){
     if(c.error){assert.throws(()=>compileAttachedStruct(c.source),e=>e.message.includes('E_ATTACHED_STRUCT: '+c.error),c.label);reject++;continue;}
@@ -27,5 +27,5 @@ test('bounded fixed-binding compiler-to-guest differential matrix',async()=>{
     assert.equal(guest.main(),BigInt(c.result),c.label);
     pass++;
   }
-  assert.deepEqual({pass,reject},{"pass":40,"reject":24});
+  assert.deepEqual({pass,reject},{"pass":48,"reject":16});
 });
