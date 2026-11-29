@@ -64,3 +64,20 @@ test('explicit nested products compile and execute scalar ESM',async()=>{
 test('explicit product type and projection boundaries fail closed',()=>{
  for(const b of negative)assert.throws(()=>compileToIR(source(b)),e=>e.name==='CompileError',b);
 });
+
+test('nested static type identity preserves field order independence and zero-width kinds',async()=>{
+ const kinds=[["(.)","(.)"],[".()","(||)"],[".(.)","(| (.) |)"],[".{}","{||}"],[".(42)","(|42|)"],["42","42"],["true","true"]];
+ let good=0,bad=0;
+ for(let i=0;i<kinds.length;i++)for(let j=0;j<kinds.length;j++)
+  for(let k=0;k<kinds.length;k++)for(let l=0;l<kinds.length;l++){
+   const body='const Record<infer T> a={|x='+kinds[i][0]+',y='+kinds[j][0]+'|};const Record<T> b=.{y:'+kinds[l][1]+',x:'+kinds[k][1]+'};return 42;';
+   if(i===k&&j===l){
+    const js=compileIR(compileToIR(source(body)));
+    const m=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    assert.equal(m.main(40n),42n);good++;
+   }else{
+    assert.throws(()=>compileToIR(source(body)),e=>e.name==='CompileError'&&e.message.includes('E_TYPE_MISMATCH'));bad++;
+   }
+  }
+ assert.equal(good,49);assert.equal(bad,2352);
+});
