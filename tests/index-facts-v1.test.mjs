@@ -21,7 +21,8 @@ test('actual scalar compiler: common declaration corpus and exact byte identity'
   assert.deepEqual(rows.filter(r=>r.kind==='binding').map(r=>[r.id,r.param_index,r.type]),[
     ['increment/1#input@0',0,'int'],['twice/1#input@0',0,'int']]);
   assert.ok(rows.filter(r=>r.kind==='function').every(r=>r.coverage==='partial'&&r.gaps.length&&r.line===0));
-  assert.ok(rows.every(r=>['function','binding'].includes(r.kind)));
+  assert.ok(rows.filter(r=>r.fn==='main/0').length===0,'nested call emits no provisional body facts');
+  assert.ok(rows.some(r=>r.kind==='flow'&&r.fn==='increment/1'&&r.src==='increment/1#input@0'&&r.dst==='increment/1#return'&&r.rel==='DERIVED_FROM'));
   assert.equal(indexFactsV1(source,'src/scalar_chain.atto'),text);
   assert.equal(compileAttoScalarV1(source),before);
 });
@@ -99,4 +100,28 @@ test('quartet int_order fixture preserves parameter ordinal and ordinary emissio
   ]);
   assert.ok(rows.filter(r=>r.kind==='function').every(r=>r.coverage==='partial'&&r.rejected===null));
   assert.equal(compileAttoScalarV1(code),before);
+});
+
+test('checked direct calls preserve argument order, repeated reads and return lineage',()=>{
+  const code='fnc subtract(int a, int b): int { return a - b; }\nfnc relay(int x, int y): int { return subtract(y, x + y + x); }\nfnc main(): int { return relay(3, 8); }\n';
+  const ordinary=compileAttoScalarV1(code);
+  const rows=indexFactsV1(code,'body.atto').trim().split('\n').map(JSON.parse);
+  const call=rows.find(r=>r.kind==='call'&&r.fn==='relay/2');
+  assert.equal(call.callee,'subtract/2');
+  assert.equal(call.certainty,'EXACT');
+  assert.deepEqual(call.args,[{reads:['relay/2#y@0'],direct:true},
+    {reads:['relay/2#x@0','relay/2#y@0'],direct:false}]);
+  assert.deepEqual(rows.filter(r=>r.kind==='flow'&&r.fn==='relay/2').map(r=>[r.dst,r.src,r.rel]),[
+    ['subtract/2#param0','relay/2#y@0','PASSED_AS'],
+    ['subtract/2#param1','relay/2#x@0','PASSED_DERIVED'],
+    ['subtract/2#param1','relay/2#y@0','PASSED_DERIVED'],
+    ['relay/2#return','subtract/2#return','RETURNED_FROM']]);
+  assert.equal(rows.filter(r=>r.kind==='ref'&&r.fn==='relay/2').length,4);
+  assert.equal(compileAttoScalarV1(code),ordinary);
+});
+test('unsupported nested call does not leak prior provisional reads',()=>{
+  const code='fnc f(int a,int b):int{return a-b;} fnc g(int x):int{return f(x,f(x,1));} fnc main():int{return g(4);}';
+  const rows=indexFactsV1(code,'body.atto').trim().split('\n').map(JSON.parse);
+  assert.ok(rows.find(r=>r.kind==='function'&&r.id==='g/1').gaps.includes('body-not-exported'));
+  assert.ok(rows.filter(r=>r.fn==='g/1').every(r=>r.kind==='binding'));
 });

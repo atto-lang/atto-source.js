@@ -1,6 +1,7 @@
 // Host-only declaration projection from the actual validated Atto scalar IR.
 // No source scanning for declarations and no guest execution or runtime dependency.
 import {createHash} from 'node:crypto';
+import {projectBody} from './index-scalar-body-v1.mjs';
 import {validIndexUnitPath} from './index-unit-path-v1.mjs';
 import {compileToAttoScalarIRV1,compileProgramIRV2,tokenizeCountedProfileSource} from './program-v2.mjs';
 
@@ -23,7 +24,7 @@ export function indexFactsV1(source,unit){
   const records=[{
     kind:'unit',schema:'atto-index-facts-v1',unit,
     source_sha256:createHash('sha256').update(source,'utf8').digest('hex'),
-    compiler:'atto-source.js',compiler_version:'js-scalar-declarations-v1',
+    compiler:'atto-source.js',compiler_version:'js-scalar-body-v1',
     compiler_git_sha:null,outcome:'accepted',diagnostic:null,precision:'none',
     lines:source.length?source.split('\n').length-(source.endsWith('\n')?1:0):0
   }];
@@ -38,14 +39,16 @@ export function indexFactsV1(source,unit){
     const id=name+'/'+params.length;
     if(ids.has(id))throw Error('ambiguous callable identity');
     ids.add(id);
+    const body=projectBody(fn,ir.functions);
     records.push({kind:'function',id,qname:name,arity:params.length,owner:'top',
       ret:'int',suspends:false,line:0,col:0,end_line:0,coverage:'partial',
-      gaps:['body-not-exported','spans-not-exported'],rejected:null});
+      gaps:body===null?['body-not-exported','spans-not-exported']:['body-profile-limited','spans-not-exported'],rejected:null});
     for(let i=0;i<params.length;i++){
       const p=params[i];
       records.push({kind:'binding',id:id+'#'+p+'@0',fn:id,name:p,type:'int',
         mutable:false,role:'param',param_index:i,line:0,col:0});
     }
+    if(body!==null)records.push(...body);
   }
   const output=records.map(r=>JSON.stringify(r)).join('\n')+'\n';
   if(Buffer.byteLength(output,'utf8')>16*1024*1024)throw Error('fact stream exceeds budget');
