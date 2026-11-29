@@ -3,7 +3,7 @@
 // alone does not establish correspondence between arbitrary source and IR.
 // This is exact-source scalar IR reuse, not a general ownership or AOT proof.
 import {createHash} from 'node:crypto';
-import {compileToIR,prepareScalarConsumer,checkedScalarProviderEntries} from './compiler.mjs';
+import {compileToIR,prepareScalarConsumer,checkedScalarProviderEntries,prepareScalarResolution} from './compiler.mjs';
 import {validateScalarIR} from './scalar-ir.mjs';
 import {emitValidated} from './scalar-emission-internal.mjs';
 import {installationDigest} from './compiler-cache-identity.node.mjs';
@@ -24,18 +24,20 @@ function readChecked(bytes,sourceDigest){
 // A single authenticated generation keeps IR and symbolic fragments together.
 function readGeneration(bytes){
  const value=parseStrictJsonReport(new TextDecoder('utf-8',{fatal:true}).decode(bytes),LIMIT,'checked fragment generation');
- if(!value||Object.keys(value).sort().join(',')!=='fragments,ir,schema,sourceDigest'||
-    value.schema!==1||typeof value.sourceDigest!=='string'||!/^[a-f0-9]{64}$/.test(value.sourceDigest)||
+ if(!value||Object.keys(value).sort().join(',')!=='context,fragments,ir,keys,schema,sourceDigest'||
+    value.schema!==2||typeof value.sourceDigest!=='string'||!/^[a-f0-9]{64}$/.test(value.sourceDigest)||
     !Array.isArray(value.fragments)||value.fragments.length>512)throw Error('E_CHECKED_IR: invalid combined generation');
  const ir=validateScalarIR(value.ir),prior=new Map();
+ const context=JSON.stringify(ir.functions.map(f=>[f.name,f.params.length]));
+ if(!Array.isArray(value.keys)||!(value.context===null&&value.keys.length===0||value.context===context&&value.keys.length===ir.functions.length&&value.keys.every(k=>k===null||typeof k==='string'&&k.length<=65536)))throw Error('E_CHECKED_IR: invalid resolution metadata');
  for(const e of value.fragments){
    if(!Array.isArray(e)||e.length!==2||typeof e[0]!=='string'||typeof e[1]!=='string'||prior.has(e[0]))
      throw Error('E_CHECKED_IR: invalid combined fragment');
    prior.set(e[0],e[1]);
  }
- if(!Buffer.from(JSON.stringify({schema:1,sourceDigest:value.sourceDigest,ir,fragments:[...prior]}),'utf8').equals(bytes))
+ if(!Buffer.from(JSON.stringify({schema:2,sourceDigest:value.sourceDigest,ir,context:value.context,keys:value.keys,fragments:[...prior]}),'utf8').equals(bytes))
    throw Error('E_CHECKED_IR: noncanonical combined generation');
- return {sourceDigest:value.sourceDigest,ir,prior};
+ return {sourceDigest:value.sourceDigest,ir,prior,context:value.context,keys:value.keys};
 }
 export function compileCachedCheckedScalarIR({root,source,owner,unit,expectedCompilerSha256,
  scope,ledgerRecord,ledgerPin,master,cold=false,metered=false,fragments=false}={}){
@@ -83,9 +85,10 @@ export function persistChecked({root,source,owner,unit,expectedCompilerSha256,
  if(fragments){
    const old=hit===null?null:readGeneration(hit);
    const exact=old!==null&&old.sourceDigest===sourceDigest;
-   const ir=exact?old.ir:entries?prepareScalarConsumer(source,entries).ir:compileToIR(source);
+   const resolution=exact?{ir:old.ir,context:old.context,keys:old.keys,resolved:0,reused:0}:prepareScalarResolution(source,entries,old);
+   const {ir,context,keys}=resolution;
    const result=emit(ir,old?.prior??new Map());
-   const bytes=Buffer.from(JSON.stringify({schema:1,sourceDigest,ir,fragments:[...nextMemo]}),'utf8');
+   const bytes=Buffer.from(JSON.stringify({schema:2,sourceDigest,ir,context,keys,fragments:[...nextMemo]}),'utf8');
    let retained=false;
    if(bytes.length<=LIMIT){
      let cacheable=true;
@@ -95,7 +98,7 @@ export function persistChecked({root,source,owner,unit,expectedCompilerSha256,
        catch(e){if(!String(e.message).startsWith('E_CACHE_BUSY:'))throw e;}
      }
    }
-   return Object.freeze({key,...result,frontendRuns:exact?0:1,checkedIRHits:exact?1:0,retained});
+   return Object.freeze({key,...result,frontendRuns:exact?0:1,checkedIRHits:exact?1:0,resolvedFunctions:resolution.resolved,reusedResolutions:resolution.reused,retained});
  }
  if(hit!==null){
    const ir=readChecked(hit,sourceDigest);

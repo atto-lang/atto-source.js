@@ -65,7 +65,10 @@ function integer(value) {
 
 // Resolve lexical parameter names and function calls into numeric references.
 // No JS identifiers from the IR are ever emitted as executable expressions.
-export function createScalarIR(parsedFunctions) {
+export function createScalarIR(parsedFunctions) { return resolveScalarIR(parsedFunctions,null,false).ir; }
+// Trusted compiler adapter only: prior is private authenticated compiler output.
+// The complete current module is still structurally validated, including cycles.
+export function resolveScalarIR(parsedFunctions,prior=null,track=true) {
   array(parsedFunctions, MAX_FN, 'functions');
   if (!parsedFunctions.length) fail('no functions');
   const slots = new Map();
@@ -74,6 +77,9 @@ export function createScalarIR(parsedFunctions) {
     if (slots.has(fnName)) fail('duplicate function ' + fnName);
     slots.set(fnName, i);
   });
+  const context=track?JSON.stringify(parsedFunctions.map(f=>[f.name,f.params.length])):null;
+  const compatible=track&&prior&&prior.context===context;
+  const keys=[];let resolved=0,reused=0;
   let nodes = 0;
   function convert(expr, params, depth = 0) {
     if (++nodes > MAX_NODES || depth > MAX_DEPTH) fail('expression limit exceeded');
@@ -107,15 +113,35 @@ export function createScalarIR(parsedFunctions) {
     schemaVersion: SCALAR_IR_VERSION,
     dialect: SCALAR_IR_DIALECT,
     integerModel: SCALAR_IR_INT_MODEL,
-    functions: parsedFunctions.map(fn => ({
-      name: fn.name,
-      pub: fn.pub,
-      params: [...fn.params],
-      resultType: 'int',
-      body: convert(fn.body, fn.params)
-    }))
+    functions: parsedFunctions.map((fn,i) => {
+      let key=null,body;
+      if(track){
+        // Parser-owned AST only; BigInt literals have an unambiguous tag.
+        // Deep or large expressions are compiled normally without memoization.
+        try{
+          const text=JSON.stringify([fn.params,fn.body],(_,v)=>typeof v==='bigint'?{integer:v.toString()}:v);
+          if(text.length<=65536)key=text;
+        }catch(e){if(!(e instanceof RangeError))throw e;}
+      }
+      if(track&&compatible&&key!==null&&prior.keys[i]===key){
+        body=prior.ir.functions[i].body;
+        // Count every reused expression towards the same module-wide bound.
+        const stack=[body];
+        while(stack.length){
+          const e=stack.pop();
+          if(++nodes>MAX_NODES)fail('expression limit exceeded');
+          if(e.kind==='neg')stack.push(e.inner);
+          else if(e.kind==='binary')stack.push(e.left,e.right);
+          else if(e.kind==='entryProjection')stack.push(e.first,e.second);
+          else if(e.kind==='call')for(const a of e.args)stack.push(a);
+        }
+        reused++;
+      }else{body=convert(fn.body,fn.params);resolved++;}
+      keys.push(key);
+      return {name:fn.name,pub:fn.pub,params:[...fn.params],resultType:'int',body};
+    })
   };
-  return validateScalarIR(ir);
+  return {ir:validateScalarIR(ir),context,keys,resolved,reused};
 }
 
 // Validate and canonicalize all externally supplied IR before code generation.

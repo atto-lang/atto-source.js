@@ -1,6 +1,6 @@
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
-import {createScalarIR} from './scalar-ir.mjs';
+import {createScalarIR,resolveScalarIR} from './scalar-ir.mjs';
 import {snapshotIRData} from './ir-data-snapshot.mjs';
 import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
@@ -1482,7 +1482,7 @@ function lowerReusableSlot(tokens,source) {
 }
 
 export function compileToIR(source) { return compileScalarSource(source,[]); }
-function compileScalarSource(source,external) {
+function compileScalarSource(source,external,resolution=null) {
   const {tokens,ownershipBang}=lex(source);
   // Reject affine Future violations at the compiler core boundary before IR.
   // Valid Future code still cannot execute in the scalar-only JS backend.
@@ -1507,7 +1507,7 @@ function compileScalarSource(source,external) {
   const parser=new Parser(tokens);
   const parsed=parser.parse();
   try {
-    const ir=createScalarIR([...external,...parsed]);
+    const ir=resolution?resolution([...external,...parsed]):createScalarIR([...external,...parsed]);
     // A JS engine's BigInt storage and allocation behavior are not statically
     // controlled by this ESM backend. Never silently accept @noalloc.
     const allocation=parser.guarantees.find(x=>x.marker==='noalloc');
@@ -1531,6 +1531,17 @@ function compileScalarSource(source,external) {
     }
     throw error;
   }
+}
+// Internal authenticated-cache adapter. Never accepts user-provided IR as
+// source authority. All lexer/parser/preflight/effect checks still execute.
+export function prepareScalarResolution(source,entries,prior){
+  let result=null;
+  const ir=compileScalarSource(source,entries?scalarProviderStubs(entries):[],parsed=>{
+    result=resolveScalarIR(parsed,prior);return result.ir;
+  });
+  // Specialized source lowering may recursively use the ordinary compiler.
+  if(!result)return {ir,context:null,keys:[],resolved:ir.functions.length,reused:0};
+  return result;
 }
 export function compileIR(input) {
   return emitValidated(input,new Map()).code;

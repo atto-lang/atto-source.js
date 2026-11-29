@@ -81,3 +81,22 @@ test('combined graph generation reuses checked IR and stable emission across res
    assert.deepEqual(counts(graph({...opts,source:edited,cold:true})),[1,0,2,0]);
  });
 });
+
+test('combined resolution memo avoids conversion on body edits, fences slot changes and verifies cycles',()=>scratch(async root=>{
+ const {compileCachedCheckedScalarIR:build}=await import('../src/compiler-checked-ir-cache.node.mjs');
+ const {compile}=await import('../src/compiler.mjs');
+ const source='fnc f(int x):int{return x+1;} fnc g(int x):int{return f(x);} pub fnc main():int{return g(41);}';
+ const opts={...base,root,source,fragments:true,expectedCompilerSha256:installationDigest('scalar')};
+ const counts=r=>[r.resolvedFunctions,r.reusedResolutions,r.emitted,r.reused];
+ const a=build(opts);assert.deepEqual(counts(a),[3,0,3,0]);assert.equal(a.retained,true);
+ const edited=source.replace('x+1','x+2');
+ const b=build({...opts,source:edited});assert.deepEqual(counts(b),[1,2,1,2]);assert.equal(b.code,compile(edited));
+ assert.equal((await load(b.code)).main(),43n);
+ const before=snap(root);
+ for(const invalid of [edited.replace('x+2','g(x)'),edited.replace('f(x)','f()'),edited.replace('x+2','unknown')]){
+   assert.throws(()=>build({...opts,source:invalid}));assert.deepEqual(snap(root),before);
+ }
+ const reordered='pub fnc main():int{return g(41);} fnc g(int x):int{return f(x);} fnc f(int x):int{return x+2;}';
+ const r=build({...opts,source:reordered});assert.deepEqual(counts(r),[3,0,0,3]);assert.equal(r.code,compile(reordered));
+ const cold=build({...opts,source:reordered,cold:true});assert.deepEqual(counts(cold),[3,0,3,0]);assert.equal(cold.code,r.code);
+}));
