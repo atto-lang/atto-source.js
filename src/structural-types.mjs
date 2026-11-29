@@ -1,3 +1,4 @@
+import {snapshotIRData} from './ir-data-snapshot.mjs';
 /**
  * Backend-independent, source-free structural type proof for Oreslang JS.
  * This is a typed-IR predicate, NOT a host-JS object-shape test or a source parser.
@@ -100,11 +101,18 @@ function eqGeneric(a, b, leftBind, rightBind) {
   const ai = leftBind.indexOf(a.name), bi = rightBind.indexOf(b.name);
   return ai >= 0 && ai === bi;
 }
-function assign(a, b, depth = 0, aBind = [], bBind = []) {
-  if (depth > MAX_DEPTH || !typedesc(a) || !typedesc(b)) return false;
+function assign(a, b, depth = 0, aBind = [], bBind = [], budget = {left:30000}) {
+  if (--budget.left < 0 || depth > MAX_DEPTH || !typedesc(a) || !typedesc(b)) return false;
   if ((typeof a === 'object' && !validCapabilityFlags(a)) ||
       (typeof b === 'object' && !validCapabilityFlags(b))) return false;
   if (primitive(a) || primitive(b)) return typeof a === 'string' && a === b;
+  // Assignment may narrow authority but must not restore write access or
+  // erase actor identity, including nested tuple/nominal/method descriptors.
+  if ((a.actor===true)!==(b.actor===true) ||
+      (a.readOnly===true && b.readOnly!==true) ||
+      (b.mutable===true && a.mutable!==true) ||
+      (a.readOnly===true && a.mutable===true) ||
+      (b.readOnly===true && b.mutable===true)) return false;
   if (a.kind === 'var' || b.kind === 'var') return eqGeneric(a, b, aBind, bBind);
   if (a.kind === 'nominal' || b.kind === 'nominal') {
     if (a.kind !== 'nominal' || b.kind !== 'nominal' || !name(a.name) || !name(b.name)) return false;
@@ -113,13 +121,13 @@ function assign(a, b, depth = 0, aBind = [], bBind = []) {
     // nominal equality is admitted until a sealed compiler hierarchy is wired.
     const nominalProof = a.name === b.name;
     return nominalProof && (a.args ?? []).every((x, i) =>
-      assign(x, b.args[i], depth + 1, aBind, bBind) && assign(b.args[i], x, depth + 1, bBind, aBind));
+      assign(x, b.args[i], depth + 1, aBind, bBind, budget) && assign(b.args[i], x, depth + 1, bBind, aBind, budget));
   }
   if (a.kind === 'tuple' || b.kind === 'tuple' || a.kind === 'fixed-array' || b.kind === 'fixed-array') {
     if (a.kind !== b.kind || !arr(a.elements) || !arr(b.elements) || a.elements.length !== b.elements.length ||
         (a.kind === 'fixed-array' && a.readOnly === true && b.readOnly !== true)) return false;
-    return a.elements.every((x, i) => assign(x, b.elements[i], depth + 1, aBind, bBind) &&
-      (a.kind !== 'fixed-array' || assign(b.elements[i], x, depth + 1, bBind, aBind)));
+    return a.elements.every((x, i) => assign(x, b.elements[i], depth + 1, aBind, bBind, budget) &&
+      (a.kind !== 'fixed-array' || assign(b.elements[i], x, depth + 1, bBind, aBind, budget)));
   }
   // Records are readonly width-compatible only when explicitly projected.
   if (!SHAPES.has(a.kind) || !SHAPES.has(b.kind)) return false;
@@ -132,11 +140,28 @@ function assign(a, b, depth = 0, aBind = [], bBind = []) {
       (!name(a.name) || a.name !== b.name)) return false;
   const af = fieldMap(a), bf = fieldMap(b);
   const am = methodsMap(a), bm = methodsMap(b);
-  if (!af || !bf || !am || !bm || af.size !== bf.size) return false;
+  if (!af || !bf || !am || !bm || af.size !== bf.size || am.size !== bm.size) return false;
   for (const [k, expected] of bf) {
     const actual = af.get(k);
     if (!actual || actual.public !== expected.public ||
-        !assign(actual.type, expected.type, depth + 1, aBind, bBind)) return false;
+        !assign(actual.type, expected.type, depth + 1, aBind, bBind, budget)) return false;
+  }
+  // Nominal metadata is not a sealed hierarchy. Compare the complete
+  // method table invariantly, including private/static/abstract descriptors.
+  for (const [key, need] of bm) {
+    const have=am.get(key);
+    if(!have || have.public!==need.public ||
+       ['static','abstract','async'].some(flag=>(have[flag]===true)!==(need[flag]===true))) return false;
+    const ag=have.generics??[], bg=need.generics??[];
+    if(ag.length!==bg.length || have.params.length!==need.params.length) return false;
+    for(let i=0;i<have.params.length;i++){
+      const x=have.params[i], y=need.params[i];
+      if((x.mutable===true)!==(y.mutable===true) ||
+         !assign(x.type,y.type,depth+1,ag,bg,budget) ||
+         !assign(y.type,x.type,depth+1,bg,ag,budget))return false;
+    }
+    if(!assign(have.result,need.result,depth+1,ag,bg,budget) ||
+       !assign(need.result,have.result,depth+1,bg,ag,budget))return false;
   }
   return true;
 }
@@ -197,13 +222,17 @@ function structural(actual, wanted, depth) {
 }
 /** Explicit readonly structural view: no host object reflection, no implicit nominal erosion. */
 export function canBorrowStructural(actualType, targetType) {
-  try { return structural(actualType, targetType, 0); } catch { return false; }
+  try { const [a,b]=proofSnapshot(actualType,targetType);return structural(a,b,0); } catch { return false; }
 }
 /** Nominal / ordinary compatibility never silently falls back to structural matching. */
 export function canAssignNominal(actualType, expectedType) {
-  try { return assign(actualType, expectedType); } catch { return false; }
+  try { const [a,b]=proofSnapshot(actualType,expectedType);return assign(a,b); } catch { return false; }
 }
 /** Generic callable signature compatibility (shared by interfaces, traits, classes). */
 export function canImplementMethod(candidateMethod, requiredMethod) {
-  try { return methodCompatible(candidateMethod, requiredMethod); } catch { return false; }
+  try { const [a,b]=proofSnapshot(candidateMethod,requiredMethod);return methodCompatible(a,b); } catch { return false; }
+}
+function proofSnapshot(a,b){
+  return snapshotIRData([a,b],message=>{throw new TypeError(message);},
+    {maxNodes:30000,maxDepth:256,requireEnumerableArrayElements:true});
 }
