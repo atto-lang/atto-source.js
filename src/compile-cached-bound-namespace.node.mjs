@@ -16,8 +16,10 @@ export function boundNamespaceCompilerClosureSha256(){
 export function compileCachedBoundNamespace({root,owner,unit,consumer,consumerManifest,providerManifest,sources,
  expectedConsumerSha256,expectedConsumerManifestSha256,expectedCompilerSha256,
  scope,ledgerRecord,ledgerPin,master,cold=false}={}){
+ if(typeof cold!=='boolean')throw Error('E_CACHE_INPUT: invalid cold flag');
  if(typeof consumer!=='string'||typeof consumerManifest!=='string'||consumer.length>65536||consumerManifest.length>65536||
     !consumer.isWellFormed()||!consumerManifest.isWellFormed()||
+    Buffer.byteLength(consumer)>65536||Buffer.byteLength(consumerManifest)>65536||
     hash(consumer)!==expectedConsumerSha256||hash(consumerManifest)!==expectedConsumerManifestSha256)
    throw Error('E_CACHE_INPUT: independently pinned consumer required');
  const secret=admitLedgerRecord(scope,ledgerRecord,ledgerPin,master);secret.fill(0);
