@@ -187,7 +187,19 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
       return Object.freeze({accepted:false,reason:'actor message id exhausted'});
     // Reject invalid payloads as errors, never classify them as capacity.
     // Snapshot before consuming message ID or byte credit.
-    const {value:snapshot,bytes}=copyOwnedValueWithBytes(value);
+    let snapshot,bytes;
+    try {({value:snapshot,bytes}=copyOwnedValueWithBytes(value));}
+    catch (error) {
+      if(closed)return Object.freeze({accepted:false,reason:'actor closed'});
+      throw error;
+    }
+    // Host proxy descriptor traps can reenter send/close during validation.
+    // Revalidate every reservation predicate before committing a receipt.
+    if(closed)return Object.freeze({accepted:false,reason:'actor closed'});
+    if(pending.size>=maxPending)
+      return Object.freeze({accepted:false,reason:'actor mailbox capacity exceeded'});
+    if(!Number.isSafeInteger(nextId))
+      return Object.freeze({accepted:false,reason:'actor message id exhausted'});
     if (bytes>maxPendingBytes-pendingBytes)
       return Object.freeze({accepted:false,reason:'actor mailbox byte capacity exceeded'});
     const id=nextId++;

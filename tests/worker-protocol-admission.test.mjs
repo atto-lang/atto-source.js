@@ -241,3 +241,32 @@ test('reentrant protocol getter revokes readiness and pending receipts',async()=
  await Promise.all([ready,pending]);assert.equal(actor.pending,0);assert.equal(actor.pendingBytes,0);
  await actor.close();assert.equal(worker.terminated,1);
 });
+
+test('reentrant host proxy cannot reserve a receipt after terminal shutdown',async()=>{
+ const worker=new StubNodeWorker(),actor=client(worker);
+ worker.frame('ready');await actor.ready;
+ const input=new Proxy({args:[40n,2n]},{ownKeys(target){
+  worker.emit('error',new Error('terminal during snapshot'));return Reflect.ownKeys(target);
+ }});
+ const attempt=actor.tryRequest(input);
+ assert.equal(attempt.accepted,false);assert.equal(attempt.reason,'actor closed');
+ assert.equal(actor.pending,0);assert.equal(actor.pendingBytes,0);
+ await actor.close();assert.equal(worker.terminated,1);
+});
+test('reentrant host proxy cannot overbook mailbox slots',async()=>{
+ const worker=new StubNodeWorker(),actor=client(worker);
+ worker.frame('ready');await actor.ready;
+ const nested=[];
+ const input=new Proxy({args:[40n,2n]},{ownKeys(target){
+  if(nested.length===0){nested.push(actor.tryRequest({args:[1n,2n]}));nested.push(actor.tryRequest({args:[3n,4n]}));}
+  return Reflect.ownKeys(target);
+ }});
+ let error=null,attempt;
+ try{attempt=actor.tryRequest(input);}catch(e){error=e;}
+ assert.equal(nested.length,2);
+ assert.equal(nested.every(x=>x.accepted),true);
+ assert.equal(actor.pending,2);
+ if(!error)assert.equal(attempt.accepted,false);
+ const receipts=nested.map(x=>assert.rejects(x.completion,/actor closed/));
+ await actor.close();await Promise.all(receipts);assert.equal(actor.pending,0);assert.equal(actor.pendingBytes,0);
+});
