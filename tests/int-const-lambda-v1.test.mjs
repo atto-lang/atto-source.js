@@ -278,3 +278,26 @@ test('explicit scalar result annotation cannot be erased or treated as a cast', 
     '|int x| -> int { return; };'
   ]) assert.throws(() => compile(local(head)), /error:/, head);
 });
+
+
+test('plain const and const fnc typed integer lambdas use identical checked ESM', async () => {
+  for (const head of [
+    '|int x| : int -> x + 1;',
+    '|int x| => int -> x + 1;',
+    '|int x| -> <int> x + 1;',
+    '|int x| -> (int) x + 1;',
+    '|int x| -> int { return x + 1; };'
+  ]) {
+    for (const n of [-41, -1, 0, 41, 99]) {
+      const explicit = local(head, 'return v(' + n + ');');
+      const plain = explicit.replace('const fnc v', 'const v');
+      assert.equal(compile(plain), compile(explicit), plain);
+      assert.equal(await guest(plain), BigInt(n + 1), plain);
+    }
+  }
+  for (const source of [
+    'pub fnc main(): int { const v = |int x| -> <bool> x + 1; return v(41); }',
+    'pub fnc main(): int { const v = |bool x| -> <int> x; return v(true); }',
+    'pub fnc main(): int { const v = |int x| -> (int) x + outside; return v(41); }'
+  ]) assert.throws(() => compile(source), /error:/, source);
+});
