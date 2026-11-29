@@ -1,0 +1,27 @@
+; Abstract checked actor route: invalid requests do not commit state;
+; overflow retires the current incarnation permanently. No concurrency or
+; supervisor identity proof; this is a single-route transition model.
+(set-logic QF_LIA)
+(declare-const state Int)
+(declare-const payload Int)
+(declare-const live Bool)
+(declare-const valid Bool)
+(define-fun min () Int (- 9223372036854775808))
+(define-fun max () Int 9223372036854775807)
+(define-fun fits ((n Int)) Bool (and (<= min n) (<= n max)))
+(assert (and (fits state) (fits payload)))
+(define-fun admitted () Bool (and live valid))
+(define-fun commit () Bool (and admitted (fits (+ state payload))))
+(define-fun panic () Bool (and admitted (not (fits (+ state payload)))))
+(define-fun next_state () Int (ite commit (+ state payload) state))
+(define-fun next_live () Bool (and live (not panic)))
+(push) (assert (not (fits next_state))) (check-sat) (pop)
+(push) (assert (and (not commit) (distinct next_state state))) (check-sat) (pop)
+(push) (assert (and (not live) (or commit next_live))) (check-sat) (pop)
+(push) (assert (and panic next_live)) (check-sat) (pop)
+(push) (assert (and (not valid) (or commit (distinct next_live live)))) (check-sat) (pop)
+(push) (assert (and panic (distinct next_state state))) (check-sat) (pop)
+; Non-vacuity: live success, overflow, invalid route are possible.
+(push) (assert commit) (check-sat) (pop)
+(push) (assert (and live valid (= state max) (= payload 1) panic)) (check-sat) (pop)
+(push) (assert (and live (not valid) next_live)) (check-sat) (pop)
