@@ -963,6 +963,10 @@ class Parser {
           this.i++;this.expect(')');this.expect(';');
           statements.push({kind:'effect',body:{kind:'guestEffect',effect,message:literal.value}});
         }
+      } else if(this.peek().value==='switch'||(this.peek().value==='do'&&this.tokens[this.i+1]?.value==='switch')){
+        const explicit=this.eat('do');
+        this.expect('switch');
+        statements.push({kind:'scalarSwitch',body:this.scalarSwitch(explicit,depth+1)});
       } else if(this.eat('try')){
         this.expect('{');const body=this.statementSequence(['}'],depth+1);this.expect('}');
         this.expect('catch');this.expect('(');const name=this.name();this.expect(')');
@@ -1139,10 +1143,55 @@ class Parser {
     if(this.peek().kind==='eof')fail('unterminated function or conditional',this.peek(),'E_EOF');
     return statements;
   }
+  // Restricted return-terminating scalar switch. Existing expression IR
+  // preserves subject once and priority. No general fallthrough/writeback.
+  scalarSwitch(explicit,depth){
+    if(depth>64)fail('switch nesting budget exceeded',this.peek());
+    const slot='@switch:'+this.i;
+    const subject=this.expression();
+    this.expect('over');
+    const braced=this.eat('{'),end=braced?'}':'end';
+    if(!braced&&!explicit)fail('imperative switch requires do or braces',this.peek());
+    const arms=[],seen=new Set();
+    let fallback=null;
+    while(this.peek().value!==end){
+      if(this.peek().kind==='eof'||fallback||arms.length>=256)fail('switch delimiter/default/arm limit',this.peek());
+      let condition=null;
+      if(!this.eat('default')){
+        this.expect('case');
+        const start=this.i+(this.peek().value==='-'?1:0);
+        if(this.tokens[start]?.kind==='int'&&[':',','].includes(this.tokens[start+1]?.value)){
+          let count=0;
+          do{
+            const value=this.patternLiteral();
+            if(typeof value!=='string'||seen.has(value)||++count>64||seen.size>=256)fail('invalid or duplicate integer switch label',this.peek());
+            seen.add(value);
+            const test={kind:'compare',op:'==',left:{kind:'variable',name:slot},right:{kind:'int',value}};
+            condition=condition?{kind:'if',condition,yes:{kind:'bool',value:true},no:test}:test;
+          }while(this.eat(','));
+        }else{
+          condition=this.expression();
+          const scalar=e=>e.kind==='int'||e.kind==='variable'||(e.kind==='neg'&&e.inner.kind==='int');
+          if(condition.kind!=='compare'||!scalar(condition.left)||!scalar(condition.right))fail('switch predicate requires scalar comparison',this.peek());
+          condition={...condition,scalarSwitch:true};
+        }
+      }
+      this.expect(':');
+      const body=this.statementSequence(['case','default',end],depth+1);
+      if(!this.returnsOnAllPaths(body))fail('switch arm requires terminating return in this profile',this.peek());
+      const value=this.lowerStatements(body,null);
+      if(condition===null)fallback=value;
+      else arms.push({condition,value});
+    }
+    this.expect(end);this.eat(';');
+    if(!fallback||!seen.size)fail('switch requires integer case and final default',this.peek());
+    for(let i=arms.length-1;i>=0;i--)fallback={kind:'if',condition:arms[i].condition,yes:arms[i].value,no:fallback};
+    return {kind:'local',name:slot,localType:'int',init:subject,body:fallback};
+  }
   returnsOnAllPaths(stmts) {
     if(!stmts.length)return false;
     const last=stmts[stmts.length-1];
-    return last.kind==='return'||last.kind==='effect'||last.kind==='tryCatch'||
+    return last.kind==='scalarSwitch'||last.kind==='return'||last.kind==='effect'||last.kind==='tryCatch'||
       (last.kind==='branch'&&this.returnsOnAllPaths(last.yes)&&this.returnsOnAllPaths(last.no));
   }
   lowerStatements(stmts,fallback) {
@@ -1150,10 +1199,10 @@ class Parser {
     for(let i=stmts.length-1;i>=0;i--) {
       const stmt=stmts[i];
       if(i<stmts.length-1 &&
-         (stmt.kind==='return'||stmt.kind==='effect'||stmt.kind==='tryCatch' ||
+         (stmt.kind==='scalarSwitch'||stmt.kind==='return'||stmt.kind==='effect'||stmt.kind==='tryCatch' ||
           (this.returnsOnAllPaths(stmt.yes||[])&&this.returnsOnAllPaths(stmt.no||[]))))
         fail('unreachable statement after terminating return/if');
-      if(stmt.kind==='return'||stmt.kind==='effect')result=stmt.body;
+      if(stmt.kind==='scalarSwitch'||stmt.kind==='return'||stmt.kind==='effect')result=stmt.body;
       else if(stmt.kind==='conditionalReturn'){
         if(result===null)fail('RETURN_EXPLICIT_REQUIRED: conditional return needs a fallback');
         result={kind:'conditionalReturn',subject:stmt.subject,selectors:stmt.selectors,fallback:result};
@@ -2701,6 +2750,7 @@ function resolveProgram(parsed) {
         const left=resolve(expr.left,owner,depth+1,bindings);
         const right=resolve(expr.right,owner,depth+1,bindings);
         const leftType=resolvedType(left,owner),rightType=resolvedType(right,owner);
+        if(expr.scalarSwitch&&(leftType!=='int'||rightType!=='int'))fail('scalar switch comparison requires int operands');
         if(leftType==='string'||rightType==='string'){
           if(leftType!=='string'||rightType!=='string'||!['==','!='].includes(expr.op))
             fail('E_STRING_TYPE: string equality requires two typed string operands');
