@@ -6,6 +6,7 @@ import {dirname, basename, join, resolve} from 'node:path';
 import {TextDecoder} from 'node:util';
 import {compileToIR, compileIR} from './compiler.mjs';
 import {HOST_ABI} from './host-bridge.mjs';
+import {isPackageEntrypoint} from './package-entrypoint.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -51,6 +52,8 @@ export async function buildPackage({sourceFile, outputDir, target='edge-js', dec
   const exports = ir.functions.filter(fn => fn.pub).map(fn => fn.name);
   if (exports.length > 128 || new Set(exports).size !== exports.length)
     throw Error('unsupported public entrypoint count');
+  if(exports.some(name=>!isPackageEntrypoint(name)))
+    throw Error('unsupported public package entrypoint');
   const manifest = {
     schemaVersion:1, backend:'javascript', target, hostABI:HOST_ABI,
     module:'module.mjs', declaredCompilerSha,

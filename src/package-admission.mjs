@@ -5,11 +5,11 @@ import {constants} from 'node:fs';
 import {resolve, join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {HOST_ABI} from './host-bridge.mjs';
+import {isPackageEntrypoint} from './package-entrypoint.mjs';
 import {parseStrictJsonReport} from './parity-json-strict.mjs';
 
 const SHA256=/^[0-9a-f]{64}$/;
 const SHA40=/^[0-9a-f]{40}$/;
-const NAME=/^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const KEYS=[
   'schemaVersion','backend','target','hostABI','module','declaredCompilerSha',
   'sourceSha256','moduleSha256','publicEntrypoints','declaredCapabilities','provenanceNote'
@@ -61,11 +61,7 @@ function validateManifest(m){
      !Array.isArray(m.declaredCapabilities)||m.declaredCapabilities.length!==0||
      typeof m.provenanceNote!=='string'||m.provenanceNote.length>1024||
      !Array.isArray(m.publicEntrypoints)||m.publicEntrypoints.length>128||
-     m.publicEntrypoints.some(v=>typeof v!=='string'||!NAME.test(v))||
-     // No once-only initialization contract is encoded by this signed
-     // artifact schema. Treating init as an ordinary entrypoint would
-     // bypass lifecycle isolation on the trusted Node loader.
-     m.publicEntrypoints.includes('init')||
+     m.publicEntrypoints.some(v=>!isPackageEntrypoint(v))||
      new Set(m.publicEntrypoints).size!==m.publicEntrypoints.length)
     throw new PackageAdmissionError('invalid or unsupported package manifest');
 }

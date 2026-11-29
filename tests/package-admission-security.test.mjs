@@ -115,3 +115,32 @@ test('two package builders cannot both publish the same directory',async()=>{
    assert.deepEqual(await readdir(dest),['manifest.json','module.mjs']);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test('package builder rejects implicit import and lifecycle names before publication',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'atto-pkg-entrypoint-'));
+ try{
+   const source=join(dir,'source.ores');
+   for(const name of ['then','init']){
+     const dest=join(dir,name);
+     await writeFile(source,'pub fnc '+name+'():int{return 42;}');
+     await assert.rejects(buildPackage({sourceFile:source,outputDir:dest,declaredCompilerSha:SHA}),/unsupported public package entrypoint/);
+     await assert.rejects(readdir(dest),{code:'ENOENT'});
+   }
+   // These remain ordinary lexical names when not published.
+   await writeFile(source,'fnc then():int{return 42;} pub fnc main():int{return then();}');
+   const manifest=await buildPackage({sourceFile:source,outputDir:join(dir,'good'),declaredCompilerSha:SHA});
+   assert.deepEqual(manifest.publicEntrypoints,['main']);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('exact reviewed hashes do not authorize a declared then or init package export',async()=>{
+ await fixture(async({dest,manifest,expect})=>{
+   for(const name of ['then','init']){
+     const module='export function '+name+'(){return 42n;}';
+     const mutated={...manifest,publicEntrypoints:[name],moduleSha256:hash(module)};
+     const raw=JSON.stringify(mutated);
+     await writeFile(join(dest,'module.mjs'),module);
+     await writeFile(join(dest,'manifest.json'),raw);
+     await assert.rejects(readVerifiedPackage({...expect,expectedManifestSha256:hash(raw),expectedModuleSha256:hash(module)}),/invalid or unsupported package manifest/);
+   }
+ });
+});
