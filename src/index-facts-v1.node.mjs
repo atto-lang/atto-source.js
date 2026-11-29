@@ -98,3 +98,64 @@ export function indexCallGraphV1(source,unit){
   if(Buffer.byteLength(result,'utf8')>16*1024*1024)throw Error('call graph exceeds budget');
   return result;
 }
+
+
+// Canonical CFG projection of the same checked program-v2 IR used by the
+// declaration exporter. Legacy scalar-v1 wrapping arithmetic is not used.
+export function indexCfgV1(source,unit){
+  const {ir,records}=checkedIndexProjection(source,unit);
+  if(ir.functions.length>65||!ir.functions.some(f=>f.name==='main'&&f.params.length===0))
+    throw Error('unsupported CFG function inventory');
+  const names=new Set();
+  let definitions=0,uses=0;
+  for(const f of ir.functions){
+    if(names.has(f.name)||f.params.length>16)throw Error('unsupported CFG signature');
+    names.add(f.name);
+  }
+  const functions=ir.functions.map(f=>{
+    const ops=[];
+    const emit=(op,extra={},n=0)=>{
+      if(++definitions>4096||(uses+=n)>16384)throw Error('CFG document budget');
+      const id=ops.length;
+      ops.push({id,type:'int',op,...extra});
+      return id;
+    };
+    const params=f.params.map((_,i)=>emit('Argument',{integer:String(i)}));
+    function lower(e,depth=0){
+      if(depth>=128)throw Error('CFG expression depth');
+      switch(e.kind){
+        case 'int':return emit('ConstantI64',{integer:e.value});
+        case 'param':
+          if(!Number.isSafeInteger(e.index)||e.index<0||e.index>=params.length)throw Error('CFG parameter reference');
+          return params[e.index];
+        case 'neg':{
+          const right=lower(e.inner,depth+1);
+          const left=emit('ConstantI64',{integer:'0'});
+          return emit('CheckedSubtract',{left,right},2);
+        }
+        case 'binary':{
+          const opcode=new Map([['+','CheckedAdd'],['-','CheckedSubtract'],['*','CheckedMultiply'],['/','CheckedDivide']]).get(e.op);
+          if(!opcode)throw Error('unsupported CFG binary operator');
+          const left=lower(e.left,depth+1),right=lower(e.right,depth+1);
+          return emit(opcode,{left,right},2);
+        }
+        case 'call':{
+          const target=ir.functions[e.target];
+          if(!target||e.args.length!==target.params.length||e.paramOrder||e.argOrder)
+            throw Error('unsupported CFG call');
+          const args=e.args.map(a=>lower(a,depth+1));
+          return emit('Call',{target:target.name,args},args.length);
+        }
+        default:throw Error('unsupported CFG expression: '+e.kind);
+      }
+    }
+    const value=lower(f.body);
+    if(++uses>16384)throw Error('CFG use budget');
+    return {name:f.name,ret:'int',entry:'entry',params:params.map(()=> 'int'),
+      blocks:[{id:'entry',params:[],ops,term:{op:'return',value}}]};
+  });
+  const output=JSON.stringify({schema:'atto-index-scalar-cfg-v1',producer:'atto-source.js',
+    unit,source_sha256:records[0].source_sha256,scope:'normal-flow-scalar-ssa',functions})+'\n';
+  if(Buffer.byteLength(output,'utf8')>1048576)throw Error('CFG output budget');
+  return output;
+}
