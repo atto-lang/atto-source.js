@@ -1,4 +1,5 @@
 import {canBorrowStructural} from './structural-types.mjs';
+import {snapshotIRData} from './ir-data-snapshot.mjs';
 
 /**
  * Experimental, bounded typed-IR -> ESM bridge for readonly scalar-field
@@ -52,7 +53,9 @@ function literals(values,descriptors){
   return values.map((slot,i)=>{
     const type=descriptors[i].type;
     if(type==='int'){
-      if(typeof slot!=='string'||!/^\-?(?:0|[1-9][0-9]*)$/.test(slot)||slot==='-0')
+      if(typeof slot!=='string')fail('noncanonical signed i64 literal');
+      if(slot.length>20)fail('signed i64 literal out of range');
+      if(!/^\-?(?:0|[1-9][0-9]*)$/.test(slot)||slot==='-0')
         fail('noncanonical signed i64 literal');
       const n=BigInt(slot);if(n<MIN||n>MAX)fail('signed i64 literal out of range');
       return `BigInt(${JSON.stringify(slot)})`;
@@ -70,6 +73,11 @@ function literals(values,descriptors){
  * imports the existing branded structural runtime from this package.
  */
 export function compileStructuralProjectionIR(input,options={}){
+  // Consume the same descriptor values that were validated, even for Proxy
+  // inputs. Descriptor traps can execute; this is not a JS sandbox.
+  const snapshotFail=message=>fail(message.includes('accessor array')?'accessor-backed metadata array':message.includes('accessor or missing field')?'metadata accessor denied':message);
+  input=snapshotIRData(input,snapshotFail);
+  options=snapshotIRData(options,snapshotFail);
   record(options,['portable']);
   const portable=Object.hasOwn(options,'portable')?options.portable:false;
   if(typeof portable!=='boolean')fail('portable option must be boolean');
