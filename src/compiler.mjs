@@ -1118,7 +1118,12 @@ class Parser {
         field=this.scalarConsts?.get(key);
         if(!field&&kind==='Record'&&['Record','Pair'].includes(this.aggregateLocals.get(key)?.kind))
           field=this.closedCaptureValue(this.aggregateLocals.get(key),at,depth+1);
-        if(!field)throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture needs an initialized local constexpr binding',this.peek());
+        // Typed local Records already admit immutable int parameters on
+        // explicit RHS fields. A lexical capture is the same scalar slot.
+        // Never use this path for nested constexpr products or nominal types.
+        if(!field&&kind==='Record'&&allowRuntime&&depth===0&&params.includes(key))
+          field={type:'int',value:{kind:'var',name:key}};
+        if(!field)throw new CompileError('E_TYPE_INFER_AMBIGUOUS: capture needs an initialized local constexpr binding or admitted immutable parameter',this.peek());
       }else{
         // Record punctuation is independent of its delimiter. Keep nominal
         // Struct field grammar and positional Tuple grammar unchanged.
