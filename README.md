@@ -108,3 +108,7 @@ cancellation or make JavaScript Workers into a secure TenantVM.
 ## Static core import aliases
 
 The opt-in `--core-linked` profile supports canonical `atto.core/numeric` and `atto.core/numeric.atto` source imports as well as legacy `core` / `std/core`. It reuses the closed-world linker and requires explicit trusted source bytes. See [static linking](docs/JS_STATIC_CORE_LINK.md).
+
+### Checked scalar compatibility API
+
+The `./atto-scalar-v1` package entrypoint exposes `compileToAttoScalarIRV1`, `compileAttoScalarV1` and `checkAttoScalarV1`. These use the production checked scalar admission path; no separate lexer or unchecked fallback. Run `npm run test:atto-scalar-v1` for the portable arithmetic and bounded signed-i64 oracle corpus.

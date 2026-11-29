@@ -3746,7 +3746,7 @@ export function checkProgramV2(source) {
 // named Integer.rem/mod, not raw percent syntax. Other program-v2 forms remain restricted.
 // Keep this an explicit profile rather than silently changing legacy .ores
 // syntax or treating a broader JS-only feature as verified Java/LLVM parity.
-export function compileAttoScalarV1(source) {
+export function compileToAttoScalarIRV1(source) {
   const ir=compileToProgramIRV2(source);
   if(ir.sourceNamespace!==null||ir.modules.length||
      (ir.classes?.length??0)||(ir.generators?.length??0))
@@ -3772,7 +3772,10 @@ export function compileAttoScalarV1(source) {
       fail('AttoLang scalar-v1 admits only int fnc signatures');
     visit(fn.body);
   }
-  return compileProgramIRV2(ir);
+  return ir;
+}
+export function compileAttoScalarV1(source) {
+  return compileProgramIRV2(compileToAttoScalarIRV1(source));
 }
 export function checkAttoScalarV1(source) {
   compileAttoScalarV1(source);
