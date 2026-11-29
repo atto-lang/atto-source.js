@@ -278,3 +278,38 @@ test('brace-colon nested whole-value erasure',async()=>{
       }
   assert.equal(cases,96);
 });
+
+// Runtime-valued typed Record, confined to immutable scalar parameters.
+// This is scalar replacement, not a general runtime Record ABI.
+test('typed Record parameter captures erase to scalar IR and preserve runtime results',async()=>{
+  const paramSource=body=>'pub fnc main(int a,int b):int{'+body+'}';
+  const baseline=compileToIR(paramSource('return a+b;'));
+  const baseJs=compileIR(baseline);
+  const values=[0n,1n,-1n,42n,-42n,9223372036854775807n,-9223372036854775808n];
+  let executions=0;
+  for(const form of ["{:,a,b}","{:,:a,:b}","{:,a,:b}","{:,a:a,b:b}","{:a,:b}","{a:a,b:b}","(:,a,b)","(:a,:b)","(:,a:a,b:b)"]){
+    const ir=compileToIR(paramSource('const Record r='+form+';return r.a+r.b;'));
+    assert.deepEqual(ir,baseline,form);
+    const js=compileIR(ir);
+    assert.equal(js,baseJs,form);
+    const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    for(const a of values)for(const b of values){
+      // Existing provisional JS scalar arithmetic: signed i64 wrapping.
+      // This assertion is not a cross-backend checked-arithmetic contract.
+      assert.equal(mod.main(a,b),BigInt.asIntN(64,a+b),form);
+      ++executions;
+    }
+  }
+  assert.equal(executions,441);
+});
+test('runtime scalar capture does not admit aggregate escape or constexpr promotion',()=>{
+  for(const body of [
+    'const Record r={:,missing};return 0;',
+    'const Record r={:,a,:a};return 0;',
+    'const r={:,a};return 0;',
+    'const Record r={:,a};const s={:,r};return 0;',
+    'const Record r={:,a};const s={...r};return 0;',
+    'const Record r={:,a};return r;'
+  ]) assert.throws(()=>compileToIR('pub fnc main(int a,int b):int{'+body+'}'),
+    e=>e.name==='CompileError',body);
+});
