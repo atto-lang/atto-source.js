@@ -14,9 +14,8 @@ export function installWorkerActorEndpoint({subscribe,post}) {
     throw new TypeError('invalid actor endpoint transport');
   let initializing=false,initialized=false,terminal=false,receive=null;
   let processing=false,inFlight=0,inFlightBytes=0,lastId=0,maxPending=0,maxPendingBytes=0;
-  // Guard synchronous custom-transport recursion before it can dispatch guest work.
-  let handlingInbound=false;
   const queue=[];
+  let receivingFrame=false;
   const reply=frame=>post({protocol:PROTOCOL,...frame});
   function fail(reason){
     if(terminal)return;
@@ -68,40 +67,48 @@ export function installWorkerActorEndpoint({subscribe,post}) {
     }finally{processing=false;}
   }
   subscribe(frame=>{
-    if(terminal)return;
-    if(handlingInbound){fail('reentrant actor frame');return;}
-    handlingInbound=true;
+    // Real Worker transports clone frames, but injected host adapters may
+    // synchronously reenter through accessor-backed properties.
+    if(receivingFrame){fail('reentrant actor frame');return;}
+    receivingFrame=true;
     try {
     if(terminal)return;
-    if(!frame||typeof frame!=='object'||frame.protocol!==PROTOCOL){
+    if(!frame||typeof frame!=='object'){
       fail('invalid actor frame');return;
     }
-    // A custom transport may pass accessor-backed frames instead of a
-    // structured clone. Never re-read mutable control fields after admission.
+    const protocol=frame.protocol;
+    if(terminal)return;
     const kind=frame.kind;
-    if(kind!=='init'&&kind!=='deliver'){
+    if(terminal)return;
+    if(protocol!==PROTOCOL||!['init','deliver'].includes(kind)){
       fail('invalid actor frame');return;
     }
     if(kind==='init'){
       if(initializing||initialized){fail('duplicate initialization');return;}
       initializing=true;
-      const moduleUrl=frame.moduleUrl,exportName=frame.exportName,mode=frame.mode;
-      const requestedMaxPending=frame.maxPending,requestedMaxPendingBytes=frame.maxPendingBytes;
+      const moduleUrl=frame.moduleUrl;
+      if(terminal)return;
+      const exportName=frame.exportName;
+      if(terminal)return;
+      const mode=frame.mode;
+      if(terminal)return;
+      const pendingLimit=frame.maxPending;
+      if(terminal)return;
+      const pendingByteLimit=frame.maxPendingBytes;
+      if(terminal)return;
       if(typeof moduleUrl!=='string'||!moduleUrl||
          typeof exportName!=='string'||
          !/^[A-Za-z_][A-Za-z0-9_]*$/.test(exportName)||
          !['handler','call'].includes(mode)||
-         !Number.isSafeInteger(requestedMaxPending)||
-         requestedMaxPending<1||requestedMaxPending>65536||
-         !Number.isSafeInteger(requestedMaxPendingBytes)||
-         requestedMaxPendingBytes<1||
-         requestedMaxPendingBytes>MAX_CONFIGURED_PENDING_BYTES){
+         !Number.isSafeInteger(pendingLimit)||
+         pendingLimit<1||pendingLimit>65536||
+         !Number.isSafeInteger(pendingByteLimit)||
+         pendingByteLimit<1||
+         pendingByteLimit>MAX_CONFIGURED_PENDING_BYTES){
         fail('invalid actor module descriptor');return;
       }
-      // An accessor may synchronously reenter and terminally revoke this session.
-      if(terminal)return;
-      maxPending=requestedMaxPending;
-      maxPendingBytes=requestedMaxPendingBytes;
+      maxPending=pendingLimit;
+      maxPendingBytes=pendingByteLimit;
       void (async()=>{
         try{
           const module=await import(moduleUrl);
@@ -124,33 +131,36 @@ export function installWorkerActorEndpoint({subscribe,post}) {
       })();
       return;
     }
-    // Preserve premature/invalid-id short-circuiting: a malformed frame
-    // must not evaluate unrelated accessor-backed control properties.
+    // Bind the control identity once. Re-reading a getter here could validate
+    // one ID, advance lastId using another, then reply to a third receipt.
     if(!initialized){fail('invalid or premature delivery');return;}
     const id=frame.id;
-    if(!Number.isSafeInteger(id)||id<=lastId){
-      fail('invalid or premature delivery');return;
-    }
-    const wantsReply=frame.reply;
-    if(typeof wantsReply!=='boolean'){
+    if(terminal)return;
+    if(!Number.isSafeInteger(id)||id<=lastId){fail('invalid or premature delivery');return;}
+    const replyRequested=frame.reply;
+    if(terminal)return;
+    if(typeof replyRequested!=='boolean'){
       fail('invalid or premature delivery');return;
     }
     // Includes the one currently executing turn, not only the queued frames.
     if(inFlight>=maxPending){fail('actor mailbox capacity exceeded');return;}
     let snapshot,bytes;
-    try{({value:snapshot,bytes}=copyOwnedValueWithBytes(frame.value));}
+    try{
+      const payload=frame.value;
+      if(terminal)return;
+      ({value:snapshot,bytes}=copyOwnedValueWithBytes(payload));
+    }
     catch{fail('invalid actor delivery payload');return;}
+    if(terminal)return;
     if(bytes>maxPendingBytes-inFlightBytes){
       fail('actor mailbox byte capacity exceeded');return;
     }
-    // Reentrancy during value snapshot must not commit abandoned reservations.
-    if(terminal)return;
     lastId=id;
     inFlight++;
     inFlightBytes+=bytes;
-    queue.push({id,reply:wantsReply,value:snapshot,bytes});
+    queue.push({id,reply:replyRequested,value:snapshot,bytes});
     void drain();
     } catch {fail('invalid actor frame');}
-    finally {handlingInbound=false;}
+    finally {receivingFrame=false;}
   });
 }

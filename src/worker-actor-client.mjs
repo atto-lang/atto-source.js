@@ -8,9 +8,14 @@ const errorText = error => {
 };
 const DEFAULT_MAX_PENDING_BYTES=32*1024*1024;
 const MAX_CONFIGURED_PENDING_BYTES=256*1024*1024;
+// Single Worker per actor: fail closed on unsupported scheduling authority.
 const UNSUPPORTED_PLACEMENT_KEYS = Object.freeze([
   'placement','cpuAffinity','maxParallelTurns',
-  'accelerator','gpuDeviceId','maxGpuInFlight'
+  'accelerator','gpuDeviceId','maxGpuInFlight',
+  'maxParallelism','max_parallelism','minParallelism','min_parallelism',
+  'poolSize','pool_size','pool','threadPool','threadPolicy',
+  'affinity','threadAffinity','pinnedWorker','dedicatedWorker',
+  'schedule','actor_schedule','actorSchedule'
 ]);
 
 export function rejectUnsupportedWorkerPlacement(options) {
@@ -19,7 +24,9 @@ export function rejectUnsupportedWorkerPlacement(options) {
   for (const key of UNSUPPORTED_PLACEMENT_KEYS) {
     if (Object.prototype.hasOwnProperty.call(options,key)) {
       throw new TypeError(
-        'JavaScript Worker backend cannot guarantee CPU/GPU placement: ' + key);
+        (['placement','cpuAffinity','maxParallelTurns','accelerator','gpuDeviceId','maxGpuInFlight'].includes(key)
+          ? 'JavaScript Worker backend cannot guarantee CPU/GPU placement: '
+          : 'JavaScript Worker backend cannot guarantee elastic actor scheduling: ') + key);
     }
   }
 }
@@ -79,17 +86,16 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
   }
   function onFrame(frame) {
     if (closed) return;
-    if (!frame || typeof frame !== 'object' || frame.protocol !== PROTOCOL) {
-      failProtocol('invalid actor frame');return;
-    }
-    // Accessor-backed test transports can mutate control properties between
-    // reads. Snapshot each protocol discriminator once before branching.
-    const kind=frame.kind;
-    if (!['ready','fatal','result'].includes(kind)) {
+    // Snapshot kind once: accessor-backed test transports can mutate control
+    // properties between reads; never validate one kind and execute another.
+    const kind = frame && typeof frame === 'object' ? frame.kind : undefined;
+    if (!frame || typeof frame !== 'object' || frame.protocol !== PROTOCOL ||
+        !['ready','fatal','result'].includes(kind)) {
       failProtocol('invalid actor frame');return;
     }
     if (kind === 'ready') {
       if (ready) {shutdown(new Error('duplicate actor ready'));void terminateWorker();return;}
+      if(closed)return;
       ready = true; readyResolve();
     } else if (kind === 'fatal') {
       shutdown(new Error('actor startup/protocol failure: ' + errorText(frame.error)));
@@ -101,7 +107,8 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
       const id=frame.id;
       const entry = pending.get(id);
       if (!entry) {shutdown(new Error('unexpected actor response id'));void terminateWorker();return;}
-      const ok=frame.ok;
+      // Like the response id, ok must be read exactly once before settlement.
+      const ok = frame.ok;
       if (ok === true) {
         // A Worker response is a new ownership boundary. Even trusted adapter
         // code can regress and return a SharedArrayBuffer, or a test Worker
@@ -112,6 +119,7 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
           failProtocol('invalid actor response payload');
           return;
         }
+        if(closed||pending.get(id)!==entry)return;
         release(id);
         entry.resolve(snapshot);
       } else if (ok === false) {
@@ -120,6 +128,7 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
         // outstanding promise, including this one. Releasing first would
         // orphan the promise because shutdown no longer finds its entry.
         const reason=errorText(frame.error);
+        if(closed||pending.get(id)!==entry)return;
         release(id);
         entry.reject(new Error('actor delivery failed: '+reason));
       } else {
@@ -168,21 +177,34 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
   } else throw new TypeError('Worker event interface unsupported');
   try {worker.postMessage({protocol: PROTOCOL,kind:'init',moduleUrl,exportName,mode,maxPending,maxPendingBytes});}
   catch (error) {shutdown(error);void terminateWorker();}
-  function send(value, reply) {
-    if (closed) return Promise.reject(new Error('actor closed'));
-    if (pending.size >= maxPending) return Promise.reject(new Error('actor mailbox capacity exceeded'));
-    if (!Number.isSafeInteger(nextId)) return Promise.reject(new Error('actor message id exhausted'));
-    // Take ownership at admission, not after the Worker startup handshake.
-    // This prevents callers from mutating an outstanding queued delivery.
+  // Synchronous, atomic host-side admission. Success reserves a private
+  // owned snapshot, not an actor execution or an acknowledged send.
+  function trySend(value, reply) {
+    if (closed) return Object.freeze({accepted:false,reason:'actor closed'});
+    if (pending.size >= maxPending)
+      return Object.freeze({accepted:false,reason:'actor mailbox capacity exceeded'});
+    if (!Number.isSafeInteger(nextId))
+      return Object.freeze({accepted:false,reason:'actor message id exhausted'});
+    // Reject invalid payloads as errors, never classify them as capacity.
+    // Snapshot before consuming message ID or byte credit.
     let snapshot,bytes;
-    try {
-      ({value:snapshot,bytes}=copyOwnedValueWithBytes(value));
-    } catch (error) {return Promise.reject(error);}
-    if(bytes>maxPendingBytes-pendingBytes)
-      return Promise.reject(new Error('actor mailbox byte capacity exceeded'));
-    const id = nextId++;
+    try {({value:snapshot,bytes}=copyOwnedValueWithBytes(value));}
+    catch (error) {
+      if(closed)return Object.freeze({accepted:false,reason:'actor closed'});
+      throw error;
+    }
+    // Host proxy descriptor traps can reenter send/close during validation.
+    // Revalidate every reservation predicate before committing a receipt.
+    if(closed)return Object.freeze({accepted:false,reason:'actor closed'});
+    if(pending.size>=maxPending)
+      return Object.freeze({accepted:false,reason:'actor mailbox capacity exceeded'});
+    if(!Number.isSafeInteger(nextId))
+      return Object.freeze({accepted:false,reason:'actor message id exhausted'});
+    if (bytes>maxPendingBytes-pendingBytes)
+      return Object.freeze({accepted:false,reason:'actor mailbox byte capacity exceeded'});
+    const id=nextId++;
     pendingBytes+=bytes;
-    return new Promise((resolve,reject) => {
+    const completion=new Promise((resolve,reject) => {
       pending.set(id,{resolve,reject,reply,bytes});
       void readyPromise.then(() => {
         if (!pending.has(id) || closed) return;
@@ -190,6 +212,13 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
         catch (error) {release(id);reject(error);}
       },reject);
     });
+    return Object.freeze({accepted:true,completion});
+  }
+  function send(value, reply) {
+    try {
+      const attempt=trySend(value,reply);
+      return attempt.accepted ? attempt.completion : Promise.reject(new Error(attempt.reason));
+    } catch(error) {return Promise.reject(error);}
   }
   return Object.freeze({
     get ready() {return readyPromise;},
@@ -197,6 +226,9 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
     get pendingBytes() {return pendingBytes;},
     request(value) {return send(value,true);},
     tell(value) {return send(value,false);},
+    // Explicit local admission Result. Caller must await completion on success.
+    tryRequest(value) {return trySend(value,true);},
+    tryTell(value) {return trySend(value,false);},
     async close() {shutdown(new Error('actor closed'));await terminateWorker();}
   });
 }
