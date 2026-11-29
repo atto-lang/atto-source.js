@@ -49,4 +49,5 @@ test('sparse or invalid metadata never silently hides alongside a valid construc
   ]) assert.throws(()=>planContextualMake({fields,ctors:[valid,bad]},fields),/E_ATTACHED_STRUCT/);
   const legitimateNonBijective={id:'_other',formals:[{type:'int'},{type:'bool'}],fieldParams:[0,0]};
   assert.deepEqual(planContextualMake({fields,ctors:[valid,legitimateNonBijective]},fields),{id:'_c0',order:[0,1]});
+  assert.throws(()=>planContextualMake({fields,ctors:[valid,{...legitimateNonBijective,id:valid.id}]},fields),/E_ATTACHED_STRUCT/);
 });
