@@ -155,3 +155,42 @@ export class BufferedStdioHost {
     this.#finishClose();return true;
   }
 }
+
+// Worker-local wrapper: trusted runtime supplies an opaque object for each live
+// logical execution generation. Never export raw handles to guest Wasm.
+// The caller must validate tenant/actor authority before issuing an owner.
+export class GenerationStdioHost {
+  #buffer; #owners=new Map(); #limit;
+  constructor(buffer, maxOwners=1024) {
+    if(!(buffer instanceof BufferedStdioHost))throw new TypeError('trusted buffer required');
+    this.#buffer=buffer;this.#limit=bounded(maxOwners,1024);
+  }
+  openOwner() {
+    if(this.#owners.size>=this.#limit)throw new RangeError('stdio owner quota');
+    const owner=Object.freeze(Object.create(null));
+    this.#owners.set(owner,new Set());return owner;
+  }
+  admit(owner,text) {
+    const pending=this.#owners.get(owner);
+    if(!pending)return Object.freeze({admitted:Promise.resolve(failed('STALE_OWNER')),cancel:()=>false});
+    // One unresolved admission per logical producer.
+    if(pending.size)return Object.freeze({admitted:Promise.resolve(failed('OWNER_BUSY')),cancel:()=>false});
+    const raw=this.#buffer.admit(text);
+    const token={raw,revoked:false,receipt:receipt()};
+    pending.add(token);
+    raw.admitted.then(outcome=>{
+      pending.delete(token);
+      token.receipt.resolve(token.revoked?failed('STALE_OWNER'):outcome);
+    });
+    return Object.freeze({admitted:token.receipt.promise,cancel:()=>raw.cancel()});
+  }
+  retire(owner) {
+    const pending=this.#owners.get(owner);
+    if(!pending)return false;
+    this.#owners.delete(owner);
+    for(const token of pending) {
+      token.revoked=true;token.raw.cancel();token.receipt.resolve(failed('STALE_OWNER'));
+    }
+    pending.clear();return true;
+  }
+}
