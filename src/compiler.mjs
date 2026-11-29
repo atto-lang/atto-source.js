@@ -1484,7 +1484,19 @@ function lowerReusableSlot(tokens,source) {
 }
 
 export function compileToIR(source) {
+  return checkedScalarIR(source, false);
+}
+
+// A deliberately narrower projection of actual source-root integer declarations.
+// No source rewriting, module identity erasure or synthesized method names.
+export function compileIndexDeclarationIR(source) {
+  return checkedScalarIR(source, true);
+}
+
+function checkedScalarIR(source, indexDeclarations) {
   const {tokens,ownershipBang}=lex(source);
+  if(indexDeclarations && tokens.some(t=>t.kind==='id' && ['module','RawPointer'].includes(t.value)))
+    throw new CompileError('index declarations require unrewritten root scalar source');
   // Reject affine Future violations at the compiler core boundary before IR.
   // Valid Future code still cannot execute in the scalar-only JS backend.
   preflightCoreFutureOwnership(tokens,(code,message,token)=>{throw new CompileError(code+': '+message,token);});
@@ -1505,6 +1517,8 @@ export function compileToIR(source) {
   if(suspension)throw new CompileError('E_SUSPENDS_UNSUPPORTED: scalar-v1 has no callable continuation lowering',suspension);
   const parser=new Parser(tokens);
   const parsed=parser.parse();
+  if(indexDeclarations && (parser.nominalRecords.size || parser.recordMethods.length))
+    throw new CompileError('index declarations do not admit synthesized or nominal declarations');
   try {
     const ir=createScalarIR(parsed);
     // A JS engine's BigInt storage and allocation behavior are not statically
