@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {BufferedStdioHost,boundedUtf8Bytes} from '../src/buffered-stdio-host.mjs';
+import {BufferedStdioHost,boundedUtf8Bytes,GenerationStdioHost} from '../src/buffered-stdio-host.mjs';
 function gate(){let open;const promise=new Promise(r=>{open=r;});return {promise,open};}
 test('bounded bytes include in-flight; waiters FIFO; cancellation is precommit only',async()=>{
  const entered=gate(), release=gate(), out=[];
@@ -86,4 +86,45 @@ test('fast admission retains terminal sink failure and rejects malformed or over
  assert.deepEqual(q.tryAdmitImmediate('x'),{ok:true});
  assert.equal((await q.seal()).code,'SINK_FAILURE');
  assert.equal(q.tryAdmitImmediate('x').code,'SINK_FAILURE');
+});
+
+test('retirement revokes pending producer and does not authorize new generation',async()=>{
+ const entered=gate(),release=gate(),out=[];
+ const q=new BufferedStdioHost(async s=>{entered.open();await release.promise;out.push(s);},1,8,2,8);
+ const owners=new GenerationStdioHost(q,2);
+ const a=owners.openOwner(),b=owners.openOwner();
+ assert.throws(()=>owners.openOwner(),RangeError);
+ await owners.admit(a,'A').admitted;await entered.promise;
+ const drop=owners.admit(a,'DROP');
+ assert.equal((await owners.admit(a,'busy').admitted).code,'OWNER_BUSY');
+ assert.equal(owners.retire(a),true);assert.equal((await drop.admitted).code,'STALE_OWNER');
+ assert.equal((await owners.admit(a,'bad').admitted).code,'STALE_OWNER');
+ const c=owners.openOwner();assert.notEqual(a,c);
+ const keep=owners.admit(c,'C');assert.equal(owners.retire(b),true);
+ release.open();assert.equal((await keep.admitted).ok,true);await q.seal();
+ assert.deepEqual(out,['A','C']);
+});
+test('retirement between commitment and readiness cannot publish a fresh success',async()=>{
+ const q=new BufferedStdioHost(async()=>{},1,8,2,8),owners=new GenerationStdioHost(q);
+ const a=owners.openOwner(),h=owners.admit(a,'A');
+ owners.retire(a);assert.equal((await h.admitted).code,'STALE_OWNER');assert.equal(h.cancel(),false);
+ await q.seal();
+});
+
+test('retired generation cannot consume a recycled quota slot or commit a new write',async()=>{
+ const out=[],q=new BufferedStdioHost(async s=>out.push(s),1,8,2,8);
+ const owners=new GenerationStdioHost(q,1);
+ for(let i=0;i<32;i++){
+   const owner=owners.openOwner();
+   assert.equal(owners.retire(owner),true);
+   assert.equal(owners.retire(owner),false);
+   assert.equal((await owners.admit(owner,'BAD').admitted).code,'STALE_OWNER');
+   assert.equal((await owners.admit(Object.create(null),'BAD').admitted).code,'STALE_OWNER');
+ }
+ const live=owners.openOwner();
+ assert.equal((await owners.admit(live,'OK').admitted).ok,true);
+ assert.equal(owners.retire(live),true);
+ assert.equal((await q.seal()).ok,true);
+ assert.equal((await q.quiescence).ok,true);
+ assert.deepEqual(out,['OK']);
 });

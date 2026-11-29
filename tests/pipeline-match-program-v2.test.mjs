@@ -168,3 +168,78 @@ test('bool pattern domain cannot coerce integers or fabricate exhaustiveness',()
     'pub fnc main():int { return match true over on true -> 42,on 1 -> 0,on _ -> 1 end; }'
   ])assert.throws(()=>compileProgramV2(source),/error:/,source);
 });
+
+test('owner exact mixed Pattern[] syntax preserves checked guest dispatch',async()=>{
+  const prefix='const Pattern[] ps = [on 5, is int]; ';
+  for(const subject of ['5','7']){
+    const src=prefix+'pub fnc main():int { return match '+subject+' over in ps -> 42 end; }';
+    assert.equal((await load(src)).main(),42n);
+  }
+  assert.equal((await load(prefix+'pub fnc main():int { return match 5 over in ps when false -> 0, on _ -> 42 end; }')).main(),42n);
+  assert.equal((await load(prefix+'pub fnc main():int { return match 7 over in ps when true -> 42 end; }')).main(),42n);
+  assert.equal((await load(prefix+'pub fnc main():int { return match 5 over in ps when false -> 1 / 0, on _ -> 42 end; }')).main(),42n);
+  for(const tail of [
+    'pub fnc main():int { return match 5 over in ps when false -> 42 end; }',
+    'pub fnc main():int { return match 5 over in ps when false -> true, on _ -> 42 end; }',
+    'pub fnc main():int { return match 5 over in ps when 1 -> 42, on _ -> 0 end; }',
+    'pub fnc main():int { return match 5 over in ps when true -> 42, on _ -> 0 end; }',
+    'pub fnc main():int { return match 5 over is in ps -> 42 end; }',
+    'pub fnc main():int { return ps; }',
+    'pub fnc main():int { return match true over in ps -> 42, on _ -> 0 end; }'
+  ])assert.throws(()=>compileProgramV2(prefix+tail),/error:/,tail);
+});
+
+test('terminal imperative scalar switches execute actual generated ESM',async()=>{
+  const cases=[
+    ['do switch v over case 7, 8: return 42; case v < 5: return 17; default: return 23; end;',[42n,17n,23n]],
+    ['switch v over { case v >= 5: return 42; case 7, 8: return 0; default: return 17; }',[42n,17n,42n]]
+  ];
+  for(const [body,expected] of cases){
+    const g=await load('pub fnc classify(int v): int { '+body+' }');
+    assert.deepEqual([g.classify(7n),g.classify(4n),g.classify(5n)],expected);
+  }
+  const nested=await load('pub fnc main():int { do switch 7 over case 7: switch 8 over { case 8: return 42; default: return 0; } default: return 0; end; }');
+  assert.equal(nested.main(),42n);
+});
+test('imperative switch malformed, nonterminal and dead-arm errors fail closed',()=>{
+  for(const body of [
+    'switch v over case 7: return 42; default: return 0; end;',
+    'do switch v over case 7, 7: return 42; default: return 0; end;',
+    'do switch v over case 0, -0: return 42; default: return 0; end;',
+    'do switch v over case 7: return 42; end;',
+    'do switch v over default: return 0; case 7: return 42; end;',
+    'switch v over { case 7: return 42; default: return 0; end; }',
+    'do switch v over case 7: return 42; case v < 5, 8: return 0; default: return 0; end;',
+    'do switch v over case 7: return 42; case v < true: return 0; default: return 0; end;',
+    'do switch v over case 7: return 42; default: return true; end;',
+    'do switch v over case 7: return 42; default: return 0; end; return 0;'
+  ])assert.throws(()=>compileProgramV2('pub fnc classify(int v):int { '+body+' }'),/error:/,body);
+});
+
+test('bounded constant mask switches preserve signed membership and priority',async()=>{
+  const min=-(1n<<63n),max=(1n<<63n)-1n;
+  const groups=[-130n,-64n,-1n,0n,61n,127n,min,max-127n]
+    .map(lo=>[0n,1n,7n,31n,63n,64n,95n,127n].map(d=>lo+d));
+  groups.push([min,-128n,-64n,0n,64n,128n,256n,max]);
+  let checks=0;
+  for(const [i,labels] of groups.entries()){
+    const body='case '+labels.join(', ')+': return 42; default: return 17;';
+    const source='pub fnc classify(int v):int { '+(i%2?'switch v over { '+body+' }':'do switch v over '+body+' end;')+' }';
+    const ir=compileToProgramIRV2(source);
+    assert.equal(JSON.stringify(ir).includes('"op":">>>"'),i<8);
+    const g=await load(source),lo=labels[0],hi=labels.at(-1);
+    const probes=[...new Set([...labels,lo+2n,lo+62n,lo+65n,lo-1n,hi+1n,lo-128n,hi+128n,min,max])]
+      .filter(x=>x>=min&&x<=max);
+    for(const x of probes){
+      assert.equal(g.classify(x),labels.includes(x)?42n:17n);
+      checks++;
+    }
+  }
+  const before=await load('pub fnc classify(int v):int { do switch v over case v >= 0: return 23; case '+groups[4].join(', ')+': return 42; default: return 17; end; }');
+  assert.equal(before.classify(61n),23n); checks++;
+  const after=await load('pub fnc classify(int v):int { do switch v over case '+groups[4].join(', ')+': return 42; case v >= 0: return 23; default: return 17; end; }');
+  assert.equal(after.classify(61n),42n); checks++;
+  for(const labels of [[...groups[3],0n],[...groups[3],max+1n]])
+    assert.throws(()=>compileProgramV2('pub fnc classify(int v):int { do switch v over case '+labels.join(', ')+': return 42; default: return 17; end; }'),/error:/);
+  assert.equal(checks,143);
+});

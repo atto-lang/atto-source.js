@@ -76,3 +76,53 @@ test('stored named context slots map by schema while evaluating in source order'
  for(const body of ['const x = Scale::(offset=7,offset=5); return x.apply(7);','const x = Scale::(offset=7,5); return x.apply(7);','const x = Scale::(unknown=7,factor=5); return x.apply(7);','const x = Scale::(offset=7); return x.apply(7);','const x = Scale::(offset=true,factor=5); return x.apply(7);','const x = Scale::(offset=7,factor=5); set x = 2; return x.apply(7);'])
   assert.throws(()=>compileProgramV2(multi(body)),undefined,body);
 });
+
+test('named context failure precedes ordinary argument and preserves lexical order',async()=>{
+  const prefix='let zero = 0; let maximum = 9223372036854775807; let one = 1; ';
+  const cases=[
+    ['return Scale::(offset=maximum + one,factor=1 / zero).apply(7);','integer_overflow'],
+    ['return Scale::(factor=1 / zero,offset=maximum + one).apply(7);','division_by_zero'],
+    ['const x = Scale::(offset=maximum + one,factor=1 / zero); return x.apply(7);','integer_overflow'],
+    ['const x = Scale::(factor=1 / zero,offset=maximum + one); return x.apply(7);','division_by_zero'],
+    ['return Scale::(offset=maximum + one,factor=5).apply(1 / zero);','integer_overflow']
+  ];
+  for(const [body,code] of cases){
+    const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(multi(prefix+body))));
+    assert.throws(()=>mod.main(),error=>error.code===code,body);
+  }
+});
+
+test('scalar profile excludes contextual construction member names',()=>{
+  for(const name of ['new','make']){
+    const src=source('return Scale::(6).apply(7);').replace('fnc apply::','fnc '+name+'::').replace('.apply(','.'+name+'(');
+    assert.throws(()=>compileProgramV2(src),undefined,src);
+  }
+});
+
+test('context and invocation traps preserve source evaluation order',async()=>{
+  const overflow='(9223372036854775807 + 1)', zero='(1 / 0)';
+  const cases=[
+    [multi('return Scale::(offset='+zero+',factor='+overflow+').apply(7);'),'division_by_zero'],
+    [multi('return Scale::(offset='+overflow+',factor='+zero+').apply(7);'),'integer_overflow'],
+    [multi('const x = Scale::(offset='+zero+',factor='+overflow+'); return x.apply(7);'),'division_by_zero'],
+    [multi('return Scale::(offset='+overflow+',factor=5).apply('+zero+');'),'integer_overflow']
+  ];
+  for(const [src,code] of cases){
+    const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(src)));
+    assert.throws(()=>mod.main(),e=>e.code===code,src);
+  }
+});
+test('bounded context arity and named permutation budget match Rust frontends',async()=>{
+  const names=['a','b','c','d'];
+  const permutations=xs=>xs.length===0?[[]]:xs.flatMap((x,i)=>permutations(xs.filter((_,j)=>j!==i)).map(p=>[x,...p]));
+  const calls=permutations(names).map(p=>'Scale::('+p.map(k=>k+'=1').join(',')+').apply(1)');
+  const make=n=>source('return '+calls.slice(0,n).join(' + ')+';',names.map(k=>'int '+k).join(','),'a+b+c+d+value');
+  const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(make(16))));
+  assert.equal(mod.main(),80n);
+  assert.throws(()=>compileProgramV2(make(17)),/named invocation permutation budget/);
+  const eight=Array.from({length:8},(_,i)=>'int c'+i).join(',');
+  const nine=eight+',int c8';
+  assert.doesNotThrow(()=>compileProgramV2(source('return Scale::(1,1,1,1,1,1,1,1).apply(40);',eight,'c0+c7+value')));
+  assert.throws(()=>compileProgramV2(source('return Scale::(1,1,1,1,1,1,1,1,1).apply(40);',nine,'c0+c7+value')));
+  assert.throws(()=>compileProgramV2(source('return Scale::(1,1,1,1,1,1,1,1,1).apply(40);',eight,'c0+c7+value')));
+});

@@ -292,6 +292,7 @@ function tokenize(source, scheduledFutureFormals=false) {
         const ch=identifierCharAt(source,pos);word+=ch;for(let j=0;j<ch.length;j++)advance();
       }
       if (word.length > 128) fail('identifier limit',start);
+      if (word==='unsafe') fail('E_UNSAFE_UNSUPPORTED: unsafe effects and native grants are unavailable in JS guest code',start);
       // Never parse a contextual ownership bang as a macro or ordinary call;
       // this ESM compiler lacks typechecked move/borrow/share lowering.
       if (missingBangKeywordSeparator(word, source.slice(pos)))
@@ -301,6 +302,7 @@ function tokenize(source, scheduledFutureFormals=false) {
           !(source.slice(pos+1,pos+3)==='eq' && !isIdentifierPart(identifierCharAt(source,pos+3))))
         {
           if(scheduledFutureFormals&&word==='take'){advance();word='take!';}
+          else if(word==='copy'){advance();word+='!';if(source[pos]==='!'){advance();word+='!';}}
           else fail('OWNERSHIP_BANG_BACKEND_UNSUPPORTED: typed ownership and worker transfer lowering required',start);
         }
       // Canonical bang exceptional control requires typed Error/Result and
@@ -316,10 +318,10 @@ function tokenize(source, scheduledFutureFormals=false) {
             fail('EXCEPTION_BANG_BACKEND_UNSUPPORTED: exceptional control must be a statement',start);
           advance();word+='!';
         }
-      // Reject unsupported protected containers before scalar artifacts exist.
-      if (word==='container' && result.at(-1)?.kind==='id' && result.at(-1).value==='state' &&
-          ((result.at(-2)?.kind==='id' && result.at(-2).value==='define') ||
-           (result.at(-2)?.kind==='id' && result.at(-2).value==='pub' && result.at(-3)?.kind==='id' && result.at(-3).value==='define')))
+      // Reject all unsupported protected state declarations before scalar artifacts exist.
+      if (word==='state' &&
+          ((result.at(-1)?.kind==='id' && result.at(-1).value==='define') ||
+           (result.at(-1)?.kind==='id' && result.at(-1).value==='pub' && result.at(-2)?.kind==='id' && result.at(-2).value==='define')))
         fail('STATE_CONTAINER_BACKEND_UNSUPPORTED: typed protected-state loans and native ESM lowering required',start);
       if(word==='return'&&source[pos]==='?'){
         advance();word+='?';
@@ -444,6 +446,11 @@ class Parser {
     const marker=this.peek().value;
     if(marker!=='mtd'&&marker!=='method'&&marker!=='fnc')return false;
     const next=this.tokens[this.i+1],after=this.tokens[this.i+2];
+    const prefix=next?.value==='<' || (['int','bool','void'].includes(next?.value)&&['<-','•'].includes(after?.value));
+    if(prefix){
+      if(marker==='method')fail('obsolete method introducer; use mtd',this.peek());
+      this.i++;return true;
+    }
     if(!next||next.kind!=='id'||after?.value!=='(')return false;
     const value=next.value;
     if(CLASS_METHOD_RESERVED.has(value)&&!CLASS_METHOD_CALLABLE_KEYWORDS.has(value))
@@ -652,6 +659,14 @@ class Parser {
       if(methods.length>=256)fail('method count limit',this.peek());
       const methodPub=this.eat('pub');
       this.eatMethodMarker();
+      const wrapped=this.eat('<');
+      const bare=!wrapped&&['int','bool','void'].includes(this.peek().value)&&['<-','•'].includes(this.tokens[this.i+1]?.value);
+      let prefixResult=null;
+      if(wrapped||bare){
+        prefixResult=this.eat('void')?'void':this.valueType();
+        if(wrapped)this.expect('>');
+        if(!this.eat('<-')&&!this.eat('•')&&bare)fail('missing method prefix separator',this.peek());
+      }
       const methodName=this.callableName();
       this.expect('(');
       if(this.eat('self')){
@@ -669,9 +684,11 @@ class Parser {
         } while(this.eat(','));
         this.expect(')');
       }
-      const arrow=this.eat('->');
-      if(!arrow)this.expect(':');
-      const returnType=this.eat('void')?'void':this.valueType();
+      const arrow=prefixResult===null&&this.eat('->');
+      if(prefixResult===null&&!arrow)this.expect(':');
+      const returnType=prefixResult??(this.eat('void')?'void':this.valueType());
+      if(prefixResult!==null&&[':', '->'].includes(this.peek().value))
+        fail('duplicate method return annotation',this.peek(),'E_RETURN_ANNOTATION');
       const braced=this.eat('{');
       if(!braced){
         if(!arrow)fail('colon method bodies require braces',this.peek());
@@ -772,13 +789,14 @@ class Parser {
     const requestedReturnType=this.peek().value;
     const returnFirst=['int','void','infer'].includes(requestedReturnType) &&
       ['<-','•'].includes(this.tokens[this.i+1]?.value);
-    if(!fnc&&!routine&&!returnFirst)fail('unsupported declaration',start,'E_TOPLEVEL');
+    if(!fnc&&!routine&&!returnFirst&&this.peek().value!=='<')fail('unsupported declaration',start,'E_TOPLEVEL');
     if(returnFirst){this.i+=2;}
-    const angleReturn=!returnFirst&&(fnc||routine)&&this.eat('<');
+    const angleReturn=!returnFirst&&this.eat('<');
     let angleType;
     if(angleReturn){
       angleType=this.eat('void')?'void':this.valueType(true);
       this.expect('>');
+      if(!this.eat('<-'))this.eat('•');
     }
     const kind=routine?'routine':'fnc',name=this.name();
     // The program-v2 ESM slice has no once-only, reachability-scoped
@@ -947,6 +965,10 @@ class Parser {
           this.i++;this.expect(')');this.expect(';');
           statements.push({kind:'effect',body:{kind:'guestEffect',effect,message:literal.value}});
         }
+      } else if(this.peek().value==='switch'||(this.peek().value==='do'&&this.tokens[this.i+1]?.value==='switch')){
+        const explicit=this.eat('do');
+        this.expect('switch');
+        statements.push({kind:'scalarSwitch',body:this.scalarSwitch(explicit,depth+1)});
       } else if(this.eat('try')){
         this.expect('{');const body=this.statementSequence(['}'],depth+1);this.expect('}');
         this.expect('catch');this.expect('(');const name=this.name();this.expect(')');
@@ -1123,10 +1145,81 @@ class Parser {
     if(this.peek().kind==='eof')fail('unterminated function or conditional',this.peek(),'E_EOF');
     return statements;
   }
+  // Restricted return-terminating scalar switch. Existing expression IR
+  // preserves subject once and priority. No general fallthrough/writeback.
+  scalarSwitch(explicit,depth){
+    if(depth>64)fail('switch nesting budget exceeded',this.peek());
+    const slot='@switch:'+this.i;
+    const subject=this.expression();
+    this.expect('over');
+    const braced=this.eat('{'),end=braced?'}':'end';
+    if(!braced&&!explicit)fail('imperative switch requires do or braces',this.peek());
+    const arms=[],seen=new Set();
+    let fallback=null;
+    while(this.peek().value!==end){
+      if(this.peek().kind==='eof'||fallback||arms.length>=256)fail('switch delimiter/default/arm limit',this.peek());
+      let condition=null;
+      if(!this.eat('default')){
+        this.expect('case');
+        const start=this.i+(this.peek().value==='-'?1:0);
+        if(this.tokens[start]?.kind==='int'&&[':',','].includes(this.tokens[start+1]?.value)){
+          const labels=[];
+          do{
+            const value=this.patternLiteral();
+            if(typeof value!=='string'||seen.has(value)||labels.length>=64||seen.size>=256)fail('invalid or duplicate integer switch label',this.peek());
+            seen.add(value);
+            labels.push(value);
+          }while(this.eat(','));
+          // Match the checked Rust scalar candidate: absolute low-seven-bit
+          // residues are injective inside a signed interval of width <=128.
+          // Keep the existing typed IR, local subject and ordered arm chain.
+          const values=labels.map(BigInt);
+          const lo=values.reduce((a,b)=>a<b?a:b),hi=values.reduce((a,b)=>a>b?a:b);
+          const subject=()=>({kind:'variable',name:slot});
+          const lit=v=>({kind:'int',value:v.toString()});
+          const cmp=(op,left,right)=>({kind:'compare',op,left,right,scalarSwitch:true});
+          const bin=(op,left,right)=>({kind:'binary',op,left,right});
+          const choose=(condition,yes,no)=>({kind:'if',condition,yes,no});
+          const miss=()=>({kind:'bool',value:false});
+          if(labels.length>=8&&hi-lo<128n){
+            const words=[0n,0n];
+            for(const v of values){
+              const residue=v&127n;
+              words[Number(residue>>6n)]|=1n<<(residue&63n);
+            }
+            const word=choose(cmp('==',bin('&',subject(),lit(64n)),lit(0n)),
+              lit(BigInt.asIntN(64,words[0])),lit(BigInt.asIntN(64,words[1])));
+            const shifted=bin('>>>',word,bin('&',subject(),lit(63n)));
+            const hit=cmp('==',bin('&',shifted,lit(1n)),lit(1n));
+            condition=choose(cmp('>=',subject(),lit(lo)),
+              choose(cmp('<=',subject(),lit(hi)),hit,miss()),miss());
+          }else for(const value of labels){
+            const test={kind:'compare',op:'==',left:subject(),right:{kind:'int',value}};
+            condition=condition?choose(condition,{kind:'bool',value:true},test):test;
+          }
+        }else{
+          condition=this.expression();
+          const scalar=e=>e.kind==='int'||e.kind==='variable'||(e.kind==='neg'&&e.inner.kind==='int');
+          if(condition.kind!=='compare'||!scalar(condition.left)||!scalar(condition.right))fail('switch predicate requires scalar comparison',this.peek());
+          condition={...condition,scalarSwitch:true};
+        }
+      }
+      this.expect(':');
+      const body=this.statementSequence(['case','default',end],depth+1);
+      if(!this.returnsOnAllPaths(body))fail('switch arm requires terminating return in this profile',this.peek());
+      const value=this.lowerStatements(body,null);
+      if(condition===null)fallback=value;
+      else arms.push({condition,value});
+    }
+    this.expect(end);this.eat(';');
+    if(!fallback||!seen.size)fail('switch requires integer case and final default',this.peek());
+    for(let i=arms.length-1;i>=0;i--)fallback={kind:'if',condition:arms[i].condition,yes:arms[i].value,no:fallback};
+    return {kind:'local',name:slot,localType:'int',init:subject,body:fallback};
+  }
   returnsOnAllPaths(stmts) {
     if(!stmts.length)return false;
     const last=stmts[stmts.length-1];
-    return last.kind==='return'||last.kind==='effect'||last.kind==='tryCatch'||
+    return last.kind==='scalarSwitch'||last.kind==='return'||last.kind==='effect'||last.kind==='tryCatch'||
       (last.kind==='branch'&&this.returnsOnAllPaths(last.yes)&&this.returnsOnAllPaths(last.no));
   }
   lowerStatements(stmts,fallback) {
@@ -1134,10 +1227,10 @@ class Parser {
     for(let i=stmts.length-1;i>=0;i--) {
       const stmt=stmts[i];
       if(i<stmts.length-1 &&
-         (stmt.kind==='return'||stmt.kind==='effect'||stmt.kind==='tryCatch' ||
+         (stmt.kind==='scalarSwitch'||stmt.kind==='return'||stmt.kind==='effect'||stmt.kind==='tryCatch' ||
           (this.returnsOnAllPaths(stmt.yes||[])&&this.returnsOnAllPaths(stmt.no||[]))))
         fail('unreachable statement after terminating return/if');
-      if(stmt.kind==='return'||stmt.kind==='effect')result=stmt.body;
+      if(stmt.kind==='scalarSwitch'||stmt.kind==='return'||stmt.kind==='effect')result=stmt.body;
       else if(stmt.kind==='conditionalReturn'){
         if(result===null)fail('RETURN_EXPLICIT_REQUIRED: conditional return needs a fallback');
         result={kind:'conditionalReturn',subject:stmt.subject,selectors:stmt.selectors,fallback:result};
@@ -1187,7 +1280,7 @@ class Parser {
         case 'stageSelf':add(expr.inner);break;
         case 'closedNamedStage':add(expr.input);add(expr.body);break;
         case 'tryCatch':add(expr.body);add(expr.handler);break;
-        case 'neg':case 'not':case 'trap':case 'immediateAwait':case 'intTypeTest':case 'inlineScalarTask':add(expr.inner);break;
+        case 'neg':case 'not':case 'trap':case 'scalarCopy':case 'immediateAwait':case 'intTypeTest':case 'inlineScalarTask':add(expr.inner);break;
         case 'binary':case 'compare':add(expr.left);add(expr.right);break;
         case 'closedRecur':
           for(const state of expr.states)add(state.init);
@@ -1294,7 +1387,7 @@ class Parser {
           usedClasses.add(cls.name);classes.push(cls);
           continue;
         }
-        if(this.peek().value==='fnc'||this.peek().value==='routine'||
+        if(this.peek().value==='fnc'||this.peek().value==='routine'||this.peek().value==='<'||
            (['int','void','infer'].includes(this.peek().value)&&['<-','•'].includes(this.tokens[this.i+1]?.value))){
           if(functions.length+generators.length>=512)fail('declaration budget exceeded',this.peek());
           functions.push(this.functions(null,declarationPub,declarationPrivate));
@@ -1426,6 +1519,7 @@ class Parser {
           return yes&&no&&yes.size+no.size<=128?new Set([...yes,...no]):undefined;
         }
         case 'match':{
+          if(e.arms.some(a=>a.guardFalse))fail('E_DENOTE_BOUNDARY_UNSUPPORTED: guarded match in literal callable profile');
           if(e.subjectType==='bool'||e.arms.some(a=>Array.isArray(a.value)))fail('E_DENOTE_BOUNDARY_UNSUPPORTED: grouped or bool match in literal callable profile');
           const subject=child(e.subject);
           const remaining=subject?new Set(subject):undefined;
@@ -1763,13 +1857,16 @@ class Parser {
         case 'binary':
           if(['+','-','*','/'].includes(e.op))return {kind:'binary',op:e.op,left:child(e.left),right:child(e.right)};
           break;
-        case 'match':return {kind:'match',subject:child(e.subject),arms:e.arms.map(a=>({value:a.value,body:child(a.body)}))};
+        case 'match':
+          if(e.arms.some(a=>a.guardFalse))fail('guarded match in closed named stage unsupported',at,'E_NAMED_STAGE_PROFILE');
+          return {kind:'match',subject:child(e.subject),arms:e.arms.map(a=>({value:a.value,body:child(a.body)}))};
       }
       fail('unsupported capture, call or expression in named stage',at,'E_NAMED_STAGE_PROFILE');
     };
     return {kind:'closedNamedStage',input,body:validateNamedStageBody(close(body))};
   }
   primary() {
+    if(this.eat('copy!')||this.eat('copy!!'))return {kind:'scalarCopy',inner:this.expression(30)};
     if(this.peek().kind==='id' && this.peek().value==='spawn' && this.tokens[this.i+1]?.kind==='id')
       fail('actor spawn requires typed initialization, resource admission and runtime lowering',this.peek(),'E_SPAWN_OPTIONS_UNSUPPORTED');
     if(this.peek().value==='loop'&&this.tokens[this.i+1]?.value==='('){
@@ -2095,7 +2192,7 @@ class Parser {
     let family=null,wildcard=false;
     const ended=()=>braced?this.peek().value==='}':this.peek().value==='end';
     while(!ended()&&this.peek().kind!=='eof') {
-      let tag=null, bind=null, value=null;
+      let tag=null, bind=null, value=null, resolvedTypeWildcard=false, guardFalse=false;
       const canonicalDefault=this.eat('default');
       const legacyElse=!canonicalDefault&&this.eat('else');
       if(canonicalDefault||legacyElse) {
@@ -2105,7 +2202,7 @@ class Parser {
         if(family==='adt')fail('cannot mix scalar and ADT patterns',this.peek());
         family='int';
         const resolved=this.scalarPatternArm(this.patternDescriptor());
-        tag=resolved.tag;value=resolved.value;
+        tag=resolved.tag;value=resolved.value;resolvedTypeWildcard=tag==='wildcard';
       } else {
         this.expect('on');
         const at=this.peek();
@@ -2115,7 +2212,7 @@ class Parser {
           if(family==='adt')fail('cannot mix scalar and ADT patterns',at);
           family='int';
           const resolved=this.scalarPatternArm(this.patternRef(false));
-          tag=resolved.tag;value=resolved.value;
+          tag=resolved.tag;value=resolved.value;resolvedTypeWildcard=tag==='wildcard';
         } else if(this.eat('_')){
           if(family==='adt')fail('ADT match forbids wildcard');
           family='int';tag='wildcard';
@@ -2137,11 +2234,21 @@ class Parser {
           value=this.patternLiteral();
         }
       }
+      // A type-test covering the scalar domain is not an unconditional
+      // fallback when it carries a guard. Admit only literal boolean guards
+      // on such type patterns in this profile; preserve the disabled body
+      // in checked IR so type errors cannot be erased by constant folding.
+      if(resolvedTypeWildcard&&this.eat('when')){
+        if(this.eat('false'))guardFalse=true;
+        else if(!this.eat('true'))fail('scalar type-pattern guard requires a literal bool in this profile',this.peek());
+      }
       if(tag==='wildcard'&&(this.peek().value==='when'||this.peek().value==='as'))
         fail('match default/wildcard arm cannot have a guard or binding',this.peek());
       if(wildcard)fail('unreachable arm after wildcard',this.peek());
-      if(tag==='wildcard')wildcard=true;
-      if(tag==='membership') {
+      if(tag==='wildcard'&&!guardFalse)wildcard=true;
+      if(guardFalse) {
+        // No coverage contribution from the disabled type-test arm.
+      } else if(tag==='membership') {
         // Preserve ordered semantics with one shared body. Prior literal
         // coverage may eliminate alternatives, never the whole arm.
         value=value.filter(item=>!seen.has('int:'+item));
@@ -2168,7 +2275,7 @@ class Parser {
       const separated=this.eat(',');
       if(!block&&!separated&&!ended()&&!['on','in','is','default','else'].includes(this.peek().value))
         fail('expected match arm boundary',this.peek());
-      arms.push({tag,bind,value,body});
+      arms.push({tag,bind,value,body,...(guardFalse?{guardFalse:true}:{})});
       if(arms.length>256)fail('match arm limit');
     }
     this.expect(braced?'}':'end');
@@ -2191,7 +2298,7 @@ class Parser {
       if(boolDomain||!this.literalDenotations.size)fail('scalar match requires exhaustive coverage');
       this.literalExhaustiveMatchSeen=true;
     }
-    return {kind:'match',...(boolDomain?{subjectType:'bool'}:{}),subject,arms:arms.map(arm=>({value:arm.value,body:arm.body}))};
+    return {kind:'match',...(boolDomain?{subjectType:'bool'}:{}),subject,arms:arms.map(arm=>({value:arm.value,body:arm.body,...(arm.guardFalse?{guardFalse:true}:{})}))};
   }
 }
 function resolveProgram(parsed) {
@@ -2655,6 +2762,14 @@ function resolveProgram(parsed) {
         if(!['int','bool','option<int>','result<int,int>','trapResult','trapOptionResult','trapBoolResult'].includes(operandType))fail('trap requires int, Option<int> or closed Result operand');
         return {kind:'trap',operandType,inner};
       }
+      case 'scalarCopy':{
+        const inner=resolve(expr.inner,owner,depth+1,bindings);
+        if(!['int','bool'].includes(resolvedType(inner,owner)))
+          fail('E_COPY_UNSUPPORTED_TYPE: only identity-free int and bool copies are admitted');
+        // Identity-free values preserve the original checked expression once.
+        // The final typed IR validator still checks all operand types/effects.
+        return inner;
+      }
       case 'neg':case 'not':{
         const inner=resolve(expr.inner,owner,depth+1,bindings);
         return {kind:expr.kind==='neg'&&resolvedType(inner,owner)==='float'?'floatNeg':expr.kind,inner};
@@ -2672,6 +2787,7 @@ function resolveProgram(parsed) {
         const left=resolve(expr.left,owner,depth+1,bindings);
         const right=resolve(expr.right,owner,depth+1,bindings);
         const leftType=resolvedType(left,owner),rightType=resolvedType(right,owner);
+        if(expr.scalarSwitch&&(leftType!=='int'||rightType!=='int'))fail('scalar switch comparison requires int operands');
         if(leftType==='string'||rightType==='string'){
           if(leftType!=='string'||rightType!=='string'||!['==','!='].includes(expr.op))
             fail('E_STRING_TYPE: string equality requires two typed string operands');
@@ -2814,7 +2930,7 @@ function resolveProgram(parsed) {
         if(owner.ownerKind==='method')
           fail('match inside method body unsupported in convergence slice');
         return {kind:'match',...(expr.subjectType==='bool'?{subjectType:'bool'}:{}),subject:resolve(expr.subject,owner,depth+1,bindings),
-        arms:expr.arms.map(arm=>({value:arm.value,body:resolve(arm.body,owner,depth+1,bindings)}))};
+        arms:expr.arms.map(arm=>({value:arm.value,body:resolve(arm.body,owner,depth+1,bindings),...(arm.guardFalse?{guardFalse:true}:{})}))};
       case 'adtMatch': {
         if(owner.ownerKind==='method')
           fail('ADT match inside method body unsupported in convergence slice');
@@ -3062,6 +3178,7 @@ function emitProgram(program) {
         // so no fallthrough and unmatched arm expressions stay lazy.
         const lines=['(()=>{const _subject='+emitExpr(expr.subject,depth+1)+';switch(_subject){'];
         expr.arms.forEach(arm=>{
+          if(arm.guardFalse)return; // already checked, never selected
           if(Array.isArray(arm.value)) {
             for(const value of arm.value)lines.push('case '+(typeof value==='boolean'?String(value):value+'n')+':');
           } else lines.push(arm.value===null?'default:':'case '+(typeof arm.value==='boolean'?String(arm.value):arm.value+'n')+':');

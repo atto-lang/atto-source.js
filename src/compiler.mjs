@@ -88,6 +88,7 @@ function lex(src) {
     }
     if(isIdentifierStart(identifierCharAt(src,i))){
       let s='';while(i<src.length&&isIdentifierPart(identifierCharAt(src,i))){const ch=identifierCharAt(src,i);s+=ch;for(let j=0;j<ch.length;j++)advance();}
+      if(s==='unsafe') throw new CompileError('E_UNSAFE_UNSUPPORTED: unsafe effects and native grants are unavailable in JS guest code',loc);
       // A typed Topic receiver may be a local, parameter or import. Until
       // scalar ESM owns actor/group capabilities, share! and Result lowering,
       // reject actual member publication before producing source/IR artifacts.
@@ -104,10 +105,10 @@ function lex(src) {
           src[i+1]!=='=' &&
           !(src.slice(i+1,i+3)==='eq' && !isIdentifierPart(identifierCharAt(src,i+3))))
         ownershipBang ??= loc;
-      // Reject unsupported protected containers before scalar artifacts exist.
-      if (s==='container' && out.at(-1)?.kind==='id' && out.at(-1).value==='state' &&
-          ((out.at(-2)?.kind==='id' && out.at(-2).value==='define') ||
-           (out.at(-2)?.kind==='id' && out.at(-2).value==='pub' && out.at(-3)?.kind==='id' && out.at(-3).value==='define')))
+      // Reject all unsupported protected state declarations before scalar artifacts exist.
+      if (s==='state' &&
+          ((out.at(-1)?.kind==='id' && out.at(-1).value==='define') ||
+           (out.at(-1)?.kind==='id' && out.at(-1).value==='pub' && out.at(-2)?.kind==='id' && out.at(-2).value==='define')))
         throw new CompileError('STATE_CONTAINER_BACKEND_UNSUPPORTED: typed protected-state loans and native ESM lowering required',loc);
       add('id',s==='susp'?'suspends':s,loc);
     }else if(/[0-9]/.test(src[i])){
@@ -126,6 +127,11 @@ function lex(src) {
       }
       while(i<literal.end)advance();
       add(literal.kind,literal,loc);
+    }else if(src[i]==='#'){
+      const policy=/^#(?:first|last|reject)(?![A-Za-z0-9_])/.exec(src.slice(i));
+      if(!policy||isIdentifierPart(identifierCharAt(src,i+policy[0].length)))throw new CompileError('unsupported scalar symbol',loc);
+      for(let k=0;k<policy[0].length;k++)advance();
+      add('symbol',policy[0],loc);
     }else if(src.startsWith('...',i)){add('sym','...',loc);advance();advance();advance();}
     else if(src.startsWith('->',i)||src.startsWith('<-',i)||src.startsWith('::',i)||src.startsWith(':=',i)){add('sym',src.slice(i,i+2),loc);advance();advance();}
     else if(src[i]==='%')throw new CompileError("'%' is reserved and is not AttoLang source syntax; use Integer.rem(a, b) or Integer.mod(a, b)",loc);
@@ -550,10 +556,19 @@ class Parser {
     if(typedPair){
       this.expect('=');
       const origin=this.peek(),source=this.aggregateLocals.get(this.aggregateIdentifier());
-      if(source?.kind!=='Pair'||source.fields.get('value')?.type!=='int')
+      let pair=source?.kind==='Pair'?{key:source.key,payload:source.fields.get('value')}:null;
+      if(this.match('[')){
+        const index=this.peek();
+        if(index.kind!=='int'||!/^(0|[1-9][0-9]*)$/.test(index.value))
+          throw new CompileError('E_PAIR_TYPE: static tuple index required',index);
+        this.pos++;this.expect(']');
+        const slot=source?.kind==='Tuple'?source.fields.get(index.value):null;
+        pair=slot?.type==='Pair'?slot:null;
+      }
+      if(!pair||pair.payload?.type!=='int'||typeof pair.payload.value!=='bigint')
         throw new CompileError('E_PAIR_TYPE: expected initialized Pair<int> alias',origin);
       this.expect(';');
-      this.aggregateLocals.set(name,{kind:'Pair',key:source.key,fields:new Map(source.fields)});
+      this.aggregateLocals.set(name,{kind:'Pair',key:pair.key,fields:new Map([['value',pair.payload]])});
       return;
     }
     // Name-derived Pair binding is distinct from a Record field.
@@ -561,6 +576,7 @@ class Parser {
       this.readLocalPair(name,name,at);return;
     }
     this.expect('=');
+    if(this.readClosedProduct(name,null,params,at))return;
     if(['id','string'].includes(this.peek().kind)&&this.ts[this.pos+1]?.value===':='){
       const key=this.peek().kind==='string'?this.readStaticPairKey():this.aggregateIdentifier();
       this.expect(':=');this.readLocalPair(name,key,at);return;
@@ -610,6 +626,94 @@ class Parser {
       const value=this.readAggregateScalar([],false);
       this.expect(';');this.scalarConsts.set(name,value);
     }
+  }
+  // Compiler-only closed product metadata: every admitted payload is a literal
+  // or a previously evaluated immutable scalar, never an effectful expression.
+  // No guest Pair/Record ABI or ownership operations are synthesized here.
+  readClosedProduct(name,expectedKind,params,at){
+    const receiver=this.peek();
+    const member=this.ts[this.pos+2];
+    if(receiver.kind!=='id'||this.ts[this.pos+1]?.value!=='.'||member?.kind!=='id'||
+       this.ts[this.pos+3]?.value!=='(')return false;
+    const factory=['Tuple','Record'].includes(receiver.value)&&member.value==='of';
+    const convert=['to_record','to_tuple'].includes(member.value);
+    if(!factory&&!convert)return false;
+    let kind,fields;
+    this.pos+=4;
+    const pair=(key,payload)=>({type:'Pair',key,payload});
+    const constScalar=f=>f&&((f.type==='int'&&typeof f.value==='bigint')||
+      (f.type==='bool'&&typeof f.value==='boolean')||(f.type==='string'&&f.value?.kind==='string'));
+    const namedFields=(pairs,policy)=>{
+      const result=new Map();
+      for(const p of pairs){
+        if(p?.type!=='Pair'||!constScalar(p.payload)||!isIdentifier(p.key)||p.key.length>128||AGGREGATE_RESERVED_WORDS.has(p.key)||p.key==='infer')
+          throw new CompileError('E_RECORD_KEY: closed named Pair slots required',at);
+        if(result.has(p.key)){
+          if(policy==='#reject')throw new CompileError('E_DUPLICATE_FIELD: '+p.key,at);
+          if(policy==='#first')continue;
+        }
+        result.set(p.key,p.payload);
+      }
+      return result;
+    };
+    if(factory){
+      const type=receiver.value;
+      // Reject even forward function declarations that shadow these builtin
+      // names. The bounded parser has no nominal factory-resolution fallback.
+      if(params.includes(type)||this.aggregateLocals.has(type)||this.scalarConsts.has(type)||
+         this.aggregateTypes.has(type)||this.nominalRecords.has(type)||this.ts.some((t,i)=>
+           t.kind==='id'&&t.value===type&&(['fnc','routine','class','actor','module','struct','trait','type','define','denote','import','as'].includes(this.ts[i-1]?.value))))
+        throw new CompileError('E_PRODUCT_SHADOW: factory identity not proven',receiver);
+      kind=type;
+      const pairs=[];
+      if(this.peek().value!==')')do{
+        if(pairs.length>=64)throw new CompileError('aggregate entry limit',at);
+        const token=this.peek();
+        let key,payload;
+        if(['id','string'].includes(token.kind)&&this.ts[this.pos+1]?.value===':='){
+          key=token.kind==='string'?this.readStaticPairKey():this.aggregateIdentifier();
+          this.expect(':=');payload=this.readAggregateScalar([],false);
+        }else if(token.kind==='id'){
+          const source=this.aggregateLocals.get(this.aggregateIdentifier());
+          if(source?.kind!=='Pair')
+            throw new CompileError('E_RECORD_KEY: initialized nominal Pair required',token);
+          key=source.key;payload=source.fields.get('value');
+        }else throw new CompileError('E_RECORD_KEY: named Pair entry required',token);
+        if(!constScalar(payload))throw new CompileError('E_PRODUCT_CONVERSION: constexpr scalar required',at);
+        pairs.push(pair(key,payload));
+        if(!this.match(','))break;
+        if(this.peek().value===')')break;
+      }while(true);
+      fields=kind==='Record'?namedFields(pairs,'#reject'):
+        new Map(pairs.map((p,i)=>[String(i),p]));
+    }else{
+      const source=this.aggregateLocals.get(receiver.value);
+      if(!source)throw new CompileError('E_PRODUCT_CONVERSION: closed local product required',receiver);
+      if(member.value==='to_record'){
+        kind='Record';
+        if(source.kind!=='Tuple')throw new CompileError('E_PRODUCT_CONVERSION: expected Tuple',receiver);
+        let policy='#reject';
+        if(this.peek().value!==')'){
+          this.expect('duplicates');
+          if(!this.match(':'))this.expect('=');
+          const token=this.peek();
+          if(token.kind!=='symbol'||!['#reject','#first','#last'].includes(token.value))
+            throw new CompileError('E_DUPLICATE_POLICY: expected static policy',token);
+          this.pos++;policy=token.value;
+        }
+        fields=namedFields([...source.fields.values()],policy);
+      }else{
+        kind='Tuple';
+        if(source.kind!=='Record'||[...source.fields.values()].some(f=>!constScalar(f)))
+          throw new CompileError('E_PRODUCT_CONVERSION: closed constexpr Record required',receiver);
+        fields=new Map([...source.fields].map(([key,payload],i)=>[String(i),pair(key,payload)]));
+      }
+    }
+    this.expect(')');this.expect(';');
+    if(expectedKind!==null&&expectedKind!==kind)
+      throw new CompileError('E_AGGREGATE_KIND: conversion result '+kind,at);
+    this.aggregateLocals.set(name,{kind,fields});
+    return true;
   }
   // Explicit Record keys: exact decoded strings, bounded constexpr subset.
   // No arbitrary expression evaluation or runtime key conversion in this profile.
@@ -775,6 +879,7 @@ class Parser {
     }
     if(alias!==null&&!binder&&!this.aggregateTypes.has(alias))
       throw new CompileError('E_UNKNOWN_TYPE: '+alias,at);
+    if(alias===null&&!infer&&this.scalarConsts&&this.readClosedProduct(name,kind,params,at))return;
     let base=null;
     if(kind==='Record'&&this.peek().kind==='id'&&this.ts[this.pos+1]?.value==='with'){
       base=this.readConstRecordOperand();this.expect('with');
@@ -973,6 +1078,9 @@ class Parser {
     }
     let field=aggregate.fields.get(key);
     if(!field)throw new CompileError('E_NO_FIELD: '+key,at);
+    if(aggregate.kind==='Tuple'&&field.type==='Pair'){
+      this.expect('.');this.expect('value');field=field.payload;
+    }
     let depth=0;
     while(field.type==='record'){
       if(++depth>=24)throw new CompileError('E_AGGREGATE_DEPTH: recursive projection budget',at);
@@ -1038,14 +1146,14 @@ class Parser {
       }
       const pub=visibility==='pub', writtenPrivate=visibility==='private';
       const at=this.peek();
-      const abbreviated=at.value==='int' && this.ts[this.pos+1]?.value==='<-';
+      const abbreviated=(at.value==='int' && ['<-','•'].includes(this.ts[this.pos+1]?.value)) || at.value==='<';
       if(markers.size && at.value!=='fnc' && !abbreviated)
         throw new CompileError('E_ANNOTATION: guarantee requires named callable',at);
       if(!abbreviated&&!this.match('fnc')&&!this.match('routine'))throw new CompileError('unsupported declaration',at);
       const returnFirst=this.peek().value==='int' && ['•','<-'].includes(this.ts[this.pos+1]?.value);
       if(returnFirst){this.expect('int');this.pos++;}
-      const angleReturn=!returnFirst&&!abbreviated&&this.match('<');
-      if(angleReturn){this.expect('int');this.expect('>');}
+      const angleReturn=!returnFirst&&this.match('<');
+      if(angleReturn){this.expect('int');this.expect('>');if(!this.match('<-'))this.match('•');}
       const name=this.id();if(moduleLocals.has(name)||this.nominalRecords.has(name))throw new CompileError('duplicate module binding '+name,at);
       this.expect('(');const params=[];
       if(!this.match(')')){
@@ -1056,7 +1164,7 @@ class Parser {
       // return expression. Support canonical arrow/end spellings without
       // pretending to support arbitrary statement bodies or async functions.
       let arrow=false;
-      if(angleReturn&&[':', '->'].includes(this.peek().value))
+      if((angleReturn||returnFirst)&&[':', '->'].includes(this.peek().value))
         throw new CompileError('E_RETURN_ANNOTATION: duplicate return type',this.peek());
       if(!returnFirst&&!angleReturn){
         arrow=this.match('->');
