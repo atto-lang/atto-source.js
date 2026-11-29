@@ -111,3 +111,36 @@ test('reject unsupported array shapes, indexes, escapes and resource overruns be
   for(const [body,diagnostic] of negative)
     assert.throws(()=>compileToIR(source(body)),e=>e.name==='CompileError'&&(!diagnostic||e.message.includes(diagnostic)),body);
 });
+
+test('generated static projection refinement preserves emitted scalar code',async()=>{
+  const corpus=[];
+  for(let len=1;len<=8;len++)for(let idx=0;idx<len;idx++){
+    const vals=Array.from({length:len},(_,j)=>j*37+len);
+    corpus.push([JSON.stringify(vals),'['+idx+']',vals[idx]]);
+  }
+  for(let outer=1;outer<=5;outer++)for(let inner=1;inner<=5;inner++)
+    for(let i=0;i<outer;i++)for(let j=0;j<inner;j++){
+      const vals=Array.from({length:outer},(_,k)=>Array.from({length:inner},(_,l)=>k*101+l*7+inner));
+      corpus.push([JSON.stringify(vals),'['+i+']['+j+']',vals[i][j]]);
+    }
+  assert.equal(corpus.length,261);
+  for(const [literal,index,value] of corpus){
+    const emitted=compileIR(compileToIR(source('const Record r={x:'+literal+'};return r.x'+index+';')));
+    const direct=compileIR(compileToIR(source('return '+value+';')));
+    assert.equal(emitted,direct,literal+index);
+    const m=await import('data:text/javascript;base64,'+Buffer.from(emitted).toString('base64'));
+    assert.equal(m.main(0n),BigInt(value),literal+index);
+  }
+});
+test('all admitted array widths reject exclusive bounds and non-static indices',()=>{
+  let checked=0;
+  for(let len=1;len<=64;len++){
+    const literal=JSON.stringify(Array(len).fill(1));
+    for(const index of [String(len),String(len+1),'18446744073709551616','-1','n']){
+      assert.throws(()=>compileToIR(source('const Record r={x:'+literal+'};return r.x['+index+'];')),
+        e=>e.name==='CompileError'&&/E_ARRAY_BOUNDS|E_ARRAY_INDEX/.test(e.message));
+      checked++;
+    }
+  }
+  assert.equal(checked,320);
+});
