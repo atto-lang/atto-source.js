@@ -55,3 +55,14 @@ test('persistent bound namespace actual guest, independently pinned edits and re
   console.log('BOUND_NAMESPACE_ESM|guest=42/43|local-edit-and-child-hit|zero-codegen|independent-pins|manifest-miss|clean-equivalent');
  }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+test('bound namespace cache rejects invalid flags and byte budgets before ledger admission',()=>{
+ const base={consumer:'abc',consumerManifest:'abc',expectedConsumerSha256:hash('abc'),expectedConsumerManifestSha256:hash('abc')};
+ // No ledger, root or compiler pin is supplied: rejection must be the input
+ // diagnostic, not a later error after cryptographic or filesystem work.
+ for(const cold of [null,0,1,'false',[],{},new Boolean(false)])
+  assert.throws(()=>compileCachedBoundNamespace({...base,cold}),/E_CACHE_INPUT: invalid cold flag/);
+ for(const [consumer,consumerManifest] of [['é'.repeat(32769),'a'],['a','漢'.repeat(21846)]])
+  assert.throws(()=>compileCachedBoundNamespace({consumer,consumerManifest,expectedConsumerSha256:hash(consumer),
+   expectedConsumerManifestSha256:hash(consumerManifest)}),/E_CACHE_INPUT: independently pinned consumer required/);
+});
