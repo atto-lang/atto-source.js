@@ -1,0 +1,3 @@
+# Checked Atto scalar compatibility profile
+
+The opt-in CLI `--atto-scalar-v1` and package `./atto-scalar-v1` share the current program-v2 checked scalar admission. The adapter exposes the validated IR before deterministic ESM emission. Raw `%` and infix `^` are rejected; statement `^` return and `^^` integer XOR follow the current source grammar. `Integer.rem` and `Integer.mod` retain their checked semantics. No host imports, actor execution or general package loading are added. The seven portable arithmetic cases and finite boundary differential corpus are JS execution checks, not cross-backend attestations or native AOT/zero-GC guarantees.

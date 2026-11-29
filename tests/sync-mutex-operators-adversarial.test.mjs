@@ -51,8 +51,8 @@ test('nested generics disambiguate closers and channel reads',()=>{
     reject('return '+type+'(0);','E_NEW_REQUIRED');
     reject('return new '+type+'(0);','E_LOCK_UNSUPPORTED');
   }
-  // Comma-separated generic arguments remain outside this restricted lexer.
-  reject('return Mutex<Result<int,void>>(0);','E_UNSUPPORTED_TOKEN');
+  // Comma-separated generic arguments receive the same constructor admission check.
+  reject('return Mutex<Result<int,void>>(0);','E_NEW_REQUIRED');
   for(const expr of ['32 >> 2','32 << 2',
     'sync task<int>{return 32 >> 2;}',
     'sync task<int>{return 32 << 2;}'])
@@ -72,8 +72,10 @@ test('signed int boundaries and typed bitwise scopes',async()=>{
     ['9223372036854775807','9223372036854775807'],
     ['12 ^^ 10','6'],['(12 ^^ 10) <<< 1','12'],
     ['-1 >>> 1','9223372036854775807'],
-    ['1 <<< 64','1'],['1 <<< -1','-9223372036854775808']])
+    ['1 <<< 63','-9223372036854775808']])
     assert.equal((await run('return sync task<int>{return '+expr+';};')).result.value,value);
+  reject('return sync task<int>{return 1 <<< 64;};','E_SHIFT_DISTANCE');
+  reject('return sync task<int>{return 1 <<< -1;};','E_SHIFT_DISTANCE');
   reject('return sync task<int>{return 9223372036854775808;};','E_INT_OVERFLOW');
   reject('return sync task<int>{return -9223372036854775809;};','E_INT_OVERFLOW');
 });
