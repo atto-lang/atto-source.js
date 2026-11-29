@@ -56,3 +56,13 @@ test('logical unit Unicode and UTF-8 byte boundary match Rust admission',()=>{
   for(const unit of ['é'.repeat(510)+'.atto','\ud800.atto','src/\u0085x.atto','x.atto\n'])
     assert.throws(()=>indexFactsV1(source,unit));
 });
+
+test('exhaustive UTF-8 logical unit oracle is a mandatory test',()=>{
+  const model=fileURLToPath(new URL('../src/index-unit-path-model.mjs',import.meta.url));
+  const result=spawnSync(process.execPath,[model],{encoding:'utf8',timeout:60000});
+  assert.equal(result.status,0,result.stderr);
+  const evidence=JSON.parse(result.stdout);
+  assert.equal(evidence.cases,1118576);
+  assert.equal(evidence.assertions,1118577);
+  assert.ok(evidence.asciiMisses>0&&evidence.utf16BudgetMisses>0);
+});
