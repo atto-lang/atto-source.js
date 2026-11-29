@@ -235,7 +235,7 @@ test('brace-colon commitment rejects malformed fields, duplicates and mismatched
 // The signed scalar baseline isolates the representation from unary negation.
 function* braceColonErasureCases(){
  for(const key of ["other","first-name","Name","name","a b",""])
-  for(const form of ["{:,p}","{:, :p}","{:,p:p}","{:p}"])
+  for(const form of ["{:,p}","{:, :p}","{:,p:p}","{:p}","{:,\n p,\n}","{:,\n :p,\n}"])
    for(const value of ["0","42","-7"])
     for(const alias of [false,true]){
      const q=JSON.stringify(key),binding=alias?"const original="+q+":="+value+";const Pair<int> p=original;":"const p="+q+":="+value+";";
@@ -256,5 +256,5 @@ test('brace-colon Pair capture and exact keys erase aggregate metadata',async()=
     assert.equal(mod.main(),BigInt(value),body);
     ++cases;
   }
-  assert.equal(cases,288);
+  assert.equal(cases,432);
 });
