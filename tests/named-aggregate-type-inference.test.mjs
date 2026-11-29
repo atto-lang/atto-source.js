@@ -39,3 +39,46 @@ test('reject bad named aggregate declarations before IR',()=>{
   assert.throws(()=>compileToIR('fnc other(): int { const Record<infer T> r=(a=1); return r.a; } pub fnc main(): int { const Record<T> s=(a=42); return s.a; }'),/E_UNKNOWN_TYPE/);
   assert.throws(()=>compileToIR('pub fnc main(): int { const Record<infer T> r=(a=1); return r.missing; }'),/E_NO_FIELD/);
 });
+
+test('lexically captured const Record and explicit Struct scalar projections execute',async()=>{
+  for(const expression of ['{:name,:age}','(:name,:age)','{foo:5,:name,:age}','(foo=5,:name,:age)','struct{:name,:age}','(:age,)']){
+    assert.equal(await run('const name="Alice"; const age=42; const z='+expression+'; return z.age;'),42n,expression);
+  }
+  assert.equal(await run('const age=37; const z={foo:5,:age}; return z.foo+z.age;'),42n);
+  assert.equal(await run('const age=42; const Record r=(:age); return r.age;'),42n);
+  assert.equal(await run('const age=42; const z=(age=age); return z.age;'),42n);
+});
+test('capture resolves only initialized lexical scalar constants and preserves type boundaries',()=>{
+  for(const body of [
+    'const z=(:missing); return 0;',
+    'const age=42; const z=(:age,age=5); return 0;',
+    'const age=42; const z={age:5,:age}; return 0;',
+    'const age=42; const z=(:age,5); return 0;',
+    'const age=42; const z=(:age.value); return 0;',
+    'const age=42; const z=struct{:age}; return z["age"];',
+    'const age=42; const z={:age}; return z;',
+    'const name="Alice"; const z={:name}; return z.name;',
+    'const age=42; const age=5; return age;',
+    'const z={:age}; const age=42; return 0;',
+    'const age=42; const z=(:age); const w=(:z); return 0;',
+  ]) assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
+  assert.throws(()=>compileToIR('pub fnc f(int age):int{const z=(:age);return z.age;}'));
+  assert.throws(()=>compileToIR('fnc f():int{const age=42;return age;} pub fnc main():int{const z=(:age);return z.age;}'));
+});
+
+test('mixed colon and equals scalar Record fields preserve named shapes and execution',async()=>{
+  for(const expression of ['{foo=40,bar:2}','(foo:40,bar=2)','{foo=40,bar=2,}','(foo:40,bar:2)']){
+    assert.equal(await run('const r='+expression+'; return r.foo+r.bar;'),42n,expression);
+  }
+  assert.equal(await run('const Record<infer T> r={foo=40,bar:2}; const Record<T> s=(bar:2,foo=40); return s.foo+s.bar;'),42n);
+});
+test('mixed Record syntax retains duplicate, delimiter, and kind boundaries',()=>{
+  for(const body of [
+    'const r={foo=1,foo:2}; return 0;',
+    'const r=(foo:1,foo=2); return 0;',
+    'const r={foo=1\nbar=2}; return 0;',
+    'const r=(foo:1,2); return 0;',
+    'const struct r={foo=1}; return 0;',
+    'const r={foo:1;bar:2}; return 0;',
+  ])assert.throws(()=>compileToIR('pub fnc main():int{'+body+'}'),undefined,body);
+});
