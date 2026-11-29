@@ -192,3 +192,29 @@ test('unsupported mutable or nested local initializer does not publish prefix',(
   assert.ok(rows.find(r=>r.kind==='function'&&r.id==='main/0').gaps.includes('body-not-exported'));
   assert.ok(rows.filter(r=>r.fn==='main/0').length===0);
 });
+
+test('independent bounded lexical-slot model is mandatory',()=>{
+  const path=fileURLToPath(new URL('./index-local-body-model.mjs',import.meta.url));
+  const run=spawnSync(process.execPath,[path],{encoding:'utf8',timeout:60000});
+  assert.equal(run.status,0,run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout),{worlds:140608,accepted:21840,denied:118768,metadataDenials:7,duplicateReads:10488});
+});
+test('inferred immutable locals, call results, and unsupported mutable profile',()=>{
+  const cases=[
+    ['fnc main():int { val x = 3; return x; }',true],
+    ['fnc main():int { let int x = 3; return x; }',false],
+    ['fnc helper(int z):int{return z+1;} fnc main():int{val int x=3;val int y=helper(x);return y;}',true]
+  ];
+  for(const [code,accepted] of cases){
+    const ordinary=compileAttoScalarV1(code);
+    const rows=indexFactsV1(code,'logical').trim().split('\n').map(JSON.parse);
+    const body=rows.filter(r=>r.fn==='main/0');
+    assert.equal(body.length>0,accepted);
+    if(code.includes('helper')){
+      const returned=body.find(r=>r.rel==='RETURNED_FROM');
+      assert.deepEqual([returned.dst,returned.src],['main/0#y@0','helper/1#return']);
+      assert.deepEqual(JSON.parse(indexCallGraphV1(code,'logical')).direct_calls,[['main/0','helper/1']]);
+    }
+    assert.equal(compileAttoScalarV1(code),ordinary);
+  }
+});
