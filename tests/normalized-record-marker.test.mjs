@@ -258,3 +258,23 @@ test('brace-colon Pair capture and exact keys erase aggregate metadata',async()=
   }
   assert.equal(cases,432);
 });
+
+// Cross-delimiter nesting: compare actual scalar IR and complete emitted JS.
+// All captures preserve the intermediate Record layer and its field names.
+test('brace-colon nested whole-value erasure',async()=>{
+  const baseline=compileToIR(source('const scalar=42;return scalar;'));
+  let cases=0;
+  for(const form of ["{:,v}","{:,:v}","{:,v:v}","{:v}","(:,v)","(:v)",".{:v}","{|:v|}"])
+    for(const input of ["const v=.{x:42};","const v={:,x:42};","const v=(:,x:42);"])
+      for(const outer of ["{:,r}","{:,:r}","{:,r:r}","{:r}"]){
+        const body=input+"const r="+form+";const s="+outer+";return s.r.v.x;";
+        const ir=compileToIR(source(body));
+        assert.deepEqual(ir,baseline,body);
+        const js=compileIR(ir);
+        assert.equal(js,compileIR(baseline),body);
+        const mod=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+        assert.equal(mod.main(),42n,body);
+        ++cases;
+      }
+  assert.equal(cases,96);
+});
