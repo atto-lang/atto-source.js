@@ -56,11 +56,13 @@ test('actor literal overflow fails closed before BigInt materialization',()=>{
     assert.throws(()=>build(value),error=>error instanceof TranspileError&&error.code==='E_SOURCE_LIMIT');
 });
 
-test('actor overflow panic leaves owned state unchanged after rejected message',async()=>{
+test('actor overflow panic retires the affected incarnation and preserves sibling isolation',async()=>{
   const {runtime}=await run('9223372036854775807');
   await assert.rejects(runtime.on_route(wire(1n)),error=>
     error?.message==='E_GUEST_PANIC_1'&&
     error.actor_failure?.kind==='panic'&&
     error.actor_failure.actor_id===1&&error.actor_failure.parent_id===0);
-  assert.equal((await runtime.on_route(wire(-1n))).stdout,'9223372036854775806\n');
+  await assert.rejects(runtime.on_route(wire(-1n)),/E_ACTOR_TERMINATED/);
+  const {runtime:sibling}=await run('42');
+  assert.equal((await sibling.on_route(wire(0n))).stdout,'42\n');
 });
