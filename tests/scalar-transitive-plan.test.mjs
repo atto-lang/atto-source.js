@@ -100,5 +100,15 @@ test('exhaustive small directed graph oracle verifies reachability and topologic
    }
  }
  assert.equal(accepted+rejected,4096);
- assert.ok(accepted>0&&rejected>0);
+ assert.equal(accepted,79);
+ assert.equal(rejected,4017);
+});
+
+test('ordered formal names are bound to the direct dependency digest',()=>{
+ const sig=[{name:'value',params:['x','y'],resultType:'int'}];
+ const pin=scalarInterface(sig,'edge-js').sha256;
+ const input=[{packageId:'pkg',interfaceSha256:pin,imports:[{alias:'call',exportName:'value',params:['x','y']}]}];
+ const first=canonicalDependencyPlan(input);
+ const second=canonicalDependencyPlan([{...input[0],imports:[{...input[0].imports[0],params:['y','x']}]}]);
+ assert.notEqual(first.sha256,second.sha256);
 });
