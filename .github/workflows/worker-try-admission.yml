@@ -4,6 +4,10 @@ on:
     paths:
       - 'src/worker-actor-client.mjs'
       - 'tests/worker-try-admission.test.mjs'
+      - 'tests/worker-intrinsic-ledger-current.test.mjs'
+      - 'src/worker-actor-copy.mjs'
+      - 'tests/worker-copy-budget.test.mjs'
+      - 'verification/formal/worker-receipt-rollback.smt2'
       - 'tests/worker-mailbox-invariants.test.mjs'
       - 'tests/worker-mailbox-bytes.test.mjs'
       - '.github/workflows/worker-try-admission.yml'
@@ -39,4 +43,14 @@ jobs:
           set -euo pipefail
           node --test tests/worker-try-admission.test.mjs \
             tests/worker-mailbox-invariants.test.mjs \
-            tests/worker-mailbox-bytes.test.mjs
+            tests/worker-mailbox-bytes.test.mjs \
+            tests/worker-intrinsic-ledger-current.test.mjs \
+            tests/worker-copy-budget.test.mjs
+
+      - name: Verify receipt rollback arithmetic
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          test "$(z3 -T:30 verification/formal/worker-receipt-rollback.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat')"
