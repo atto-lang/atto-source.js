@@ -32,7 +32,7 @@ export function compile_actor_state_counter(tokens, fail) {
     expect('self'); expect('.'); expect('handle_state'); expect('(');
     expect('critical'); expect('-'); expect(mode);
     expect('|'); const name = ident(); expect('|');
-    expect('-'); expect('>');
+    expect('->');
     if (binder && name !== binder) fail('E_STATE_BORROW');
     return name;
   };
@@ -67,6 +67,7 @@ export function compile_actor_state_counter(tokens, fail) {
   expect('using'); expect('state'); expect('.'); expect('read'); expect(',');
   expect('state'); expect('.'); expect('write'); expect('{');
   const writeBinder = critical('write');
+  if(writeBinder===mail)fail('E_STATE_BORROW');
   expect('{'); expect(writeBinder); expect('.'); const written = ident();
   if (field !== null && written !== field) fail('E_STATE_BORROW');
   if (field === null) field = written;
@@ -74,6 +75,7 @@ export function compile_actor_state_counter(tokens, fail) {
   expect('}'); expect(')'); expect(';');
   expect('val'); const observed = ident(); expect('=');
   const readBinder = critical('read');
+  if(readBinder===mail)fail('E_STATE_BORROW');
   expect(readBinder); expect('.'); expect(field); expect(')'); expect(';');
   expect('stdio'); expect('.'); expect('println'); expect('('); expect(observed); expect(')'); expect(';');
   expect('}'); expect('end');
@@ -94,7 +96,7 @@ export function compile_actor_state_counter(tokens, fail) {
   expect('spawn'); expect(actor); expect('('); expect(')'); expect(';');
   expect(actorRef); expect('.'); expect('send'); expect('(');
   const sentValue = literal(); expect(')'); expect(';');
-  expect('return'); const mainValue = literal(); expect(';'); expect('}');
+  if(!take('^'))expect('return'); const mainValue = literal(); expect(';'); expect('}');
   if (i !== tokens.length) fail('E_TRAILING_SOURCE');
 
   // This is a *bounded trusted-JS adapter*, not a general Wasm actor guest.
@@ -110,14 +112,14 @@ export function compile_actor_state_counter(tokens, fail) {
     '    throw new Error("E_TENANT_GENERATION");',
     ' let started=false,retired=false,draining=false;',
     ` let count=${initial}n;`,
-    ' const pending=[];',
+    ' let pending=false;',
     ' const check_live=()=>{if(retired)throw new Error("E_ACTOR_RETIRED");};',
     ' const deliver=(value)=>{',
     '  check_live();',
     '  if(typeof value!=="bigint")throw new Error("E_ROUTE_WIRE");',
     '  const next=count+value;',
     '  if(next>MAX||next<MIN){',
-    "   retired=true;pending.length=0;const e=new Error('E_GUEST_PANIC_1');",
+    "   retired=true;pending=false;const e=new Error('E_GUEST_PANIC_1');",
     `   e.actor_failure={kind:'panic',actor_id:1,parent_id:0,actor_type:'${actor}',reason:'E_GUEST_PANIC_1'};`,
     '   throw e;',
     '  }',
@@ -128,27 +130,27 @@ export function compile_actor_state_counter(tokens, fail) {
     '  async on_message(){',
     '   check_live();if(started)throw new Error("E_MAIN_ALREADY_CALLED");',
     `   count=${initializedOnStart ? startedValue : initial}n;started=true;`,
-    `   pending.push(${sentValue}n);`,
+    '   pending=true;',
     `   return {value:'${mainValue}',stdout:'',actors:1};`,
     '  },',
     '  async on_drain(){',
     '   check_live();if(!started)throw new Error("E_GUEST_NOT_READY");',
     '   if(draining)throw new Error("E_STATE_REENTRANT");',
     '   draining=true;let stdout="";let processed=0;',
-    '   try{while(pending.length){',
-    '    const result=deliver(pending[0]);pending.shift();stdout+=result.stdout;processed++;',
+    '   try{if(pending){',
+    `    const result=deliver(${sentValue}n);pending=false;stdout=result.stdout;processed=1;`,
     '   }}finally{draining=false;}',
     "   return {value:'drained',stdout,actors:1,processed};",
     '  },',
     '  async on_route({actor_id,wire_type,buffer}){',
     '   check_live();if(!started)throw new Error("E_GUEST_NOT_READY");',
-    '   if(draining||pending.length)throw new Error("E_ADMISSION_PENDING");',
+    '   if(draining||pending)throw new Error("E_ADMISSION_PENDING");',
     '   if(actor_id!==1)throw new Error("E_ACTOR_REF");',
     "   if(wire_type!=='i64'||!(buffer instanceof ArrayBuffer)||buffer.byteLength!==8)",
     "    throw new Error('E_ROUTE_WIRE');",
     '   return deliver(new DataView(buffer).getBigInt64(0,true));',
     '  },',
-    '  async on_stop(){retired=true;pending.length=0;return {stopped:true};}',
+    '  async on_stop(){retired=true;pending=false;return {stopped:true};}',
     ' };',
     '}',
     ''

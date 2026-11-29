@@ -164,3 +164,36 @@ test('huge signed literals fail with explicit bound before BigInt parsing',()=>{
   assert.equal(transpile_to_worker(padded).module_source,
                transpile_to_worker(source).module_source);
 });
+
+test('fixed pending slot and lexical lease binders preserve static ownership',async()=>{
+  const source=read('pass','inline_counter');
+  const artifact=transpile_to_worker(source);
+  assert.doesNotMatch(artifact.module_source,/pending\.push|pending\.shift|pending=\[\]/);
+  assert.throws(()=>transpile_to_worker(source.replace('critical-write |s| -> {\n      s.count += mail.value','critical-write |mail| -> {\n      mail.count += mail.value')),e=>e.code==='E_STATE_BORROW');
+});
+
+test('bounded state-transition model matches generated actor for every four-operation trace',async()=>{
+  const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(transpile_to_worker(read('pass','inline_counter')).module_source));
+  const ops=['start','drain','route','stop'],nl=String.fromCharCode(10);
+  for(let word=0;word<256;word++){
+    const actor=await mod.create_tenant({tenant:'t',generation:1});
+    let started=false,pending=false,retired=false,value=0;
+    for(let step=0;step<4;step++){
+      const op=ops[(word>>(2*step))&3];let expected;
+      if(op==='stop'){retired=true;pending=false;expected={stopped:true};}
+      else if(retired)expected='E_ACTOR_RETIRED';
+      else if(op==='start'){
+        if(started)expected='E_MAIN_ALREADY_CALLED';
+        else {started=true;pending=true;expected={value:'0',stdout:'',actors:1};}
+      } else if(!started)expected='E_GUEST_NOT_READY';
+      else if(op==='drain'){
+        const processed=pending?1:0;value+=processed;pending=false;
+        expected={value:'drained',stdout:processed?String(value)+nl:'',actors:1,processed};
+      } else if(pending)expected='E_ADMISSION_PENDING';
+      else {value+=2;expected={value:'delivered',stdout:String(value)+nl,actors:1};}
+      const execute=()=>op==='start'?actor.on_message():op==='stop'?actor.on_stop():op==='drain'?actor.on_drain():actor.on_route(message(2));
+      if(typeof expected==='string')await assert.rejects(execute(),e=>e.message===expected);
+      else assert.deepEqual(await execute(),expected);
+    }
+  }
+});

@@ -66,8 +66,13 @@ test('<<< is 64-bit left shift, >>> is unsigned-bit logical right shift',async()
   assert.equal(await guest('8 <<< 2'),'32');
   assert.equal(await guest('-1 >>> 1'),'9223372036854775807');
   assert.equal(await guest('-8 >>> 1'),'9223372036854775804');
-  assert.equal(await guest('1 <<< 64'),'1');
-  assert.equal(await guest('1 <<< -1'),'-9223372036854775808');
+  // Invalid distances must NOT wrap to the low six bits.
+  for (const expr of ['1 <<< 64','1 <<< -1','1 >>> 65','1 >>> -1']) {
+    assert.throws(() => compile('pub fnc main(): int { return '+expr+'; }'),
+      error => error instanceof TranspileError && error.code === 'E_SHIFT_DISTANCE', expr);
+  }
+  await assert.rejects(guest('1 <<< (63 + 1)'), /E_GUEST_SHIFT_DISTANCE/);
+  await assert.rejects(guest('1 >>> (0 - 1)'), /E_GUEST_SHIFT_DISTANCE/);
   assert.equal(await guest('(1 <<< 63) >>> 63'),'1');
   assert.equal(await guest('1 + 2 <<< 3'),'24');
   assert.equal(await guest('1 <<< 2 + 3'),'32');
@@ -90,8 +95,8 @@ test('<< and >> are I/O protocols, not integer shifts',()=>{
   }
 });
 
-test('unsupported power, bool and other bitwise constructs fail closed',()=>{
-  for(const expr of ['Math.pow(2,3)','2 ** 3','2 % 3','1 & 3','~1','true ^^ false']){
+test('unsupported power and mixed-type bitwise constructs fail closed',()=>{
+  for(const expr of ['Math.pow(2,3)','2 ** 3','2 % 3','1 & true','~1','true ^^ false']){
     assert.throws(()=>compile('pub fnc main(): int { return '+expr+'; }'),
       error=>error instanceof TranspileError,expr);
   }
@@ -132,6 +137,29 @@ test('raw source bidi, NUL, ESC, DEL and lone surrogates still fail closed',()=>
   }
 });
 
+// Independent arithmetic oracle: do not use the same native BigInt XOR
+// operation as the generated guest when computing the expected result.
+const TWO64=2n**64n,TWO63=2n**63n;
+function arithmeticXor(a,b){
+  let x=a<0n?a+TWO64:a;
+  let y=b<0n?b+TWO64:b;
+  let bit=1n,result=0n;
+  for(let i=0;i<64;i++){
+    if(x%2n!==y%2n)result+=bit;
+    x/=2n;y/=2n;bit*=2n;
+  }
+  return result>=TWO63?result-TWO64:result;
+}
+
+test('generated XOR guests preserve all signed bits across boundary pairs',async()=>{
+  const edges=[-TWO63,-TWO63+1n,-(2n**53n+1n),-4294967296n,-1n,
+    0n,1n,4294967296n,2n**53n+1n,TWO63-1n];
+  for(const a of edges)for(const b of edges){
+    const expr=`(${a}) ^^ (${b})`;
+    assert.equal(await guest(expr),String(arithmeticXor(a,b)),expr);
+  }
+});
+
 test('deterministic 64-bit XOR and shift property corpus executes emitted guest ESM',async()=>{
   let seed=0x53747a21;
   const next=()=>{
@@ -140,11 +168,11 @@ test('deterministic 64-bit XOR and shift property corpus executes emitted guest 
   };
   const signed=()=>BigInt.asIntN(64,(BigInt(next())<<32n)|BigInt(next()));
   for(let i=0;i<64;i++){
-    const a=signed(),b=signed(),count=BigInt.asIntN(64,BigInt(next()));
+    const a=signed(),b=signed(),count=BigInt(next() & 63);
     const cases=[
-      [`(${a}) ^^ (${b})`,BigInt.asIntN(64,a^b)],
-      [`(${a}) <<< (${count})`,BigInt.asIntN(64,a << (count&63n))],
-      [`(${a}) >>> (${count})`,BigInt.asIntN(64,BigInt.asUintN(64,a) >> (count&63n))]
+      [`(${a}) ^^ (${b})`,arithmeticXor(a,b)],
+      [`(${a}) <<< (${count})`,BigInt.asIntN(64,a << count)],
+      [`(${a}) >>> (${count})`,BigInt.asIntN(64,BigInt.asUintN(64,a) >> count)]
     ];
     for(const [expr,expected] of cases){
       assert.equal(await guest(expr,'^'),String(expected),
@@ -166,4 +194,11 @@ test('nested generics do not spuriously trigger channel-read admission',()=>{
     e=>e.code==='E_IO_UNSUPPORTED');
   assert.throws(()=>transpile_to_worker('pub fnc main(): int { return 8 << 2; }'),
     e=>e.code==='E_IO_UNSUPPORTED');
+});
+
+test('current typed worker operators preserve AND, OR, arithmetic shift and XOR assignment',async()=>{
+ assert.equal(await guest('12 & 10'),'8');assert.equal(await guest('12 | 10'),'14');assert.equal(await guest('-8 ashr 1'),'-4');
+ const result=compile('pub fnc main():int{let int x=12;x ^^= 10;^ x;}');
+ const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(result.module_source));
+ assert.equal((await (await mod.create_tenant({tenant:'test',generation:1})).on_message()).value,'6');
 });

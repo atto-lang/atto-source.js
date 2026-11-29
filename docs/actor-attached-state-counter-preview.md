@@ -13,3 +13,5 @@ There is no general scheduler, cross-worker RW lock, guest-exposed lease handle,
 The tests use all **13 byte-identical** `.atto` sources from conformance PR #113: three positive sources compile and execute in Node (generated trusted JS, **not WebAssembly**); ten invalid sources must be rejected without a generated module. In addition, focused tests reject wrong actor IDs and wire types, effects, direct field access, source injections, alias escapes, and overflow/restart mistakes. Only mark the JS backend `PARTIAL_JS_PREVIEW` when these exact source tests execute on the current tree with nonempty CI steps; the cross-backend status remains `NOT_EXECUTED` until the portable full actor contract is implemented and proven.
 
 For current branch tests: `npm test`. The original `actor-worker.test.mjs` path must remain unchanged by the dedicated state-mode dispatch.
+
+Current reconciliation uses one fixed scalar pending-admission slot instead of a dynamic queue for the single admitted send. The bounded transition model checks all 256 four-operation traces; this does not establish host-engine zero GC or general actor-state lowering.
