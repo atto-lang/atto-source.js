@@ -834,7 +834,13 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         let wildcard=false;
         const literals=new Set();
         const checked=arms.map(arm=>{
-          record(arm,['value','body'],'match arm');
+          const disabled=Object.hasOwn(arm,'guardFalse');
+          record(arm,disabled?['value','body','guardFalse']:['value','body'],'match arm');
+          if(disabled){
+            if(arm.guardFalse!==true||arm.value!==null||domain!=='int'||wildcard)
+              fail('invalid or unreachable disabled scalar type arm');
+            return {value:null,body:node(arm.body,owner,depth+1,expected,active),guardFalse:true};
+          }
           let value;
           if(arm.value===null) {
             if(wildcard)fail('duplicate wildcard');
