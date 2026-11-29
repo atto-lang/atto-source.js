@@ -95,8 +95,8 @@ test('<< and >> are I/O protocols, not integer shifts',()=>{
   }
 });
 
-test('unsupported power, bool and other bitwise constructs fail closed',()=>{
-  for(const expr of ['Math.pow(2,3)','2 ** 3','2 % 3','1 & 3','~1','true ^^ false']){
+test('unsupported power and mixed-type bitwise constructs fail closed',()=>{
+  for(const expr of ['Math.pow(2,3)','2 ** 3','2 % 3','1 & true','~1','true ^^ false']){
     assert.throws(()=>compile('pub fnc main(): int { return '+expr+'; }'),
       error=>error instanceof TranspileError,expr);
   }
@@ -194,4 +194,11 @@ test('nested generics do not spuriously trigger channel-read admission',()=>{
     e=>e.code==='E_IO_UNSUPPORTED');
   assert.throws(()=>transpile_to_worker('pub fnc main(): int { return 8 << 2; }'),
     e=>e.code==='E_IO_UNSUPPORTED');
+});
+
+test('current typed worker operators preserve AND, OR, arithmetic shift and XOR assignment',async()=>{
+ assert.equal(await guest('12 & 10'),'8');assert.equal(await guest('12 | 10'),'14');assert.equal(await guest('-8 ashr 1'),'-4');
+ const result=compile('pub fnc main():int{let int x=12;x ^^= 10;^ x;}');
+ const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(result.module_source));
+ assert.equal((await (await mod.create_tenant({tenant:'test',generation:1})).on_message()).value,'6');
 });
