@@ -58,22 +58,51 @@ test('Promise rebinding and public readiness then override cannot strand a recei
     await a.close();
   }
 });
-test('throwing Promise species rolls back the accepted receipt and permits subsequent admission',async()=>{
-  const h=fake(),a=createWorkerActorClient({worker:h.worker,moduleUrl:'file:///unused.mjs',maxPending:1,maxPendingBytes:8});
-  h.emit('message',{protocol,kind:'ready'});await a.ready;
-  let receipt;
-  try{
-    Object.defineProperty(a.ready,'constructor',{value:{get [Symbol.species](){throw Error('poisoned species');}},configurable:true});
-    receipt=a.tryRequest('abcd');
-  }finally{delete a.ready.constructor;}
-  assert.equal(receipt.accepted,true);
-  await assert.rejects(receipt.completion,/poisoned species/);
-  assert.equal(a.pending,0);assert.equal(a.pendingBytes,0);
-  const next=a.tryRequest('abcd');
-  assert.equal(next.accepted,true);
-  await Promise.resolve();
-  h.emit('message',{protocol,kind:'result',id:2,ok:true,value:'done'});
-  assert.equal(await next.completion,'done');
-  assert.equal(a.pending,0);assert.equal(a.pendingBytes,0);
-  await a.close();
+test('public readiness species cannot reject or forge a delivery before posting',async()=>{
+  for(const mode of ['throw','forge']){
+    const h=fake(),posted=[];
+    h.worker.postMessage=frame=>posted.push(frame);
+    const a=createWorkerActorClient({worker:h.worker,moduleUrl:'file:///unused.mjs',maxPending:1,maxPendingBytes:8});
+    h.emit('message',{protocol,kind:'ready'});await a.ready;
+    let reads=0,receipt;
+    try{
+      Object.defineProperty(a.ready,'constructor',{value:{get [Symbol.species](){
+        reads++;
+        if(mode==='throw')throw Error('poisoned species');
+        h.emit('message',{protocol,kind:'result',id:1,ok:true,value:99});
+        return Promise;
+      }},configurable:true});
+      receipt=a.tryRequest('abcd');
+    }finally{delete a.ready.constructor;}
+    assert.equal(receipt.accepted,true);assert.equal(reads,0);
+    await Promise.resolve();
+    assert.deepEqual(posted.filter(f=>f.kind==='deliver').map(f=>f.id),[1]);
+    h.emit('message',{protocol,kind:'result',id:1,ok:true,value:42});
+    assert.equal(await receipt.completion,42);
+    assert.equal(a.pending,0);assert.equal(a.pendingBytes,0);
+    await a.close();assert.equal(h.terminated,1);
+  }
+});
+test('private scheduling gate preserves startup failure, close and synchronous transport outcomes',async()=>{
+  for(const mode of ['startup','close','sync','sendfail']){
+    const h=fake();let posted=0;
+    h.worker.postMessage=frame=>{
+      if(frame.kind!=='deliver')return;
+      posted++;
+      if(mode==='sendfail')throw Error('send failure');
+      if(mode==='sync')h.emit('message',{protocol,kind:'result',id:frame.id,ok:true,value:42});
+    };
+    const a=createWorkerActorClient({worker:h.worker,moduleUrl:'file:///unused.mjs',maxPending:1,maxPendingBytes:8});
+    if(mode==='sync'||mode==='sendfail'){h.emit('message',{protocol,kind:'ready'});await a.ready;}
+    const receipt=a.tryRequest('abcd');assert.equal(receipt.accepted,true);
+    const outcome=receipt.completion.then(value=>({value}),error=>({error:error.message}));
+    if(mode==='startup')h.emit('message',{protocol,kind:'fatal',error:'startup failure'});
+    if(mode==='close')await a.close();
+    const result=await outcome;
+    if(mode==='sync')assert.deepEqual(result,{value:42});
+    else assert.match(result.error,/startup failure|actor closed|send failure/);
+    assert.equal(posted,mode==='sync'||mode==='sendfail'?1:0);
+    assert.equal(a.pending,0);assert.equal(a.pendingBytes,0);
+    await a.close();assert.equal(h.terminated,1);
+  }
 });

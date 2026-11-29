@@ -4,6 +4,7 @@ const PROTOCOL = 'ores.js.worker.v1';
 // This is resilience for the trusted adapter, not a hostile-JS sandbox.
 const nativeApply=Reflect.apply,nativeSafeInteger=Number.isSafeInteger;
 const nativeFreeze=Object.freeze,nativeHasOwn=Object.prototype.hasOwnProperty;
+const nativeDefine=Object.defineProperty;
 const NativePromise=Promise,nativeThen=Promise.prototype.then,nativeReject=Promise.reject;
 const NativeMap=Map,nativeGet=Map.prototype.get,nativeSet=Map.prototype.set;
 const nativeHas=Map.prototype.has,nativeDelete=Map.prototype.delete;
@@ -58,8 +59,14 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
   const pending = new NativeMap();
   let pendingBytes=0;
   let nextId = 1, closed = false, ready = false;
-  let readyResolve, readyReject;
+  let readyResolve, readyReject, deliveryResolve, deliveryReject;
   const readyPromise = new NativePromise((resolve,reject) => {readyResolve = resolve; readyReject = reject;});
+  // Public readiness is observable and mutable by host callers. Keep internal
+  // scheduling separate; native then still performs a species lookup. An own
+  // undefined constructor selects the intrinsic Promise without user callbacks.
+  const deliveryReady=new NativePromise((resolve,reject)=>{deliveryResolve=resolve;deliveryReject=reject;});
+  nativeDefine(deliveryReady,'constructor',{value:undefined});
+  void nativeApply(nativeThen,deliveryReady,[undefined,()=>{}]);
   void nativeApply(nativeThen,readyPromise,[undefined,()=>{}]); // callers can await actor.ready explicitly
   // Failed Worker termination must not create an unhandled host rejection.
   // Record the termination promise before calling the Worker to handle
@@ -80,7 +87,7 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
   function shutdown(error) {
     if (closed) return;
     closed = true;
-    if (!ready) readyReject(error);
+    if (!ready) {deliveryReject(error);readyReject(error);}
     const it=nativeApply(nativeValues,pending,[]);
     for(let step=nativeApply(nativeNext,it,[]);!step.done;step=nativeApply(nativeNext,it,[]))step.value.reject(error);
     nativeApply(nativeClear,pending,[]);
@@ -116,7 +123,7 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
     if (kind === 'ready') {
       if (ready) {shutdown(new Error('duplicate actor ready'));void terminateWorker();return;}
       if(closed)return;
-      ready = true; readyResolve();
+      ready = true; deliveryResolve(); readyResolve();
     } else if (kind === 'fatal') {
       shutdown(new Error('actor startup/protocol failure: ' + errorText(frame.error)));
       void terminateWorker();
@@ -232,14 +239,14 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
     nativeApply(nativeSet,pending,[id,{resolve,reject,reply,bytes}]);
     pendingBytes+=bytes;
     try {
-      void nativeApply(nativeThen,readyPromise,[() => {
+      void nativeApply(nativeThen,deliveryReady,[() => {
         if (!nativeApply(nativeHas,pending,[id]) || closed) return;
         try {worker.postMessage({protocol:PROTOCOL,kind:'deliver',id,reply,value:snapshot});}
         catch (error) {release(id);reject(error);}
       },error=>{release(id);reject(error);}]);
     } catch(error) {
-      // Native then can still throw during registration through a custom species.
-      // The admitted receipt is returned, settled, and never left charged.
+      // Defensive rollback for unexpected registration failures. The private
+      // delivery gate never consults public readiness species.
       release(id);reject(error);
     }
     return nativeFreeze({accepted:true,completion});
