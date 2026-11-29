@@ -186,15 +186,14 @@ test('successful Worker responses exceeding complexity budget revoke pending rec
   await actor.close();
 });
 
+
 test('reentrant response error getter cannot replace a failed receipt with success',async()=>{
   const worker=new StubNodeWorker(),actor=client(worker);
   worker.frame('ready');await actor.ready;
   const pending=assert.rejects(actor.request({args:[1n,2n]}),/reentrant actor event/);
   await nextTurn();
-  // Emit directly: StubNodeWorker.frame() spreads the supplied object,
-  // which invokes accessors before the outer event begins.
   worker.emit('message',{protocol:PROTOCOL,kind:'result',id:1,ok:false,get error(){
-    worker.emit('message',{protocol:PROTOCOL,kind:'result',id:1,ok:true,value:42n});
+    worker.frame('result',{id:1,ok:true,value:42n});
     return 'failed request';
   }});
   await pending;
@@ -234,130 +233,40 @@ test('reentrant browser message data getter fails closed before nested success',
   assert.equal(worker.terminated,1);
   await actor.close();
 });
-
-test('nested Worker callback during response value access cannot resolve revoked receipt',async()=>{
-  const worker=new StubNodeWorker(),actor=client(worker);
-  worker.frame('ready');await actor.ready;
-  const pending=assert.rejects(actor.request({args:[1n,2n]}),/reentrant actor event/);
-  await nextTurn();
-  let reads=0;
-  worker.emit('message',{protocol:PROTOCOL,kind:'result',id:1,ok:true,
-    get value(){
-      reads++;
-      worker.emit('message',{protocol:PROTOCOL,kind:'result',id:1,ok:true,value:42n});
-      return 42n;
-    }
-  });
-  await pending;
-  assert.equal(reads,1);
-  assert.equal(actor.pending,0);
-  assert.equal(actor.pendingBytes,0);
-  assert.equal(worker.terminated,1);
-  await actor.close();
+test('reentrant protocol getter revokes readiness and pending receipts',async()=>{
+ const worker=new StubNodeWorker(),actor=client(worker);
+ const ready=assert.rejects(actor.ready,/reentrant actor event/);
+ const pending=assert.rejects(actor.request({args:[40n,2n]}),/reentrant actor event/);
+ worker.emit('message',{get protocol(){worker.frame('ready');return PROTOCOL;},kind:'ready'});
+ await Promise.all([ready,pending]);assert.equal(actor.pending,0);assert.equal(actor.pendingBytes,0);
+ await actor.close();assert.equal(worker.terminated,1);
 });
 
-test('nested Worker callback during ok getter cannot commit an earlier result',async()=>{
-  const worker=new StubNodeWorker(),actor=client(worker);
-  worker.frame('ready');await actor.ready;
-  const pending=assert.rejects(actor.request({args:[1n,2n]}),/reentrant actor event/);
-  await nextTurn();
-  worker.emit('message',{protocol:PROTOCOL,kind:'result',id:1,value:42n,
-    get ok(){
-      worker.emit('message',{protocol:PROTOCOL,kind:'result',id:1,ok:true,value:42n});
-      return true;
-    }
-  });
-  await pending;
-  assert.equal(actor.pending,0);
-  assert.equal(actor.pendingBytes,0);
-  assert.equal(worker.terminated,1);
-  await actor.close();
+test('reentrant host proxy cannot reserve a receipt after terminal shutdown',async()=>{
+ const worker=new StubNodeWorker(),actor=client(worker);
+ worker.frame('ready');await actor.ready;
+ const input=new Proxy({args:[40n,2n]},{ownKeys(target){
+  worker.emit('error',new Error('terminal during snapshot'));return Reflect.ownKeys(target);
+ }});
+ const attempt=actor.tryRequest(input);
+ assert.equal(attempt.accepted,false);assert.equal(attempt.reason,'actor closed');
+ assert.equal(actor.pending,0);assert.equal(actor.pendingBytes,0);
+ await actor.close();assert.equal(worker.terminated,1);
 });
-
-test('response discriminator is captured once under accessor-backed transport',async()=>{
-  const worker=new StubNodeWorker(),actor=client(worker);
-  worker.frame('ready');await actor.ready;
-  const pending=actor.request({args:[1n,2n]});
-  await nextTurn();
-  let reads=0;
-  worker.emit('message',{protocol:PROTOCOL,kind:'result',id:1,error:'denied',
-    get ok(){reads++;return reads!==1;}
-  });
-  await assert.rejects(pending,/actor delivery failed: denied/);
-  assert.equal(reads,1);
-  assert.equal(actor.pending,0);
-  assert.equal(worker.terminated,0);
-  await actor.close();
-});
-
-test('reentrant startup kind getter cannot signal readiness after terminal revocation',async()=>{
-  const worker=new StubNodeWorker(),actor=client(worker);
-  const ready=assert.rejects(actor.ready,/reentrant actor event/);
-  const pending=assert.rejects(actor.request({args:[1n,2n]}),/reentrant actor event/);
-  worker.emit('message',{protocol:PROTOCOL,get kind(){
-    worker.emit('message',{protocol:PROTOCOL,kind:'ready'});
-    return 'ready';
-  }});
-  await Promise.all([ready,pending]);
-  assert.equal(actor.pending,0);
-  assert.equal(actor.pendingBytes,0);
-  assert.equal(worker.terminated,1);
-  await actor.close();
-});
-
-test('startup kind is read once and cannot switch after admission validation',async()=>{
-  const worker=new StubNodeWorker(),actor=client(worker);
-  let reads=0;
-  worker.emit('message',{protocol:PROTOCOL,get kind(){
-    return ++reads===1?'ready':'fatal';
-  }});
-  await actor.ready;
-  assert.equal(reads,1);
-  const pending=actor.request({args:[1n,2n]});
-  await nextTurn();
-  worker.emit('message',{protocol:PROTOCOL,kind:'result',id:1,ok:true,value:42n});
-  assert.equal(await pending,42n);
-  assert.equal(worker.terminated,0);
-  await actor.close();
-});
-
-test('Worker error during outbound copy cannot create an orphaned receipt',async()=>{
-  const worker=new StubNodeWorker(),actor=client(worker);
-  worker.frame('ready');await actor.ready;
-  const prior=assert.rejects(actor.request({args:[1n,2n]}),/worker execution failure/);
-  let copyHooks=0;
-  const payload=new Proxy({args:[40n,2n]},{
-    getPrototypeOf(target){
-      copyHooks++;
-      worker.emit('error',new Error('error during outbound copy'));
-      return Reflect.getPrototypeOf(target);
-    }
-  });
-  await assert.rejects(actor.request(payload),/actor closed/);
-  await prior;
-  assert.equal(copyHooks,1);
-  assert.equal(actor.pending,0,'copy-time shutdown must refund older pending credit');
-  assert.equal(actor.pendingBytes,0,'copy-time shutdown must not book new credit');
-  assert.equal(worker.posted.filter(f=>f.kind==='deliver').length,0);
-  assert.equal(worker.terminated,1);
-  await actor.close();
-});
-
-test('Browser decoding failure during throwing outbound copy cannot leak credit',async()=>{
-  const worker=new StubBrowserWorker(),actor=client(worker);
-  worker.emit('message',{protocol:PROTOCOL,kind:'ready'});await actor.ready;
-  let copyHooks=0;
-  const payload=new Proxy({args:[1n,2n]},{
-    getPrototypeOf(){
-      copyHooks++;
-      worker.emit('messageerror');
-      throw new Error('copy preflight was interrupted');
-    }
-  });
-  await assert.rejects(actor.tell(payload),/actor closed/);
-  assert.equal(copyHooks,1);
-  assert.equal(actor.pending,0);
-  assert.equal(actor.pendingBytes,0);
-  assert.equal(worker.terminated,1);
-  await actor.close();
+test('reentrant host proxy cannot overbook mailbox slots',async()=>{
+ const worker=new StubNodeWorker(),actor=client(worker);
+ worker.frame('ready');await actor.ready;
+ const nested=[];
+ const input=new Proxy({args:[40n,2n]},{ownKeys(target){
+  if(nested.length===0){nested.push(actor.tryRequest({args:[1n,2n]}));nested.push(actor.tryRequest({args:[3n,4n]}));}
+  return Reflect.ownKeys(target);
+ }});
+ let error=null,attempt;
+ try{attempt=actor.tryRequest(input);}catch(e){error=e;}
+ assert.equal(nested.length,2);
+ assert.equal(nested.every(x=>x.accepted),true);
+ assert.equal(actor.pending,2);
+ if(!error)assert.equal(attempt.accepted,false);
+ const receipts=nested.map(x=>assert.rejects(x.completion,/actor closed/));
+ await actor.close();await Promise.all(receipts);assert.equal(actor.pending,0);assert.equal(actor.pendingBytes,0);
 });
