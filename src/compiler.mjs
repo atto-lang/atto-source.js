@@ -1482,7 +1482,63 @@ function lowerReusableSlot(tokens,source) {
 }
 
 export function compileToIR(source) { return compileScalarSource(source,[]); }
-function compileScalarSource(source,external) {
+// Deliberately restricted file-root, braced scalar functions. Whole-source
+// lexing and all admission preflights run before this helper. Any other
+// grammar falls back to the original whole-module parser.
+function scalarDeclarationSlices(tokens){
+  // Exclude position-sensitive aggregate/member syntax and other extended
+  // grammar from the reusable profile, even if valid in the ordinary parser.
+  const simple=t=>t?.kind==='id'||t?.kind==='int'||
+    (t?.kind==='sym'&&['(',')','{','}',':',',',';','+','-','*'].includes(t.value));
+  const slices=[];let i=0;
+  while(tokens[i]?.kind!=='eof'){
+    const start=i;
+    if(tokens[i]?.value==='pub')i++;
+    if(tokens[i]?.kind!=='id'||tokens[i].value!=='fnc')return null;
+    i++;
+    while(tokens[i]?.kind!=='eof'&&tokens[i]?.value!=='{'){
+      const t=tokens[i++];
+      if(!simple(t)||['}',';'].includes(t.value))return null;
+    }
+    if(tokens[i]?.value!=='{')return null;
+    i++;
+    if(tokens[i]?.value!=='return')return null;
+    while(tokens[i]?.kind!=='eof'&&tokens[i]?.value!=='}'){
+      const t=tokens[i++];
+      if(!simple(t)||t.value==='{')return null;
+    }
+    if(tokens[i]?.value!=='}')return null;
+    i++;
+    if(slices.length>=512)return null;
+    slices.push(tokens.slice(start,i));
+  }
+  return slices.length?slices:null;
+}
+function parseScalarDeclarations(tokens,prior){
+  const slices=scalarDeclarationSlices(tokens);
+  if(!slices)return null;
+  const next=new Map(),parsed=[];let parsedDeclarations=0,reusedDeclarations=0;
+  for(const slice of slices){
+    const key=JSON.stringify(slice.map(t=>[t.kind,t.value]));
+    let fn=prior.get(key);
+    if(fn===undefined){
+      const last=slice.at(-1);
+      const parser=new Parser([...slice,{kind:'eof',value:'<eof>',line:last.line,col:last.col}]);
+      try{
+        const functions=parser.parse();
+        if(functions.length!==1||parser.guarantees.length)return null;
+        fn=functions[0];
+      }catch(error){
+        if(error instanceof CompileError)return null; // preserve original diagnostics
+        throw error;
+      }
+      parsedDeclarations++;
+    }else reusedDeclarations++;
+    next.set(key,fn);parsed.push(fn);
+  }
+  return {parsed,next,parsedDeclarations,reusedDeclarations};
+}
+function compileScalarSource(source,external,parseState) {
   const {tokens,ownershipBang}=lex(source);
   // Reject affine Future violations at the compiler core boundary before IR.
   // Valid Future code still cannot execute in the scalar-only JS backend.
@@ -1505,7 +1561,14 @@ function compileScalarSource(source,external) {
   const suspension=tokens.find(t=>t.kind==='id'&&t.value==='suspends');
   if(suspension)throw new CompileError('E_SUSPENDS_UNSUPPORTED: scalar-v1 has no callable continuation lowering',suspension);
   const parser=new Parser(tokens);
-  const parsed=parser.parse();
+  const reused=parseState&&!external.length?parseScalarDeclarations(tokens,parseState.prior):null;
+  const parsed=reused?reused.parsed:parser.parse();
+  if(parseState&&reused){
+    parseState.next=reused.next;
+    parseState.parsedDeclarations=reused.parsedDeclarations;
+    parseState.reusedDeclarations=reused.reusedDeclarations;
+    parseState.wholeModuleParse=false;
+  }
   try {
     const ir=createScalarIR([...external,...parsed]);
     // A JS engine's BigInt storage and allocation behavior are not statically
@@ -1615,6 +1678,26 @@ export class RevisionIncrementalSession {
     const result=this.#session.build(source,{cold});
     this.#last={source,code:result.code,templates:result.emitted+result.reused};
     return {...result,frontendRuns:1,relocationRuns:1,exactRevisionHit:false};
+  }
+}
+/** Experimental trusted closed scalar parse reuse. The complete source is
+ * lexed and preflighted, and the whole module is resolved/IR-checked every
+ * time. Only context-free successful parsed declarations are reused.
+ * Failed builds never replace either previous private memo. */
+export class ParsedIncrementalSession {
+  #parseMemo=new Map();
+  #emitMemo=new Map();
+  build(source,{cold=false}={}){
+    if(typeof cold!=='boolean')throw new CompileError('invalid incremental options');
+    const state={prior:cold?new Map():this.#parseMemo,next:new Map(),
+      parsedDeclarations:0,reusedDeclarations:0,wholeModuleParse:true};
+    const ir=compileScalarSource(source,[],state);
+    const result=emitValidated(ir,cold?new Map():this.#emitMemo,false,0,true);
+    this.#parseMemo=state.next;
+    this.#emitMemo=result.next;
+    return {code:result.code,emitted:result.emitted,reused:result.reused,
+      parsedDeclarations:state.parsedDeclarations,reusedDeclarations:state.reusedDeclarations,
+      wholeModuleParse:state.wholeModuleParse};
   }
 }
 export function compile(source) {
