@@ -40,21 +40,25 @@ export function compileCachedScalarConsumerFragments({root,source,providerEntrie
  const {code,...stats}=persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered:false,ir,externalCount});
  return Object.freeze({...stats,moduleSource:code,publicInterface});
 }
-function persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered,ir,externalCount}){
+// Internal trusted-module boundary, not a public guest or package API.
+// All callers must prepare current checked IR and trusted graph metadata first.
+// A finalizer may reject output (e.g. manifest limits) before any publication.
+export function persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered,ir,externalCount,graphPlan=null,finalize=null}){
  const admitted=admitLedgerRecord(scope,ledgerRecord,ledgerPin,master);admitted.fill(0);
- const compiler=installationDigest('scalar');
+ const compiler=installationDigest(graphPlan?'graph':'scalar');
  if(compiler!==expectedCompilerSha256)throw Error('E_CACHE_COMPILER: installation digest mismatch');
- const bindings=externalCount?hash(JSON.stringify(ir.functions.slice(0,externalCount).map(({name,params,resultType})=>[name,params,resultType]))):hash('no-imports');
- const key=encodeCacheKey({stage:externalCount?'scalar-consumer-fragment-generation-v1':'scalar-fragment-generation-v1',owner,unitKind:'source-unit',unit,compiler,
+ const bindings=graphPlan?graphPlan.sha256:externalCount?hash(JSON.stringify(ir.functions.slice(0,externalCount).map(({name,params,resultType})=>[name,params,resultType]))):hash('no-imports');
+ const key=encodeCacheKey({stage:graphPlan?'scalar-graph-fragment-generation-v1':externalCount?'scalar-consumer-fragment-generation-v1':'scalar-fragment-generation-v1',owner,unitKind:graphPlan?'namespace':'source-unit',unit,compiler,
    toolchain:hash(JSON.stringify([process.versions,process.platform,process.arch])),
-   target:hash('node-esm'),configuration:hash(externalCount?'consumer-scalar-i64-wrap-v1':metered?'metered-scalar-i64-wrap-v1':'closed-scalar-i64-wrap-v1'),
-   sources:hash('generation-by-validated-fragment-v1'),bindings,generated:null,dependencies:[]});
+   target:hash(graphPlan?'edge-js':'node-esm'),configuration:hash(graphPlan?'bound-scalar-i64-wrap-v1':externalCount?'consumer-scalar-i64-wrap-v1':metered?'metered-scalar-i64-wrap-v1':'closed-scalar-i64-wrap-v1'),
+   sources:hash('generation-by-validated-fragment-v1'),bindings,generated:null,dependencies:graphPlan?graphPlan.dependencies.map(d=>({identity:d.packageId,digest:d.interfaceSha256})):[]});
  const store=new TrustedArtifactStore(root),auth=[scope,ledgerRecord,ledgerPin,master];
  const hit=cold?null:store.load(key,...auth);
  const prior=hit===null?new Map():decodeMemo(hit);
  // The container key deliberately survives source edits; each selected
  // fragment must still match the complete current validated emission key.
  const result=emitValidated(ir,prior,metered,externalCount);
+ const artifact=finalize?finalize(result.code):null;
  const bytes=Buffer.from(JSON.stringify([...result.next]),'utf8');
  let retained=false;
  if(bytes.length<=LIMIT){
@@ -64,5 +68,5 @@ function persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRec
      retained=true;
    }catch(e){if(!String(e.message).startsWith('E_CACHE_BUSY:'))throw e;}
  }
- return Object.freeze({key,code:result.code,emitted:result.emitted,reused:result.reused,retained});
+ return Object.freeze({key,code:result.code,emitted:result.emitted,reused:result.reused,retained,...(finalize?{artifact}:{})});
 }
