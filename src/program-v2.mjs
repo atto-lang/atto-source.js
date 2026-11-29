@@ -1442,6 +1442,7 @@ class Parser {
           return yes&&no&&yes.size+no.size<=128?new Set([...yes,...no]):undefined;
         }
         case 'match':{
+          if(e.arms.some(a=>a.guardFalse))fail('E_DENOTE_BOUNDARY_UNSUPPORTED: guarded match in literal callable profile');
           if(e.subjectType==='bool'||e.arms.some(a=>Array.isArray(a.value)))fail('E_DENOTE_BOUNDARY_UNSUPPORTED: grouped or bool match in literal callable profile');
           const subject=child(e.subject);
           const remaining=subject?new Set(subject):undefined;
@@ -1779,7 +1780,9 @@ class Parser {
         case 'binary':
           if(['+','-','*','/'].includes(e.op))return {kind:'binary',op:e.op,left:child(e.left),right:child(e.right)};
           break;
-        case 'match':return {kind:'match',subject:child(e.subject),arms:e.arms.map(a=>({value:a.value,body:child(a.body)}))};
+        case 'match':
+          if(e.arms.some(a=>a.guardFalse))fail('guarded match in closed named stage unsupported',at,'E_NAMED_STAGE_PROFILE');
+          return {kind:'match',subject:child(e.subject),arms:e.arms.map(a=>({value:a.value,body:child(a.body)}))};
       }
       fail('unsupported capture, call or expression in named stage',at,'E_NAMED_STAGE_PROFILE');
     };
@@ -2111,7 +2114,7 @@ class Parser {
     let family=null,wildcard=false;
     const ended=()=>braced?this.peek().value==='}':this.peek().value==='end';
     while(!ended()&&this.peek().kind!=='eof') {
-      let tag=null, bind=null, value=null;
+      let tag=null, bind=null, value=null, resolvedTypeWildcard=false, guardFalse=false;
       const canonicalDefault=this.eat('default');
       const legacyElse=!canonicalDefault&&this.eat('else');
       if(canonicalDefault||legacyElse) {
@@ -2121,7 +2124,7 @@ class Parser {
         if(family==='adt')fail('cannot mix scalar and ADT patterns',this.peek());
         family='int';
         const resolved=this.scalarPatternArm(this.patternDescriptor());
-        tag=resolved.tag;value=resolved.value;
+        tag=resolved.tag;value=resolved.value;resolvedTypeWildcard=tag==='wildcard';
       } else {
         this.expect('on');
         const at=this.peek();
@@ -2131,7 +2134,7 @@ class Parser {
           if(family==='adt')fail('cannot mix scalar and ADT patterns',at);
           family='int';
           const resolved=this.scalarPatternArm(this.patternRef(false));
-          tag=resolved.tag;value=resolved.value;
+          tag=resolved.tag;value=resolved.value;resolvedTypeWildcard=tag==='wildcard';
         } else if(this.eat('_')){
           if(family==='adt')fail('ADT match forbids wildcard');
           family='int';tag='wildcard';
@@ -2153,11 +2156,21 @@ class Parser {
           value=this.patternLiteral();
         }
       }
+      // A type-test covering the scalar domain is not an unconditional
+      // fallback when it carries a guard. Admit only literal boolean guards
+      // on such type patterns in this profile; preserve the disabled body
+      // in checked IR so type errors cannot be erased by constant folding.
+      if(resolvedTypeWildcard&&this.eat('when')){
+        if(this.eat('false'))guardFalse=true;
+        else if(!this.eat('true'))fail('scalar type-pattern guard requires a literal bool in this profile',this.peek());
+      }
       if(tag==='wildcard'&&(this.peek().value==='when'||this.peek().value==='as'))
         fail('match default/wildcard arm cannot have a guard or binding',this.peek());
       if(wildcard)fail('unreachable arm after wildcard',this.peek());
-      if(tag==='wildcard')wildcard=true;
-      if(tag==='membership') {
+      if(tag==='wildcard'&&!guardFalse)wildcard=true;
+      if(guardFalse) {
+        // No coverage contribution from the disabled type-test arm.
+      } else if(tag==='membership') {
         // Preserve ordered semantics with one shared body. Prior literal
         // coverage may eliminate alternatives, never the whole arm.
         value=value.filter(item=>!seen.has('int:'+item));
@@ -2184,7 +2197,7 @@ class Parser {
       const separated=this.eat(',');
       if(!block&&!separated&&!ended()&&!['on','in','is','default','else'].includes(this.peek().value))
         fail('expected match arm boundary',this.peek());
-      arms.push({tag,bind,value,body});
+      arms.push({tag,bind,value,body,...(guardFalse?{guardFalse:true}:{})});
       if(arms.length>256)fail('match arm limit');
     }
     this.expect(braced?'}':'end');
@@ -2207,7 +2220,7 @@ class Parser {
       if(boolDomain||!this.literalDenotations.size)fail('scalar match requires exhaustive coverage');
       this.literalExhaustiveMatchSeen=true;
     }
-    return {kind:'match',...(boolDomain?{subjectType:'bool'}:{}),subject,arms:arms.map(arm=>({value:arm.value,body:arm.body}))};
+    return {kind:'match',...(boolDomain?{subjectType:'bool'}:{}),subject,arms:arms.map(arm=>({value:arm.value,body:arm.body,...(arm.guardFalse?{guardFalse:true}:{})}))};
   }
 }
 function resolveProgram(parsed) {
@@ -2830,7 +2843,7 @@ function resolveProgram(parsed) {
         if(owner.ownerKind==='method')
           fail('match inside method body unsupported in convergence slice');
         return {kind:'match',...(expr.subjectType==='bool'?{subjectType:'bool'}:{}),subject:resolve(expr.subject,owner,depth+1,bindings),
-        arms:expr.arms.map(arm=>({value:arm.value,body:resolve(arm.body,owner,depth+1,bindings)}))};
+        arms:expr.arms.map(arm=>({value:arm.value,body:resolve(arm.body,owner,depth+1,bindings),...(arm.guardFalse?{guardFalse:true}:{})}))};
       case 'adtMatch': {
         if(owner.ownerKind==='method')
           fail('ADT match inside method body unsupported in convergence slice');
@@ -3078,6 +3091,7 @@ function emitProgram(program) {
         // so no fallthrough and unmatched arm expressions stay lazy.
         const lines=['(()=>{const _subject='+emitExpr(expr.subject,depth+1)+';switch(_subject){'];
         expr.arms.forEach(arm=>{
+          if(arm.guardFalse)return; // already checked, never selected
           if(Array.isArray(arm.value)) {
             for(const value of arm.value)lines.push('case '+(typeof value==='boolean'?String(value):value+'n')+':');
           } else lines.push(arm.value===null?'default:':'case '+(typeof arm.value==='boolean'?String(arm.value):arm.value+'n')+':');

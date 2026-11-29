@@ -168,3 +168,23 @@ test('bool pattern domain cannot coerce integers or fabricate exhaustiveness',()
     'pub fnc main():int { return match true over on true -> 42,on 1 -> 0,on _ -> 1 end; }'
   ])assert.throws(()=>compileProgramV2(source),/error:/,source);
 });
+
+test('owner exact mixed Pattern[] syntax preserves checked guest dispatch',async()=>{
+  const prefix='const Pattern[] ps = [on 5, is int]; ';
+  for(const subject of ['5','7']){
+    const src=prefix+'pub fnc main():int { return match '+subject+' over in ps -> 42 end; }';
+    assert.equal((await load(src)).main(),42n);
+  }
+  assert.equal((await load(prefix+'pub fnc main():int { return match 5 over in ps when false -> 0, on _ -> 42 end; }')).main(),42n);
+  assert.equal((await load(prefix+'pub fnc main():int { return match 7 over in ps when true -> 42 end; }')).main(),42n);
+  assert.equal((await load(prefix+'pub fnc main():int { return match 5 over in ps when false -> 1 / 0, on _ -> 42 end; }')).main(),42n);
+  for(const tail of [
+    'pub fnc main():int { return match 5 over in ps when false -> 42 end; }',
+    'pub fnc main():int { return match 5 over in ps when false -> true, on _ -> 42 end; }',
+    'pub fnc main():int { return match 5 over in ps when 1 -> 42, on _ -> 0 end; }',
+    'pub fnc main():int { return match 5 over in ps when true -> 42, on _ -> 0 end; }',
+    'pub fnc main():int { return match 5 over is in ps -> 42 end; }',
+    'pub fnc main():int { return ps; }',
+    'pub fnc main():int { return match true over in ps -> 42, on _ -> 0 end; }'
+  ])assert.throws(()=>compileProgramV2(prefix+tail),/error:/,tail);
+});
