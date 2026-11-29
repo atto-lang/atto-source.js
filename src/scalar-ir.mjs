@@ -110,7 +110,28 @@ export function resolveScalarIR(parsedFunctions,prior=null,track=true) {
     slots.set(fnName, i);
   });
   const context=track?JSON.stringify(parsedFunctions.map(f=>[f.name,f.params.length])):null;
+  // Prior IR was fully validated at restore. Function identity is its name
+  // within this already package/ABI-fenced generation, not its numeric slot.
+  const previous=track&&prior&&prior.context!==null?
+    new Map(prior.ir.functions.map((f,i)=>[f.name,{body:f.body,key:prior.keys[i]}])):new Map();
   const compatible=track&&prior&&prior.context===context;
+  // Rebase only the numeric call references, preserving resolved parameters.
+  // Any changed/missing callee ABI falls back to ordinary source resolution.
+  const missing=Symbol('changed callee');
+  function relocate(e){
+    switch(e.kind){
+      case 'int':case 'param':return e;
+      case 'neg':return {...e,inner:relocate(e.inner)};
+      case 'binary':return {...e,left:relocate(e.left),right:relocate(e.right)};
+      case 'entryProjection':return {...e,first:relocate(e.first),second:relocate(e.second)};
+      case 'call':{
+        const old=prior.ir.functions[e.target],target=slots.get(old.name);
+        if(target===undefined||parsedFunctions[target].params.length!==old.params.length)throw missing;
+        return {...e,target,args:e.args.map(relocate)};
+      }
+      default:fail('invalid prior scalar expression');
+    }
+  }
   const keys=[];let resolved=0,reused=0;
   let nodes = 0;
   function convert(expr, params, depth = 0) {
@@ -152,10 +173,13 @@ export function resolveScalarIR(parsedFunctions,prior=null,track=true) {
         // Avoid recursively expanding shared AST subtrees before admission.
         const identity=expressionIdentity(fn,MAX_NODES-nodes);
         if(identity)key=identity.key;
-        if(compatible&&key!==null&&prior.keys[i]===key){
-          body=prior.ir.functions[i].body;
-          nodes+=identity.nodes;
-          reused++;
+        const old=previous.get(fn.name);
+        if(key!==null&&old?.key===key){
+          try{
+            body=compatible?old.body:relocate(old.body);
+            nodes+=identity.nodes;
+            reused++;
+          }catch(e){if(e!==missing)throw e;}
         }
       }
       if(body===undefined){

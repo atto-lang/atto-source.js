@@ -92,15 +92,39 @@ test('combined resolution memo avoids conversion on body edits, fences slot chan
  const edited=source.replace('x+1','x+2');
  const b=build({...opts,source:edited});assert.deepEqual(counts(b),[1,2,1,2]);assert.equal(b.code,compile(edited));
  assert.equal((await load(b.code)).main(),43n);
- // The same ordered names with different arity must re-resolve all bodies.
+ // Only the changed declaration and caller need fresh resolution.
  const arity=edited.replace('fnc f(int x)','fnc f(int x,int y)').replace('f(x)','f(x,0)');
- const changed=build({...opts,source:arity});assert.equal(changed.reusedResolutions,0);assert.equal(changed.resolvedFunctions,3);assert.equal(changed.code,compile(arity));
- const restore=build({...opts,source:edited});assert.equal(restore.resolvedFunctions,3);
+ const changed=build({...opts,source:arity});assert.equal(changed.reusedResolutions,1);assert.equal(changed.resolvedFunctions,2);assert.equal(changed.code,compile(arity));
+ const restore=build({...opts,source:edited});assert.equal(restore.resolvedFunctions,2);assert.equal(restore.reusedResolutions,1);
  const before=snap(root);
  for(const invalid of [edited.replace('x+2','g(x)'),edited.replace('f(x)','f()'),edited.replace('x+2','unknown')]){
    assert.throws(()=>build({...opts,source:invalid}));assert.deepEqual(snap(root),before);
  }
  const reordered='pub fnc main():int{return g(41);} fnc g(int x):int{return f(x);} fnc f(int x):int{return x+2;}';
- const r=build({...opts,source:reordered});assert.deepEqual(counts(r),[3,0,0,3]);assert.equal(r.code,compile(reordered));
+ const r=build({...opts,source:reordered});assert.deepEqual(counts(r),[0,3,0,3]);assert.equal(r.code,compile(reordered));
  const cold=build({...opts,source:reordered,cold:true});assert.deepEqual(counts(cold),[3,0,3,0]);assert.equal(cold.code,r.code);
+}));
+
+test('symbolic resolution relocates all declaration permutations and ignores unrelated additions',()=>scratch(async root=>{
+ const {compileCachedCheckedScalarIR:build}=await import('../src/compiler-checked-ir-cache.node.mjs');
+ const {compile}=await import('../src/compiler.mjs');
+ const f='fnc f(int x):int{return x+1;}',g='fnc g(int x):int{return f(x);}',m='pub fnc main():int{return g(41);}';
+ const opts={...base,root,fragments:true,expectedCompilerSha256:installationDigest('scalar')};
+ const variants=[[f,g,m],[f,m,g],[g,f,m],[g,m,f],[m,f,g],[m,g,f]];
+ for(const [i,parts] of variants.entries()){
+   const source=parts.join(' '),r=build({...opts,source});
+   assert.deepEqual([r.resolvedFunctions,r.reusedResolutions],i===0?[3,0]:[0,3]);
+   assert.equal(r.code,compile(source));
+   assert.equal((await load(r.code)).main(),42n);
+ }
+ const extra='fnc spare(int x):int{return x*2;}';
+ const a=build({...opts,source:[extra,m,g,f].join(' ')});
+ assert.deepEqual([a.resolvedFunctions,a.reusedResolutions],[1,3]);
+ const b=build({...opts,source:[m,g,f].join(' ')});
+ assert.deepEqual([b.resolvedFunctions,b.reusedResolutions],[0,3]);
+ assert.equal(b.code,compile([m,g,f].join(' ')));
+ const before=snap(root);
+ assert.throws(()=>build({...opts,source:[m,g].join(' ')}),/unresolved identifier f/);
+ assert.throws(()=>build({...opts,source:[m,g,f.replace('int x','int x,int y')].join(' ')}),/arity mismatch/);
+ assert.deepEqual(snap(root),before);
 }));
