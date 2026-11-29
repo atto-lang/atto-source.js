@@ -78,3 +78,25 @@ test('portable scalar declaration name bounds',()=>{
   const code='fnc '+name+'(int x): int { return x; } fnc main(): int { return '+name+'(42); }';
   assert.throws(()=>indexFactsV1(code,'main.atto'));
 });
+
+test('quartet int_order fixture preserves parameter ordinal and ordinary emission',()=>{
+  // Exact same source bytes as atto-index.rs #37. Distinct argument values
+  // and a noncommutative expression prevent order-neutral fixture drift.
+  const code='fnc choose(int first, int second): int { return first - second; }\nfnc main(): int { return choose(42, 21); }\n';
+  const before=compileAttoScalarV1(code);
+  const [header,...rows]=indexFactsV1(code,'src/int_order.atto').trim().split('\n').map(JSON.parse);
+  assert.equal(header.unit,'src/int_order.atto');
+  assert.equal(header.source_sha256,createHash('sha256').update(code).digest('hex'));
+  const functions=rows.filter(r=>r.kind==='function').map(r=>[r.id,r.qname,r.arity,r.owner,r.ret,r.suspends]);
+  assert.deepEqual(functions,[
+    ['choose/2','choose',2,'top','int',false],
+    ['main/0','main',0,'top','int',false]
+  ]);
+  const parameters=rows.filter(r=>r.kind==='binding').map(r=>[r.id,r.fn,r.name,r.type,r.param_index,r.mutable]);
+  assert.deepEqual(parameters,[
+    ['choose/2#first@0','choose/2','first','int',0,false],
+    ['choose/2#second@0','choose/2','second','int',1,false]
+  ]);
+  assert.ok(rows.filter(r=>r.kind==='function').every(r=>r.coverage==='partial'&&r.rejected===null));
+  assert.equal(compileAttoScalarV1(code),before);
+});
