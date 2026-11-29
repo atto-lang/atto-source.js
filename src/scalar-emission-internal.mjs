@@ -4,13 +4,15 @@
 import {validateScalarIR} from './scalar-ir.mjs';
 import {CompileError} from './compile-error.mjs';
 import {ENTRY_METERING_PRELUDE} from './entry-metering-v1.mjs';
-export function emitValidated(input,prior,metered=false,externalCount=0) {
+export function emitValidated(input,prior,metered=false,externalCount=0,symbolic=false) {
   const ir = validateScalarIR(input);
   if(!Number.isSafeInteger(externalCount)||externalCount<0||externalCount>128||externalCount>=ir.functions.length||
      (externalCount&&metered)||ir.functions.slice(0,externalCount).some(f=>f.pub||f.body.kind!=='int'||f.body.value!=='0'))
     throw new CompileError('invalid external scalar slot boundary');
+  if(symbolic&&(metered||externalCount))throw new CompileError('symbolic session requires closed trusted scalar profile');
   const next=new Map();let emitted=0,reused=0;
   const fns = ir.functions;
+  let callLabel=t=>'_f'+t;
   function lower(e, depth = 0) {
     if (depth > 384) throw new CompileError('expression depth limit during lowering');
     if (e.kind === 'int') return e.value + 'n';
@@ -31,7 +33,7 @@ export function emitValidated(input,prior,metered=false,externalCount=0) {
         lower(e.first, depth+1)+','+lower(e.second, depth+1)+')';
     }
     if (e.kind === 'call') {
-      return '_f' + e.target + '(' + e.args.map(arg => lower(arg, depth+1)).join(',') + ')';
+      return callLabel(e.target) + '(' + e.args.map(arg => lower(arg, depth+1)).join(',') + ')';
     }
     throw new CompileError('invalid IR expression');
   }
@@ -55,14 +57,27 @@ export function emitValidated(input,prior,metered=false,externalCount=0) {
     if(i<externalCount)return;
     // Names and visibility affect the rebuilt export table, not the numeric
     // function fragment. The validated body contains resolved slot indices.
-    const key=JSON.stringify([metered,externalCount,i,f.params.length,f.body]);
+    // Symbolic templates live only in the opt-in private in-memory session.
+    // All source and IR checks still execute before this branch.
+    const slots=[i], ordinals=new Map();
+    const key=symbolic?JSON.stringify(['symbolic-v1',f.name,f.params.length,
+      JSON.stringify(f.body,(k,v)=>{
+        if(k!=='target')return v;
+        if(!ordinals.has(v)){ordinals.set(v,slots.length);slots.push(v);}
+        return fns[v].name;
+      })]):JSON.stringify([metered,externalCount,i,f.params.length,f.body]);
     let body=prior.get(key);
     if(body===undefined){
       const params=f.params.map((_,j)=>'_p'+j);
-      body=['function _f'+i+'('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
+      const own=symbolic?'@0@':'_f'+i;
+      callLabel=symbolic?t=>'@'+ordinals.get(t)+'@':t=>'_f'+t;
+      body=['function '+own+'('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
       emitted++;
     }else reused++;
-    next.set(key,body);out.push(body);
+    next.set(key,body);
+    // No user text or export names occur in validated scalar fragments;
+    // the @ordinal@ markers are introduced solely at symbolic label sites.
+    out.push(symbolic?body.replace(/@(\d+)@/g,(_,n)=>'_f'+slots[Number(n)]):body);
   });
   if(externalCount){
     out.push('const api=Object.create(null);');
