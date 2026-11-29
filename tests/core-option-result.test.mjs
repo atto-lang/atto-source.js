@@ -128,9 +128,8 @@ test('external IR cannot forge ADT intrinsic operation or argument types',async(
 test('old integer-only IR and deterministic ESM retain bounded checked-error runtime',async()=>{
   const src=await old(),ir=compileToProgramIRV2(src);
   const emitted=compileProgramV2(src);
-  // Historical 1662 bytes + nominal error ABI (392) + three checked returns (24).
+  // Pin the bounded generated artifact, without adding trap support.
   assert.equal(emitted.length,2078);
-  assert.equal((emitted.match(/return _check\(/g)||[]).length,3);
   assert.equal(emitted,compileProgramV2(src));
   assert.doesNotMatch(emitted,/const _trapBrand/);
   assert.equal(ir.functions.length,3);

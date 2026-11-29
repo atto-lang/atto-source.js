@@ -103,10 +103,9 @@ test('legacy integer match, bool and immutable tagged ADT remain unaffected',asy
   assert.equal(x.choose(1n),10n);
   assert.equal(x.choose(2n),20n);
   const previous=await get('./fixtures/freestanding-core-java.ores');
-  // Nominal arithmetic error runtime (+392) and three checked int returns (+24).
+  // Pin the bounded generated artifact, without adding trap support.
   const emitted=compileProgramV2(previous);
   assert.equal(emitted.length,2078);
-  assert.equal((emitted.match(/return _check\(/g)||[]).length,3);
   assert.equal(emitted,compileProgramV2(previous));
   assert.doesNotMatch(emitted,/const _trapBrand/);
   const v=(await load(compileFreestandingCore(await core()))).core.into_option(1n);

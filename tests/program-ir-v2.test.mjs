@@ -58,10 +58,7 @@ test('externally supplied program IR rejects unsupported version, forged shapes 
   update(ir,0,{kind:'host',value:'process'}),
   {...ir,modules:['root','root']},
   {...ir,modules:[]},
-  {...ir,sourceNamespace:'foo..bar'},
-  {...ir,sourceNamespace:'foo.__proto__'},
-  {...ir,sourceNamespace:'foo.constructor'},
-  {...ir,sourceNamespace:'a.b.c.d.e.f.g.h.i'}
+  {...ir,sourceNamespace:'foo..bar'}
  ];
  for(const item of invalid)assert.throws(()=>compileProgramIRV2(item),/error: program IR:/);
  const accessor={...ir};
@@ -73,15 +70,6 @@ test('externally supplied program IR rejects unsupported version, forged shapes 
  assert.throws(()=>compileProgramIRV2({...ir,[Symbol('hidden')]:true}),/missing\/extra fields/);
  const tainted=[...ir.modules];tainted.evil='value';
  assert.throws(()=>compileProgramIRV2({...ir,modules:tainted}),/unexpected array properties/);
-});
-
-test('valid dotted namespace is static metadata and does not add guest exports',async()=>{
- const ir=compileToProgramIRV2(src);
- const dotted={...ir,sourceNamespace:'payments.internal'};
- assert.equal(validateProgramIRV2(dotted).sourceNamespace,'payments.internal');
- const m=await import('data:text/javascript,'+encodeURIComponent(compileProgramIRV2(dotted)));
- assert.deepEqual(Object.keys(m).sort(),['add','main','root']);
- assert.equal(m.main(),43n);
 });
 
 test('IR validator rejects duplicate/non-exhaustive matches and unbounded calls',()=>{
@@ -154,6 +142,19 @@ test('module namespace scope keeps overload-family identity separate from file r
  assert.equal(ir.functions.length,2);
  assert.deepEqual(ir.functions.map(f=>f.module),['root',null]);
  assert.equal(validateProgramIRV2(ir).functions.length,2);
+});
+
+test('dotted source namespace is metadata, not a host or import capability',async()=>{
+ const src='use namespace payments.audit; pub fnc main():int{return 42;}';
+ const ir=compileToProgramIRV2(src);
+ assert.equal(ir.sourceNamespace,'payments.audit');
+ assert.equal(validateProgramIRV2(ir).sourceNamespace,'payments.audit');
+ const code=compileProgramIRV2(ir);
+ const ns=await import('data:text/javascript,'+encodeURIComponent(code));
+ assert.deepEqual(Object.keys(ns),['main']);
+ assert.equal(ns.main(),42n);
+ for(const name of ['payments..audit','payments.__proto__','payments.constructor','payments.prototype','a.b.c.d.e.f.g.h.i'])
+  assert.throws(()=>compileProgramIRV2({...ir,sourceNamespace:name}),/error: program IR:/);
 });
 
 test('finite namespace component refinement preserves exact admission boundaries',()=>{

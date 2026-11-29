@@ -47,9 +47,9 @@ jobs:
           awk '
             /^[[:space:]]*(#|$)/ { next }
             NF != 2 || $2 != "@ORESoftware" { bad = 1 }
-            $1 == "*" { defaults++; if (rules != 0) bad = 1; rules++; next }
+            $1 == "*" { if (seen || ++defaults != 1) bad = 1; next }
+            { seen = 1 }
             $1 !~ /^\// { bad = 1 }
-            { rules++ }
             $1 == "/.github/workflows/" { workflows++ }
             $1 == "/.github/CODEOWNERS" { owners++ }
             $1 == "/.github/private-ci-approved-repositories.txt" { allowlist++ }

@@ -16,13 +16,13 @@ test('scalar IR prevents custom array map methods from executing during validati
     Object.setPrototypeOf(arr,Object.create(Array.prototype,{
       map:{value(){executions++;return [];},configurable:true}
     }));
-    assert.throws(()=>validateScalarIR(malformed),/invalid array size/);
+    assert.throws(()=>validateScalarIR(malformed),/non-plain object/);
     assert.equal(executions,0);
   }
   const malformed=clone();
   class Forged extends Array{map(){throw Error('unsafe map call');}}
   malformed.functions=new Forged(...malformed.functions);
-  assert.throws(()=>compileIR(malformed),/invalid array size/);
+  assert.throws(()=>compileIR(malformed),/non-plain object/);
 });
 
 test('scalar IR rejects noncanonical additional array keys and accessor holes',()=>{
