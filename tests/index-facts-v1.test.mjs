@@ -26,7 +26,7 @@ test('actual scalar compiler: common declaration corpus and exact byte identity'
   assert.equal(compileAttoScalarV1(source),before);
 });
 test('reject invalid profile, source and unit identities',()=>{
-  for(const unit of ['../x.atto','/x.atto','src//x.atto','src/a::b.atto','x.ores','src\\x.atto'])
+  for(const unit of ['../x.atto','/x.atto','src//x.atto','src/a::b.atto','src\\x.atto'])
     assert.throws(()=>indexFactsV1(source,unit));
   for(const code of ['\uFEFF'+source,source+'\0','fnc main(): int { return missing; }',
     'fnc main(bool b): bool { return b; }'])
@@ -47,13 +47,13 @@ test('host CLI emits exact JSONL or no stdout on rejection',()=>{
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
 
-test('logical unit Unicode and UTF-8 byte boundary match Rust admission',()=>{
-  for(const unit of ['src/é.atto','src/漢字.atto','src/🙂.atto','src/a"b.atto','src/a b.atto']){
+test('logical unit Unicode and canonical non-filename identity match Rust admission',()=>{
+  for(const unit of ['src/é.atto','src/漢字.atto','src/🙂.atto','src/a"b.atto','src/a b.atto','logical','x.ores','é'.repeat(510)+'.atto']){
     const head=JSON.parse(indexFactsV1(source,unit).split('\n')[0]);
     assert.equal(head.unit,unit);
   }
   assert.doesNotThrow(()=>indexFactsV1(source,'é'.repeat(509)+'a.atto'));
-  for(const unit of ['é'.repeat(510)+'.atto','\ud800.atto','src/\u0085x.atto','x.atto\n'])
+  for(const unit of ['\ud800.atto','src/\u0085x.atto','x.atto\n'])
     assert.throws(()=>indexFactsV1(source,unit));
 });
 
@@ -62,9 +62,9 @@ test('exhaustive UTF-8 logical unit oracle is a mandatory test',()=>{
   const result=spawnSync(process.execPath,[model],{encoding:'utf8',timeout:60000});
   assert.equal(result.status,0,result.stderr);
   const evidence=JSON.parse(result.stdout);
-  assert.equal(evidence.cases,1118576);
-  assert.equal(evidence.assertions,1118577);
-  assert.ok(evidence.asciiMisses>0&&evidence.utf16BudgetMisses>0);
+  assert.equal(evidence.cases,1118577);
+  assert.equal(evidence.assertions,1118578);
+  assert.ok(evidence.suffixOrBudgetMisses>0);
 });
 
 test('portable scalar declaration name bounds',()=>{
