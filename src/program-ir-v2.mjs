@@ -1,3 +1,4 @@
+import {snapshotIRData} from './ir-data-snapshot.mjs';
 import {isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {validateNamedStageBody} from './closed-named-stage.mjs';
 /**
@@ -137,6 +138,7 @@ function symbolName(s){
  * Direct object inputs are trusted data only, not a JavaScript sandbox.
  */
 export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout = false) {
+  input=snapshotIRData(input,fail);
   if(input===null||typeof input!=='object'||Array.isArray(input))
     fail('program: expected object');
   const rawKeys=Reflect.ownKeys(input);
