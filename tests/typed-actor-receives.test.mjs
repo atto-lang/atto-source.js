@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {transpile_to_worker, TranspileError} from '../src/transpile-worker.mjs';
 
 // Exact subset: one statically typed ActorMail<int> and a trusted JS i64 route.
@@ -92,7 +93,7 @@ test('unproved outbound syntax still fails closed before generated JavaScript', 
 
 test('unsupported unions and rewritten payloads cannot masquerade as typed ingress', () => {
   reject(with_header.replace('receives int as','receives int | String as'),
-         'E_UNSUPPORTED_TOKEN');
+         'E_UNSUPPORTED_ACTOR_SYNTAX');
   reject(with_header.replace('ActorMail<int>','ActorMail<bool>'),
          'E_ACTOR_RECEIVES');
 });
@@ -171,10 +172,103 @@ test('checked bool header is not silently widened to int or string payload', () 
 test('canonical cross-compiler bool/never .atto fixture generates and executes JS guest', async () => {
   const exactSource=readFileSync(new URL('./fixtures/actor-bool-never-parity-v1.atto',
                                             import.meta.url),'utf8');
-  assert.equal(exactSource.trim(),boolActor.trim(),
-    'compiler checks same .atto bytes pinned in all parity repositories');
+  assert.equal(createHash('sha1')
+    .update('blob '+Buffer.byteLength(exactSource,'utf8')+String.fromCharCode(0))
+    .update(exactSource,'utf8').digest('hex'),
+    'a103999dd9b047e24ae79fedd88398374bc10590',
+    'exact canonical positive fixture bytes');
   const actor=await instantiate(exactSource);
   assert.deepEqual(await actor.on_message(),{value:'0',stdout:'',actors:1});
   assert.equal((await actor.on_route(boolRoute(1))).stdout,'true\n');
   assert.equal((await actor.on_route(boolRoute(0))).stdout,'false\n');
+});
+
+test('checked-i64 panic terminates only the failed generated actor, with one terminal receipt', async () => {
+  // The exact Git blob is shared with platform conformance and the HDL
+  // fail-closed test; no handwritten test-only variation of the source.
+  const guestSource=readFileSync(new URL('./fixtures/atto-theater-v1/checked-i64-terminal.atto',
+                                          import.meta.url),'utf8');
+  const gitBlob=createHash('sha1')
+    .update('blob '+Buffer.byteLength(guestSource,'utf8')+String.fromCharCode(0))
+    .update(guestSource,'utf8').digest('hex');
+  assert.equal(gitBlob,'8a981a3545e0307387af83b0fc306c012d52f831');
+  const failed = await instantiate(guestSource);
+  const sibling = await instantiate(guestSource);
+  await failed.on_message();
+  await sibling.on_message();
+  assert.equal((await failed.on_route(route(9223372036854775807n))).stdout,
+    '9223372036854775807\n');
+  const first = await failed.on_route(route(1)).then(
+    () => { throw new Error('overflow unexpectedly accepted'); },
+    error => error
+  );
+  assert.equal(first.message, 'E_GUEST_PANIC_1');
+  assert.deepEqual(first.actor_failure, {
+    kind:'panic',actor_id:1,parent_id:0,actor_type:'Counter',reason:'E_GUEST_PANIC_1'
+  });
+  for (const packet of [route(0), route(1), {...route(1), wire_type:'control'}]) {
+    const subsequent = await failed.on_route(packet).then(
+      () => { throw new Error('terminated actor accepted message'); },
+      error => error
+    );
+    assert.equal(subsequent.message, 'E_ACTOR_TERMINATED');
+    assert.equal(subsequent.actor_failure, undefined,
+      'an already-terminated actor cannot emit another failure receipt');
+  }
+  assert.equal((await sibling.on_route(route(41))).stdout, '41\n',
+    'failure must not terminate an independent actor instance');
+});
+
+test('canonical cross-backend Ensemble share! try_publish fixture fails closed before JS guest emission', () => {
+  const source=readFileSync(new URL(
+    './fixtures/atto-ensemble-v1/canonical-unlowered-try-publish.atto',
+    import.meta.url),'utf8');
+  const sha=createHash('sha1')
+    .update('blob '+Buffer.byteLength(source,'utf8')+String.fromCharCode(0))
+    .update(source,'utf8').digest('hex');
+  assert.equal(sha,'c562ad380bb283da9ffa26160653c1186ab63462',
+    'pin the exact LLVM/.NET/Wasm/HDL/JS/conformance AttoLang source blob');
+  for(const candidate of [
+    source,
+    'val r = imported_topic.try_publish(share! event)?;',
+    'val r = topic?.try_publish(share! event)?;',
+    'val r = topic /* trivia */ . try_publish(share! event)?;',
+    'val f = topic.try_publish;',
+  ]) reject(candidate,'E_ACTOR_PUBSUB_UNSUPPORTED');
+  // Quoted strings and comments may mention a topic without granting a
+  // capability or invoking a parser fallback.
+  for(const candidate of [
+    baseline+' // topic.try_publish(share! event)?\n',
+    baseline+' /* topic.try_publish(share!event)? */',
+  ]) assert.doesNotThrow(()=>transpile_to_worker(candidate));
+  assert.throws(()=>transpile_to_worker(
+    'pub fnc main(): int { return 42; } "topic.try_publish(share! event)?"'),
+    e=>e instanceof TranspileError&&e.code==='E_TRAILING_SOURCE',
+    'quoted text is opaque and cannot trigger the pubsub gate');
+});
+
+
+test('canonical bool actor negatives use exact shared fixture blobs and compiler diagnostics', () => {
+  const cases = [
+  [
+    "02-receives-handler-mismatch.atto",
+    "fe76f70ef141b7bba74254ecaf7708f881144f32",
+    "E_ACTOR_RECEIVES"
+  ],
+  [
+    "03-sends-void-invalid.atto",
+    "0f1637268858eeac654cccc7f0c925e4f9c88572",
+    "E_ACTOR_SEND_CONTRACT"
+  ],
+  [
+    "04-duplicate-sends-clause.atto",
+    "df6aa49bd474e95d7df5092cea4ff41236c286a6",
+    "E_ACTOR_CONTRACT"
+  ]
+];
+  for (const [name,sha,code] of cases) {
+    const source=readFileSync(new URL('./fixtures/typed-actor-bool-v1/'+name,import.meta.url),'utf8');
+    assert.equal(createHash('sha1').update('blob '+Buffer.byteLength(source,'utf8')+String.fromCharCode(0)).update(source,'utf8').digest('hex'),sha);
+    reject(source,code);
+  }
 });
