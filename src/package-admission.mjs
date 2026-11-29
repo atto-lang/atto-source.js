@@ -5,6 +5,7 @@ import {constants} from 'node:fs';
 import {resolve, join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {HOST_ABI} from './host-bridge.mjs';
+import {parseStrictJsonReport} from './parity-json-strict.mjs';
 
 const SHA256=/^[0-9a-f]{64}$/;
 const SHA40=/^[0-9a-f]{40}$/;
@@ -61,6 +62,10 @@ function validateManifest(m){
      typeof m.provenanceNote!=='string'||m.provenanceNote.length>1024||
      !Array.isArray(m.publicEntrypoints)||m.publicEntrypoints.length>128||
      m.publicEntrypoints.some(v=>typeof v!=='string'||!NAME.test(v))||
+     // No once-only initialization contract is encoded by this signed
+     // artifact schema. Treating init as an ordinary entrypoint would
+     // bypass lifecycle isolation on the trusted Node loader.
+     m.publicEntrypoints.includes('init')||
      new Set(m.publicEntrypoints).size!==m.publicEntrypoints.length)
     throw new PackageAdmissionError('invalid or unsupported package manifest');
 }
@@ -89,7 +94,10 @@ export async function readVerifiedPackage({
   let manifest;
   try{
     const text=new TextDecoder('utf-8',{fatal:true}).decode(rawManifest);
-    manifest=JSON.parse(text);
+    // An independently pinned digest authenticates exact bytes, but JSON.parse
+    // silently uses last-wins for duplicate keys (even escaped key aliases).
+    // Reuse the bounded, duplicate-rejecting parser before materialization.
+    manifest=parseStrictJsonReport(text,65536,'package manifest');
   }catch{throw new PackageAdmissionError('invalid package JSON or UTF-8');}
   validateManifest(manifest);
   if(manifest.target!==target||manifest.moduleSha256!==expectedModuleSha256||

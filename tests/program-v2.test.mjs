@@ -56,6 +56,32 @@ test('fail closed: private module members, nested modules, namespacing and impor
     'pub fnc m(): int {return 1;} define module m pub fnc f(): int {return 2;} end'
   ]) assert.throws(()=>compileProgramV2(source),/error: program v2:/,source);
 });
+test('program-v2 static select forms fail closed before lowering',()=> {
+  const forms=[
+    'select { default: { return 1; } }',
+    'select over default: { return 1; } end',
+    'do select { default: { return 1; } }',
+    'do select over default: { return 1; } end',
+    'nb select { default: { return 1; } }',
+    'nb select over default: { return 1; } end',
+    'do nb select { default: { return 1; } }',
+    'do nb select over default: { return 1; } end',
+    'try select { default: { return 1; } }',
+    'try select over default: { return 1; } end'
+  ];
+  for(const form of forms) {
+    assert.throws(
+      ()=>compileProgramV2('pub fnc main(): int { '+form+' return 0; }'),
+      /static select requires checked Channel\/Future arbitration, actor-lane continuation, ownership and cancellation lowering in the JS backend/,
+      form
+    );
+  }
+  assert.doesNotThrow(()=>compileProgramV2(
+    'pub fnc main(): int { /* select over default: {} end */ return 1; }'));
+  assert.doesNotThrow(()=>compileProgramV2(
+    'pub define class X as pub select():int{return 1;} end'));
+});
+
 test('match literals, no fallthrough, exhaustive wildcard and subject evaluated once',async()=>{
   const code='pub fnc classify(int n): int {return match n over on -1 -> {11;} on 0 -> {22;} on _ -> {33;} end;}';
   const ns=await execute(code);
@@ -65,7 +91,7 @@ test('match literals, no fallthrough, exhaustive wildcard and subject evaluated 
   assert.equal((compileProgramV2(code).match(/const _subject=/g)||[]).length,1);
 });
 test('match else, lazy branches, and negative validations',async()=>{
-  const ns=await execute('pub fnc pick(int n): int {return match n on 1 -> {42;} else -> {1 % 0;} end;}');
+  const ns=await execute('pub fnc pick(int n): int {return match n on 1 -> {42;} else -> {Integer.rem(1, 0);} end;}');
   assert.equal(ns.pick(1n),42n);
   assert.throws(()=>ns.pick(2n),RangeError);
   for(const source of [
@@ -203,4 +229,58 @@ test('empty named module still emits an empty runtime namespace object',async()=
   assert.deepEqual(Object.keys(ns.empty),[]);
   assert.equal(Object.getPrototypeOf(ns.empty),null);
   assert.equal(Object.isFrozen(ns.empty),true);
+});
+
+test('namespace/lifecycle parity rejects unverified linking and init emission',()=>{
+  assert.throws(()=>compileProgramV2(
+    'import namespace billing as payments from checkout; define module app as pub fnc main(): int {return 1;} end'
+  ),/import namespace requires verified manifest package index/);
+  assert.throws(()=>compileProgramV2(
+    'namespace billing; define module app as pub fnc init(): int {return 1;} pub fnc main(): int {return 0;} end'
+  ),/init lifecycle requires once-only reachable initialization lowering/);
+  // A normal source unit has no directory scanning, ambient namespace
+  // discovery, or unexpected init side effects.
+  assert.doesNotThrow(()=>compileProgramV2(
+    'namespace billing; define module app as pub fnc main(): int {return 42;} end'
+  ));
+});
+
+test('init is not callable through either public or private source declarations',()=>{
+  for (const source of [
+    'pub fnc init(): int {return 1;}',
+    'fnc init(): int {return 1;} pub fnc main(): int {return 42;}',
+    'define module app as fnc init(): int {return 1;} end',
+    'namespace billing; define module app as pub routine init(): int {return 1;} end'
+  ]) assert.throws(()=>compileProgramV2(source),
+    /init lifecycle requires once-only reachable initialization lowering/,source);
+});
+
+test('unverified import forms cannot fall back to implicit ESM linking',()=>{
+  for (const source of [
+    'import module billing from checkout; pub fnc main(): int {return 42;}',
+    'import billing; pub fnc main(): int {return 42;}',
+    'namespace app; import other from lib; pub fnc main(): int {return 42;}'
+  ]) assert.throws(()=>compileProgramV2(source),
+    /cross-file import requires verified source graph lowering/,source);
+});
+
+test('quoted import paths fail closed lexically until package-graph linking exists',()=>{
+  for(const source of [
+    'import namespace billing as payments from "checkout"; pub fnc main(): int {return 42;}',
+    'import module billing from "checkout"; pub fnc main(): int {return 42;}',
+    'namespace app; import other from "./lib"; pub fnc main(): int {return 42;}'
+  ]) assert.throws(()=>compileProgramV2(source),/error: program v2:/,source);
+});
+
+test('comment text naming import namespace and init does not activate loader effects',async()=>{
+  const source=[
+    'namespace billing;',
+    '// import namespace forged as remote from "evil";',
+    '/* pub fnc init(): int {return 0;} */',
+    'define module app as pub fnc main(): int {return 42;} end'
+  ].join('\n');
+  const ns=await execute(source);
+  assert.deepEqual(Object.keys(ns),['app']);
+  assert.equal(ns.app.main(),42n);
+  assert.equal(Object.hasOwn(ns.app,'init'),false);
 });
