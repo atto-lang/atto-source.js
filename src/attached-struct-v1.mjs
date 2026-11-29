@@ -195,7 +195,9 @@ class Reader{
   mutateArray(){const a=this.array;this.need(a.name);const row=this.fixedIndex(a.size);this.need('.');const field=a.fields.indexOf(this.path());demand(field>=0,'unknown array field');this.need('+');this.need('=');const delta=this.expr(null);demand(delta.type==='int','array mutation type');this.need(';');const cell=a.id+'['+this.arrayOffset(field,row)+']';return cell+'=_checked('+cell+'+('+delta.code+'));'}
   bind(){
     if(this.t[this.i+2]===':'&&this.t[this.i+3]==='Array')return this.bindArray();
-    this.need('let');const mut=this.eat('mut');let name=this.name(),annotation=null;if(this.eat(':')){annotation=this.type();demand(this.owners.has(annotation),'expected nominal value type')}else if(this.owners.has(name)){annotation=name;name=this.name()}
+    // Fixed val and val mut are admitted for owned attached values only.
+    // Legacy let declarations remain fixed in this profile until rebind lowering.
+    if(!this.eat('val'))this.need('let');const mut=this.eat('mut');let name=this.name(),annotation=null;if(this.eat(':')){annotation=this.type();demand(this.owners.has(annotation),'expected nominal value type')}else if(this.owners.has(name)){annotation=name;name=this.name()}
     demand(!this.values.has(name)&&!this.owners.has(name)&&name!==this.seed?.name&&name!==this.capture?.name&&name!==this.array?.name&&this.values.size<64,'binding identity/limit');this.need('=');const copy=this.eat('copy!');let type,code;
     const prior=this.values.get(this.peek());
     if(this.peek()==='new')fail('reference construction cannot initialize an attached value struct');
@@ -209,7 +211,7 @@ class Reader{
   invoke(){const n=this.name(),v=this.values.get(n);demand(v?.mut,'immutable receiver');this.need('.');const name=this.name(),m=this.owners.get(v.type).methods.get(name);demand(m?.mut,'mutable method');this.need('(');const args=[];if(!this.eat(')')){do{demand(args.length<m.formals.length,'mutation arity');const a=this.expr(null);demand(a.type===m.formals[args.length].type,'mutation type');args.push(a.code)}while(this.eat(','));this.need(')')}demand(args.length===m.formals.length,'mutation arity');this.need(';');return m.id+'('+[v.code,...args].join(',')+');'}
   finish(){
     while(['define','type'].includes(this.peek())){if(this.peek()==='type'&&this.t[this.i+2]==='='&&this.t[this.i+3]==='<')this.seedBundle();else{demand(!this.seed,'nominal declarations must precede seed');this.decl()}}demand(this.owners.size,'owner required');this.eat('pub');this.need('fnc');this.need('main');this.need('(');this.need(')');demand(this.eat('->')||this.eat(':'),'main result');this.need('int');this.need('{');const statements=[];
-    while(this.peek()!=='return'){demand(statements.length<128,'statement limit');statements.push(this.peek()==='let'?this.bind():this.array&&this.peek()===this.array.name?this.mutateArray():this.invoke())}
+    while(this.peek()!=='return'){demand(statements.length<128,'statement limit');statements.push((this.peek()==='let'||this.peek()==='val')?this.bind():this.array&&this.peek()===this.array.name?this.mutateArray():this.invoke())}
     this.need('return');const e=this.expr(null);demand(e.type==='int','main result type');this.need(';');this.need('}');demand(this.i===this.t.length,'trailing source');
     return ['// Checked attached struct ESM v1; flattened private scalar values.',
       'function _checked(v){if(v<-(1n<<63n)||v>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW");return v;}',
