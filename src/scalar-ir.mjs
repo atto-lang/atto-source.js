@@ -66,6 +66,27 @@ function integer(value) {
 // Resolve lexical parameter names and function calls into numeric references.
 // No JS identifiers from the IR are ever emitted as executable expressions.
 export function createScalarIR(parsedFunctions) {
+  return convertScalarIR(parsedFunctions,null).ir;
+}
+// Only parser-owned data is admitted to the optional one-generation memo.
+// Equality walks the previously accepted bounded expression, never an
+// arbitrary serialization of the current expression.
+function sameParsed(a,b) {
+  if(a===b)return true;
+  if(a===null||b===null||typeof a!=='object'||typeof b!=='object'||
+     Array.isArray(a)!==Array.isArray(b))return false;
+  const keys=Object.keys(a);
+  return keys.length===Object.keys(b).length &&
+    keys.every(k=>Object.hasOwn(b,k)&&sameParsed(a[k],b[k]));
+}
+// Copy the already bounded, accepted parser tree so the memo never aliases
+// caller-owned parser data. No public IR result aliases these entries.
+function copyParsed(value) {
+  if(value===null||typeof value!=='object')return value;
+  if(Array.isArray(value))return value.map(copyParsed);
+  return Object.fromEntries(Object.keys(value).map(k=>[k,copyParsed(value[k])]));
+}
+function convertScalarIR(parsedFunctions,previous) {
   array(parsedFunctions, MAX_FN, 'functions');
   if (!parsedFunctions.length) fail('no functions');
   const slots = new Map();
@@ -74,7 +95,9 @@ export function createScalarIR(parsedFunctions) {
     if (slots.has(fnName)) fail('duplicate function ' + fnName);
     slots.set(fnName, i);
   });
-  let nodes = 0;
+  let nodes = 0, converted=0, reused=0;
+  let dependencies;
+  const next=previous===null?null:new Map();
   function convert(expr, params, depth = 0) {
     if (++nodes > MAX_NODES || depth > MAX_DEPTH) fail('expression limit exceeded');
     switch (expr.kind) {
@@ -98,10 +121,28 @@ export function createScalarIR(parsedFunctions) {
         const target = slots.get(expr.name);
         if (target === undefined) fail('unresolved identifier ' + expr.name);
         if (expr.args.length !== parsedFunctions[target].params.length) fail('arity mismatch for ' + expr.name);
+        if(dependencies)dependencies.set(expr.name,[target,expr.args.length]);
         return {kind: 'call', target, args: expr.args.map(e => convert(e, params, depth + 1))};
       }
       default: fail('unsupported expression');
     }
+  }
+  function bodyFor(fn) {
+    const old=previous?.get(fn.name);
+    if(old&&sameParsed(old.params,fn.params)&&sameParsed(old.parsed,fn.body)&&
+       [...old.dependencies].every(([name,[slot,arity]])=>
+         slots.get(name)===slot&&parsedFunctions[slot].params.length===arity)){
+      nodes+=old.nodes;
+      if(nodes>MAX_NODES)fail('expression limit exceeded');
+      next.set(fn.name,old);reused++;return old.body;
+    }
+    const before=nodes;
+    dependencies=next?new Map():null;
+    const body=convert(fn.body,fn.params);
+    if(next)next.set(fn.name,{params:[...fn.params],parsed:copyParsed(fn.body),body,
+      dependencies,nodes:nodes-before});
+    converted++;
+    return body;
   }
   const ir = {
     schemaVersion: SCALAR_IR_VERSION,
@@ -112,10 +153,20 @@ export function createScalarIR(parsedFunctions) {
       pub: fn.pub,
       params: [...fn.params],
       resultType: 'int',
-      body: convert(fn.body, fn.params)
+      body: bodyFor(fn)
     }))
   };
-  return validateScalarIR(ir);
+  return {ir:validateScalarIR(ir),next,converted,reused};
+}
+// Internal adapter for parser-owned ASTs. No raw memo enters the public
+// compiler API. Publish only after the caller has completed emission.
+export class ScalarConversionSession {
+  #memo=new Map();
+  prepare(parsedFunctions,cold=false){
+    const result=convertScalarIR(parsedFunctions,cold?new Map():this.#memo);
+    return {ir:result.ir,converted:result.converted,reused:result.reused,
+      commit:()=>{this.#memo=result.next;}};
+  }
 }
 
 // Validate and canonicalize all externally supplied IR before code generation.
