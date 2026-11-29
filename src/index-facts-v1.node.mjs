@@ -6,7 +6,7 @@ import {validIndexUnitPath} from './index-unit-path-v1.mjs';
 import {compileToAttoScalarIRV1,compileProgramIRV2,tokenizeCountedProfileSource} from './program-v2.mjs';
 
 const nameOK=s=>typeof s==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}(?![\s\S])/.test(s);
-function checkedIndexProjection(source,unit){
+function checkedIndexProjection(source,unit,includeBody){
   if(!validIndexUnitPath(unit))throw Error('invalid logical unit');
   if(typeof source!=='string'||source.startsWith('\uFEFF')||source.includes('\0')||
      Buffer.byteLength(source,'utf8')>262144||Buffer.from(source,'utf8').toString('utf8')!==source)
@@ -24,7 +24,7 @@ function checkedIndexProjection(source,unit){
   const records=[{
     kind:'unit',schema:'atto-index-facts-v1',unit,
     source_sha256:createHash('sha256').update(source,'utf8').digest('hex'),
-    compiler:'atto-source.js',compiler_version:'js-scalar-body-v1',
+    compiler:'atto-source.js',compiler_version:includeBody?'js-scalar-body-v1':'js-scalar-declarations-v1',
     compiler_git_sha:null,outcome:'accepted',diagnostic:null,precision:'none',
     lines:source.length?source.split('\n').length-(source.endsWith('\n')?1:0):0
   }];
@@ -39,7 +39,7 @@ function checkedIndexProjection(source,unit){
     const id=name+'/'+params.length;
     if(ids.has(id))throw Error('ambiguous callable identity');
     ids.add(id);
-    const body=projectBody(fn,ir.functions);
+    const body=includeBody?projectBody(fn,ir.functions):null;
     records.push({kind:'function',id,qname:name,arity:params.length,owner:'top',
       ret:'int',suspends:false,line:0,col:0,end_line:0,coverage:'partial',
       gaps:body===null?['body-not-exported','spans-not-exported']:['body-profile-limited','spans-not-exported'],rejected:null});
@@ -56,13 +56,14 @@ function checkedIndexProjection(source,unit){
 }
 
 export function indexFactsV1(source,unit){
-  return checkedIndexProjection(source,unit).output;
+  return checkedIndexProjection(source,unit,true).output;
 }
 
 
 /** Checked local call graph from resolved scalar IR. Not complete dependencies. */
 export function indexCallGraphV1(source,unit){
-  const {ir,records}=checkedIndexProjection(source,unit);
+  // Call graph evidence must not depend on the separate body-fact budget.
+  const {ir,records}=checkedIndexProjection(source,unit,false);
   const declarations=records.filter(r=>r.kind==='function').map(r=>r.id);
   if(declarations.length!==ir.functions.length||!declarations.includes('main/0'))
     throw Error('invalid declaration inventory');
