@@ -34,3 +34,19 @@ function checkPlanner(plan) {
   return {positives,negatives};
 }
 test('bounded exhaustive contextual constructor permutation and rejection census',()=>assert.deepEqual(checkPlanner(planContextualMake),{"positives":618,"negatives":815}));
+
+test('sparse or invalid metadata never silently hides alongside a valid constructor',()=>{
+  const fields=[{name:'x',type:'int'},{name:'y',type:'bool'}];
+  const valid={id:'_c0',formals:[{type:'int'},{type:'bool'}],fieldParams:[0,1]};
+  const sparseFormals=Array(2);sparseFormals[0]={type:'int'};
+  const sparseSlots=Array(2);sparseSlots[0]=0;
+  for(const bad of [
+    {...valid,id:'_bad',formals:sparseFormals},
+    {...valid,id:'_bad',fieldParams:sparseSlots},
+    {...valid,id:'_bad',fieldParams:[0,2]},
+    {...valid,id:'_bad',fieldParams:[0,-1]},
+    {...valid,id:'_bad',fieldParams:[0,1.5]},
+  ]) assert.throws(()=>planContextualMake({fields,ctors:[valid,bad]},fields),/E_ATTACHED_STRUCT/);
+  const legitimateNonBijective={id:'_other',formals:[{type:'int'},{type:'bool'}],fieldParams:[0,0]};
+  assert.deepEqual(planContextualMake({fields,ctors:[valid,legitimateNonBijective]},fields),{id:'_c0',order:[0,1]});
+});

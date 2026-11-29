@@ -25,7 +25,8 @@ export function planContextualMake(owner, entries) {
   for (const ctor of owner.ctors) {
     if (!ctor || typeof ctor.id !== 'string' || !ctor.id || identities.has(ctor.id) ||
         !Array.isArray(ctor.formals) || !Array.isArray(ctor.fieldParams) ||
-        !ctor.formals.every(typed) || ctor.fieldParams.length !== owner.fields.length)
+        !Array.from(ctor.formals).every(typed) || ctor.fieldParams.length !== owner.fields.length ||
+        !Array.from(ctor.fieldParams).every(slot => Number.isInteger(slot) && slot >= 0 && slot < ctor.formals.length))
       fail('invalid or duplicate constructor metadata');
     identities.add(ctor.id);
     // Non-fieldwise authored constructors remain legal but ineligible.
