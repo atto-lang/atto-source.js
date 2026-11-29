@@ -11,8 +11,8 @@ export function snapshotIRData(input, fail) {
     active.add(value);
     try {
       const array=Array.isArray(value),proto=Object.getPrototypeOf(value);
-      if(array?proto!==Array.prototype:proto!==null&&proto!==Object.prototype)
-        fail(context+': non-plain object');
+      if(array&&proto!==Array.prototype)fail(context+': invalid array size or prototype');
+      if(!array&&proto!==null&&proto!==Object.prototype)fail(context+': non-plain object');
       const keys=Reflect.ownKeys(value);
       if(keys.length>budget)fail('expression complexity exceeded (IR snapshot)');
       let output;
