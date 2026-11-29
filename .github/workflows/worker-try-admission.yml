@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'src/worker-actor-client.mjs'
+      - 'src/worker-actor-endpoint.mjs'
+      - 'tests/worker-response-fence-current.test.mjs'
+      - 'verification/formal/worker-response-fence.smt2'
       - 'tests/worker-try-admission.test.mjs'
       - 'tests/worker-intrinsic-ledger-current.test.mjs'
       - 'src/worker-actor-copy.mjs'
@@ -45,7 +48,8 @@ jobs:
             tests/worker-mailbox-invariants.test.mjs \
             tests/worker-mailbox-bytes.test.mjs \
             tests/worker-intrinsic-ledger-current.test.mjs \
-            tests/worker-copy-budget.test.mjs
+            tests/worker-copy-budget.test.mjs \
+            tests/worker-response-fence-current.test.mjs
 
       - name: Verify receipt rollback arithmetic
         run: |
@@ -54,3 +58,4 @@ jobs:
           sudo apt-get install -y z3
           z3 --version
           test "$(z3 -T:30 verification/formal/worker-receipt-rollback.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat')"
+          test "$(z3 -T:30 verification/formal/worker-response-fence.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"

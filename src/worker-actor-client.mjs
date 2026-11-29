@@ -37,7 +37,7 @@ export function rejectUnsupportedWorkerPlacement(options) {
     const key=UNSUPPORTED_PLACEMENT_KEYS[i];
     if(nativeApply(nativeHasOwn,options,[key])) {
       throw new TypeError(
-        (['placement','cpuAffinity','maxParallelTurns','accelerator','gpuDeviceId','maxGpuInFlight'].includes(key)
+        (i<6
           ? 'JavaScript Worker backend cannot guarantee CPU/GPU placement: '
           : 'JavaScript Worker backend cannot guarantee elastic actor scheduling: ') + key);
     }
@@ -48,7 +48,7 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
   if (!worker || typeof worker.postMessage !== 'function' || typeof worker.terminate !== 'function')
     throw new TypeError('invalid Worker');
   if (typeof moduleUrl !== 'string' || !moduleUrl || typeof exportName !== 'string' ||
-      !/^[A-Za-z_][A-Za-z0-9_]*$/.test(exportName) || !['handler','call'].includes(mode))
+      !/^[A-Za-z_][A-Za-z0-9_]*$/.test(exportName) || (mode!=='handler'&&mode!=='call'))
     throw new TypeError('invalid entrypoint');
   if (!nativeSafeInteger(maxPending) || maxPending < 1 || maxPending > 65536)
     throw new RangeError('invalid mailbox limit');
@@ -102,9 +102,15 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
     if (closed) return;
     // Snapshot kind once: accessor-backed test transports can mutate control
     // properties between reads; never validate one kind and execute another.
-    const kind = frame && typeof frame === 'object' ? frame.kind : undefined;
-    if (!frame || typeof frame !== 'object' || frame.protocol !== PROTOCOL ||
-        !['ready','fatal','result'].includes(kind)) {
+    if (!frame || typeof frame !== 'object') {
+      failProtocol('invalid actor frame');return;
+    }
+    const protocol=frame.protocol;
+    if(closed)return;
+    if(protocol!==PROTOCOL){failProtocol('invalid actor frame');return;}
+    const kind=frame.kind;
+    if(closed)return;
+    if(kind!=='ready'&&kind!=='fatal'&&kind!=='result'){
       failProtocol('invalid actor frame');return;
     }
     if (kind === 'ready') {
@@ -119,10 +125,12 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
       // Control properties may be accessors in custom Worker transports.
       // Match and release the very same receipt, even if an id getter changes.
       const id=frame.id;
+      if(closed)return;
       const entry = nativeApply(nativeGet,pending,[id]);
       if (!entry) {shutdown(new Error('unexpected actor response id'));void terminateWorker();return;}
       // Like the response id, ok must be read exactly once before settlement.
       const ok = frame.ok;
+      if(closed||nativeApply(nativeGet,pending,[id])!==entry)return;
       if (ok === true) {
         // A Worker response is a new ownership boundary. Even trusted adapter
         // code can regress and return a SharedArrayBuffer, or a test Worker

@@ -36,16 +36,20 @@ export function installWorkerActorEndpoint({subscribe,post}) {
     try{
       while(!terminal&&queue.length){
         const frame=nativeApply(nativeShift,queue,[]);
-        let completed=false,claimed=false,response;
+        let completed=false,claimed=false,responding=false,response;
         const self=nativeFreeze({
           respond(value){
-            if(terminal||completed||claimed||!frame.reply)
+            if(terminal||completed||claimed||responding||!frame.reply)
               throw new Error('reply unavailable or already claimed');
-            response=copyOwnedValue(value);
-            claimed=true;
+            responding=true;
+            try{
+              const snapshot=copyOwnedValue(value);
+              if(terminal||completed||claimed)throw new Error('reply unavailable or already claimed');
+              response=snapshot;claimed=true;
+            }finally{responding=false;}
           },
           done(){
-            if(terminal||completed)throw new Error('delivery already completed');
+            if(terminal||completed||responding)throw new Error('delivery already completed or response in progress');
             completed=true;
           }
         });
@@ -65,8 +69,10 @@ export function installWorkerActorEndpoint({subscribe,post}) {
           catch{fail('invalid actor handler error');break;}
           if(fuelExhausted){fail('actor guest execution fuel exhausted');break;}
           if(!terminal){
-            try{reply({kind:'result',id:frame.id,ok:false,error:errorText(error)});}
-            catch{fail('actor result transport failure');}
+            try{
+              const reason=errorText(error);
+              if(!terminal)reply({kind:'result',id:frame.id,ok:false,error:reason});
+            }catch{fail('actor result transport failure');}
           }
         }finally{
           completed=true;
@@ -109,7 +115,7 @@ export function installWorkerActorEndpoint({subscribe,post}) {
       if(typeof moduleUrl!=='string'||!moduleUrl||
          typeof exportName!=='string'||
          !/^[A-Za-z_][A-Za-z0-9_]*$/.test(exportName)||
-         !['handler','call'].includes(mode)||
+         (mode!=='handler'&&mode!=='call')||
          !nativeSafeInteger(pendingLimit)||
          pendingLimit<1||pendingLimit>65536||
          !nativeSafeInteger(pendingByteLimit)||
