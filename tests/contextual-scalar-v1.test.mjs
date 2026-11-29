@@ -98,3 +98,31 @@ test('scalar profile excludes contextual construction member names',()=>{
     assert.throws(()=>compileProgramV2(src),undefined,src);
   }
 });
+
+test('context and invocation traps preserve source evaluation order',async()=>{
+  const overflow='(9223372036854775807 + 1)', zero='(1 / 0)';
+  const cases=[
+    [multi('return Scale::(offset='+zero+',factor='+overflow+').apply(7);'),'division_by_zero'],
+    [multi('return Scale::(offset='+overflow+',factor='+zero+').apply(7);'),'integer_overflow'],
+    [multi('const x = Scale::(offset='+zero+',factor='+overflow+'); return x.apply(7);'),'division_by_zero'],
+    [multi('return Scale::(offset='+overflow+',factor=5).apply('+zero+');'),'integer_overflow']
+  ];
+  for(const [src,code] of cases){
+    const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(src)));
+    assert.throws(()=>mod.main(),e=>e.code===code,src);
+  }
+});
+test('bounded context arity and named permutation budget match Rust frontends',async()=>{
+  const names=['a','b','c','d'];
+  const permutations=xs=>xs.length===0?[[]]:xs.flatMap((x,i)=>permutations(xs.filter((_,j)=>j!==i)).map(p=>[x,...p]));
+  const calls=permutations(names).map(p=>'Scale::('+p.map(k=>k+'=1').join(',')+').apply(1)');
+  const make=n=>source('return '+calls.slice(0,n).join(' + ')+';',names.map(k=>'int '+k).join(','),'a+b+c+d+value');
+  const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(make(16))));
+  assert.equal(mod.main(),80n);
+  assert.throws(()=>compileProgramV2(make(17)),/named invocation permutation budget/);
+  const eight=Array.from({length:8},(_,i)=>'int c'+i).join(',');
+  const nine=eight+',int c8';
+  assert.doesNotThrow(()=>compileProgramV2(source('return Scale::(1,1,1,1,1,1,1,1).apply(40);',eight,'c0+c7+value')));
+  assert.throws(()=>compileProgramV2(source('return Scale::(1,1,1,1,1,1,1,1,1).apply(40);',nine,'c0+c7+value')));
+  assert.throws(()=>compileProgramV2(source('return Scale::(1,1,1,1,1,1,1,1,1).apply(40);',eight,'c0+c7+value')));
+});
