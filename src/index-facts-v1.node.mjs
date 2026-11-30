@@ -5,7 +5,7 @@ import {validIndexUnitPath} from './index-unit-path-v1.mjs';
 import {compileToAttoScalarIRV1,compileProgramIRV2,tokenizeCountedProfileSource} from './program-v2.mjs';
 
 const nameOK=s=>typeof s==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}(?![\s\S])/.test(s);
-function checkedIndexProjection(source,unit){
+function checkedIndexProjection(source,unit,{allowPublic=false}={}){
   if(!validIndexUnitPath(unit))throw Error('invalid logical unit');
   if(typeof source!=='string'||source.startsWith('\uFEFF')||source.includes('\0')||
      Buffer.byteLength(source,'utf8')>262144||Buffer.from(source,'utf8').toString('utf8')!==source)
@@ -13,7 +13,7 @@ function checkedIndexProjection(source,unit){
   // Reject source forms whose namespace/import identity may be erased or
   // synthesized by lowering. Tokens only restrict admission; never make facts.
   const forbidden=new Set(['import','module','namespace','using','requires','export','pub','struct','class','actor','enum','type','gen','generator','routine']);
-  if(tokenizeCountedProfileSource(source).some(t=>forbidden.has(t.value)))
+  if(tokenizeCountedProfileSource(source).some(t=>forbidden.has(t.value)&&!(allowPublic&&t.value==='pub')))
     throw Error('unsupported declaration profile');
   const ir=compileToAttoScalarIRV1(source);
   compileProgramIRV2(ir); // verify ordinary emission path, do not run the guest
@@ -31,7 +31,7 @@ function checkedIndexProjection(source,unit){
   for(const fn of ir.functions){
     const {name,params}=fn;
     const types=fn.paramTypes??params.map(()=> 'int');
-    if(fn.kind!=='fnc'||fn.module!==null||fn.pub||fn.throws?.length||
+    if(fn.kind!=='fnc'||fn.module!==null||(!allowPublic&&fn.pub)||fn.throws?.length||
        !nameOK(name)||!params.every(nameOK)||new Set(params).size!==params.length||
        (fn.returnType??'int')!=='int'||types.length!==params.length||types.some(t=>t!=='int'))
       throw Error('unsupported callable declaration');
@@ -105,7 +105,7 @@ export function indexCallGraphV1(source,unit){
 export function indexCfgV1(source,unit){
   if(!validIndexUnitPath(unit)||!unit.endsWith('.atto')||Buffer.byteLength(unit,'utf8')>1024)
     throw Error('invalid restricted CFG logical unit');
-  const {ir,records}=checkedIndexProjection(source,unit);
+  const {ir,records}=checkedIndexProjection(source,unit,{allowPublic:true});
   if(ir.functions.length>65||!ir.functions.some(f=>f.name==='main'&&f.params.length===0))
     throw Error('unsupported CFG function inventory');
   const names=new Set();
