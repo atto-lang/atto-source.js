@@ -22,3 +22,7 @@ CLI test is authored, not executed. The committed signed-i64 SMT model
 was checked locally with libz3: four UNSAT invariants and two SAT mutation
 controls. It is a bitvector arithmetic model, not compiler refinement or
 runtime trap-equivalence certification.
+
+## Public entrypoint parity
+
+The CFG-only projection now admits public root integer callables. The declaration and direct-call inventory profiles retain their existing non-public restriction; no module/export/namespace or broader expression admission changes. This makes the same `pub fnc main()` source usable for both real ESM guest execution and the canonical CFG report. Added four positive guest operations with exact source digest and operand IDs, and negative guest controls for intermediate overflow and division by zero. The ordinary emitter is unchanged; no check elision or proof admission. Actual source-owned Node execution is required.
