@@ -2,11 +2,14 @@
 // bypass source/IR validation. Module-local declaration names are semantic
 // identities in this no-overload profile, NOT general Atto stable IDs.
 import {compileToIR} from './compiler.mjs';
+import {validateScalarIR} from './scalar-ir.mjs';
 import {canonicalDeclId} from './incremental-decl-id.mjs';
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const sorted=s=>[...s].sort();
 function describe(source){
- const {functions}=compileToIR(source);
+ return describeIR(compileToIR(source));
+}
+function describeIR({functions}){
  const reverse=new Map(functions.map(f=>[f.name,new Set()]));
  const byName=new Map();
  for(const [slot,f] of functions.entries()){
@@ -74,7 +77,11 @@ export function planScalarSourceChanges(previous,current){
  * This is evidence, never a cache authorization or skip-check mechanism.
  */
 export function describeQualifiedScalarSource(source,packageInstance,logicalFile){
- const {byName}=describe(source);
+ return describeQualifiedScalarIR(compileToIR(source),packageInstance,logicalFile);
+}
+// Accept only checked, canonical IR; never trust caller-provided semantic evidence.
+export function describeQualifiedScalarIR(input,packageInstance,logicalFile){
+ const {byName}=describeIR(validateScalarIR(input));
  const ids=new Map();
  for(const name of byName.keys()){
    const bytes=canonicalDeclId({package_instance:packageInstance,scope_kind:'file',
