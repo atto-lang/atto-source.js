@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {compileAttoScalarV1,compileScalarEntryCountsV1} from '../src/program-v2.mjs';
+import {compileAttoScalarV1,compileScalarEntryCountsV1,compileScalarCallCountsV1} from '../src/program-v2.mjs';
 const source=`fnc inc(int n): int { return n + 1; }
 pub fnc twice(int n): int { return inc(inc(n)); }
 pub fnc divide(int n, int d): int { return n / d; }`;
@@ -46,4 +46,25 @@ test('compiler-emitted function entries include internal calls, not rejected arg
 test('instrumented lane refuses unsupported domains without fallback',()=>{
  assert.throws(()=>compileScalarEntryCountsV1('pub fnc main(): bool { return true; }'),/error:/);
  assert.throws(()=>compileScalarEntryCountsV1('pub fnc main(): int { return process.monotonic_ns(); }'),/error:/);
+});
+
+test('compiler-emitted call counts preserve checked result and exception semantics',async()=>{
+ const src=`fnc divide(int n,int d): int { return n / d; }
+ pub fnc outer(int n,int d): int { return divide(n,d) + 1; }`;
+ const off=compileAttoScalarV1(src),entry=compileScalarEntryCountsV1(src),on=compileScalarCallCountsV1(src);
+ const name='@atto/profile-call-counts-v1';
+ const [plain,only,guest]=await Promise.all([load(off,'call-off'),load(entry.code,'entry-only'),load(on.code,'call-on')]);
+ assert.equal(plain[name],undefined);assert.equal(only[name],undefined);
+ const sites=Object.fromEntries(on.sites.map(x=>[x.name,x.site]));
+ const snapshot=()=>Object.fromEntries(guest[name]().map(x=>[x.site,x]));
+ for(const [n,d] of [[40n,1n],[42n,2n],[-7n,2n],[7n,0n],[-(1n<<63n),-1n],[(1n<<63n)-1n,1n]]){
+  function outcome(g){try{return {value:g.outer(n,d)};}catch(e){return {code:e.code,abiCode:e.abiCode,message:e.message};}}
+  assert.deepEqual(outcome(guest),outcome(plain));
+  for(const row of Object.values(snapshot()))assert.equal(row.entered,row.normal+row.exceptional);
+ }
+ assert.deepEqual(snapshot()[sites.divide],{site:sites.divide,entered:6,normal:4,exceptional:2,saturated:false});
+ assert.deepEqual(snapshot()[sites.outer],{site:sites.outer,entered:6,normal:3,exceptional:3,saturated:false});
+ const before=guest[name]();assert.throws(()=>guest.outer(1,1n),TypeError);assert.deepEqual(guest[name](),before);
+ assert.ok(Object.isFrozen(before)&&before.every(Object.isFrozen));
+ console.log(JSON.stringify({kind:'scalar_call_counts_v1',source_sha256:sha(src),off_sha256:sha(off),on_sha256:sha(on.code),sites:on.sites,observations:before}));
 });

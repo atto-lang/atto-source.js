@@ -3103,7 +3103,7 @@ function resolveProgram(parsed) {
     ...(resolvedClasses.length?{classes:resolvedClasses}:{})
   };
 }
-function emitProgram(program, entryCounts=false) {
+function emitProgram(program, entryCounts=false, exitCounts=false) {
   const hosted=program.functions.some(f=>hasStdout(f.body));
   function hasStdout(n){return !!n&&typeof n==='object'&&(['rootStdoutDefer','stdoutSeq','taskDefer'].includes(n.kind)||Object.values(n).some(hasStdout));}
   const hostArgs=args=>hosted?['_stdout',...args]:args;
@@ -3121,6 +3121,9 @@ function emitProgram(program, entryCounts=false) {
     // Compiler-owned storage, not a guest import or an ambient tracing sink.
     out.push('const _profileCounts=['+program.functions.map(()=> '0').join(',')+'];',
       'const _profileLost=['+program.functions.map(()=> 'false').join(',')+'];');
+    if(exitCounts)out.push('const _profileNormal=['+program.functions.map(()=> '0').join(',')+'];',
+      'const _profileExceptional=['+program.functions.map(()=> '0').join(',')+'];',
+      'const _profileExitLost=['+program.functions.map(()=> 'false').join(',')+'];');
   }
   if(hosted)out.push('function _writeStdout(sink,message){try{if(sink(message)!==undefined)throw new TypeError("stdout sink must return undefined");}catch{throw new TypeError("stdout capability failed");}}');
   function emitExpr(expr,depth=0) {
@@ -3514,7 +3517,14 @@ function emitProgram(program, entryCounts=false) {
     const returnType=fn.returnType??'int';
     const check={int:'_check',bool:'_checkbool',symbol:'_checksymbol','option<int>':'_checkoption','result<int,int>':'_checkresult'}[returnType];
     // Private string Result has a separate checked representation; preserve it.
-    if(returnType==='void')out.push('return;');
+    if(exitCounts){
+      if(returnType!=='int'||check!=='_check')fail('E_PROFILE_DOMAIN: only checked integer function exits');
+      // Validate and evaluate exactly once. Rethrow the identical error object.
+      out.push('let _profileValue;try{_profileValue=_check('+emitExpr(fn.body)+');}catch(_profileError){',
+        'if(_profileExceptional['+i+']<4294967295){_profileExceptional['+i+']++;}else{_profileExitLost['+i+']=true;}throw _profileError;}',
+        'if(_profileNormal['+i+']<4294967295){_profileNormal['+i+']++;}else{_profileExitLost['+i+']=true;}return _profileValue;');
+    }
+    else if(returnType==='void')out.push('return;');
     else if(check)out.push('return '+check+'('+emitExpr(fn.body)+');');
     else if(returnType==='result<int,string>'&&!fn.pub)out.push('return '+emitExpr(fn.body)+';');
     else fail('unsupported portable return type');
@@ -3564,6 +3574,8 @@ function emitProgram(program, entryCounts=false) {
   });
   if(entryCounts)out.push('function _profileSnapshot(){return Object.freeze(_profileCounts.map((count,index)=>Object.freeze({site:index+1,count,saturated:_profileLost[index]})));}',
     'export { _profileSnapshot as "@atto/profile-entry-counts-v1" };');
+  if(exitCounts)out.push('function _profileExitSnapshot(){return Object.freeze(_profileCounts.map((entered,index)=>Object.freeze({site:index+1,entered,normal:_profileNormal[index],exceptional:_profileExceptional[index],saturated:_profileLost[index]||_profileExitLost[index]})));}',
+    'export { _profileExitSnapshot as "@atto/profile-call-counts-v1" };');
   if(hasSymbol)out.push('export { _symbolWireV1 as "@oreslang/symbol-wire-v1" };');
   return out.join('\n')+'\n';
 }
@@ -3812,6 +3824,16 @@ export function compileScalarEntryCountsV1(source) {
     site:i+1,name:f.name,arity:f.params.length,kind:'function_entry'
   })));
   return Object.freeze({code:emitProgram(ir,true),sites});
+}
+// Separate opt-in contract; preserve entry-only ABI and ordinary output.
+export function compileScalarCallCountsV1(source) {
+  const ir=compileToAttoScalarIRV1(source);
+  if(!ir.functions.length||ir.functions.length>512)
+    fail('E_PROFILE_BUDGET: scalar call-count function count outside 1..512');
+  const sites=Object.freeze(ir.functions.map((f,i)=>Object.freeze({
+    site:i+1,name:f.name,arity:f.params.length,kind:'function_call'
+  })));
+  return Object.freeze({code:emitProgram(ir,true,true),sites});
 }
 export function checkAttoScalarV1(source) {
   compileAttoScalarV1(source);

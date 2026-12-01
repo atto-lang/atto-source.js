@@ -7,3 +7,7 @@ The emitted ESM has no profiling import, clock, callback, dynamic compiler or re
 Site IDs are build-local ordinals, never shared registry probe IDs or source-stable semantic identities. This is entry-only, not wall spans or retained edge census; it cannot be admitted as the profiler's full span-plan ABI. No native AOT, JIT, time, actor, scheduler, alloc or race claim. Existing scalar compiler restrictions remain. Actual compiled guest execution is required before qualification.
 
 Test: node --test tests/scalar-entry-counts.test.mjs.
+
+## Separate call-count contract
+
+compileScalarCallCountsV1 adds normal and exceptional termination counts for the same narrow checked scalar subset. Entry increments after parameter validation; the validated return expression is evaluated exactly once; an exception escaping that function is counted and rethrown unchanged. No classification as language throw, panic, raise, cancellation, or scheduler events. Quiescent unsaturated rows must satisfy entered = normal + exceptional. A saturated row is a lower bound, not exact accounting. No live/in-flight snapshot or cross-thread guarantees. The entry-only and ordinary APIs retain their prior shape; the call-count snapshot uses a distinct export. Actual guest CI remains required. No claim of a full semantic site map or zero allocation on JS.
