@@ -3,8 +3,12 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {compileToProgramIRV2,compileProgramIRV2,compileProgramV2} from '../src/program-v2.mjs';
-const bytes=await readFile(new URL('./vrtl-dsp/moving_average.atto',import.meta.url));
-assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),'db4f9b451b28dfe5bfb3383febd05d37999dc0db');
+for (const [profile,path,blob] of [
+  ['historical','moving_average.atto','db4f9b451b28dfe5bfb3383febd05d37999dc0db'],
+  ['canonical-const-set','moving_average_const_set.atto','82383c52ee509a95df805c33d498d3dc2f4b6a7c'],
+]) {
+const bytes=await readFile(new URL('./vrtl-dsp/'+path,import.meta.url));
+assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),blob);
 const source=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
 async function guest(){
   const esm=compileProgramV2(source);
@@ -12,12 +16,12 @@ async function guest(){
   assert.equal(esm,compileProgramV2(source));
   return import('data:text/javascript;charset=utf-8,'+encodeURIComponent(esm));
 }
-test('exact portable DSP fixture',async()=>{
+test(profile+' exact portable DSP fixture',async()=>{
   const m=await guest();
   assert.equal(m.vrtl_dsp_fixture(),42n);
-  console.log('VRTL_DSP_JS fixture=42 checks=12');
+  console.log('VRTL_DSP_JS profile='+profile+' fixture=42 checks=12');
 });
-test('independent signed division and boundary differential',async()=>{
+test(profile+' independent signed division and boundary differential',async()=>{
   const m=await guest();
   const invalid=-9223372036854775807n;
   let count=0;
@@ -37,5 +41,7 @@ test('independent signed division and boundary differential',async()=>{
     count++;
   }
   assert.throws(()=>m.vrtl_dsp_average(1,1n),/BigInt/);
-  console.log('VRTL_DSP_JS differential='+count+' failures=0');
+  console.log('VRTL_DSP_JS profile='+profile+' differential='+count+' failures=0');
 });
+
+}
