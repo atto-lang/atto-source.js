@@ -1,0 +1,143 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {indexFactsV1,indexCallGraphV1} from '../src/index-facts-v1.node.mjs';
+import {compileAttoScalarV1} from '../src/program-v2.mjs';
+const source='fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n';
+test('actual scalar compiler: common declaration corpus and exact byte identity',()=>{
+  const before=compileAttoScalarV1(source);
+  const text=indexFactsV1(source,'src/scalar_chain.atto');
+  const [header,...rows]=text.trim().split('\n').map(JSON.parse);
+  assert.equal(header.source_sha256,createHash('sha256').update(source).digest('hex'));
+  assert.equal(header.compiler,'atto-source.js');
+  assert.equal(header.unit,'src/scalar_chain.atto');
+  assert.deepEqual(rows.filter(r=>r.kind==='function').map(r=>[r.id,r.ret,r.arity]),[
+    ['increment/1','int',1],['twice/1','int',1],['main/0','int',0]]);
+  assert.deepEqual(rows.filter(r=>r.kind==='binding').map(r=>[r.id,r.param_index,r.type]),[
+    ['increment/1#input@0',0,'int'],['twice/1#input@0',0,'int']]);
+  assert.ok(rows.filter(r=>r.kind==='function').every(r=>r.coverage==='partial'&&r.gaps.length&&r.line===0));
+  assert.ok(rows.every(r=>['function','binding'].includes(r.kind)));
+  assert.equal(indexFactsV1(source,'src/scalar_chain.atto'),text);
+  assert.equal(compileAttoScalarV1(source),before);
+});
+test('reject invalid profile, source and unit identities',()=>{
+  for(const unit of ['../x.atto','/x.atto','src//x.atto','src/a::b.atto','src\\x.atto'])
+    assert.throws(()=>indexFactsV1(source,unit));
+  for(const code of ['\uFEFF'+source,source+'\0','fnc main(): int { return missing; }',
+    'fnc main(bool b): bool { return b; }'])
+    assert.throws(()=>indexFactsV1(code,'x.atto'));
+});
+test('host CLI emits exact JSONL or no stdout on rejection',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'atto-index-js-'));
+  try{
+    const path=join(dir,'x.atto');writeFileSync(path,source);
+    const cli=fileURLToPath(new URL('../bin/oreslang-jsc.mjs',import.meta.url));
+    const run=(...args)=>spawnSync(process.execPath,[cli,'--index-facts-v1',...args],{encoding:'utf8',timeout:30000});
+    const good=run(path,'src/scalar_chain.atto');
+    assert.equal(good.status,0,good.stderr);
+    assert.equal(good.stdout,indexFactsV1(source,'src/scalar_chain.atto'));
+    for(const bad of [run(path,'../x.atto'),run(path,'x.atto','--out=x')]){
+      assert.notEqual(bad.status,0);assert.equal(bad.stdout,'');
+    }
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('logical unit Unicode and canonical non-filename identity match Rust admission',()=>{
+  for(const unit of ['src/é.atto','src/漢字.atto','src/🙂.atto','src/a"b.atto','src/a b.atto','logical','x.ores','é'.repeat(510)+'.atto']){
+    const head=JSON.parse(indexFactsV1(source,unit).split('\n')[0]);
+    assert.equal(head.unit,unit);
+  }
+  assert.doesNotThrow(()=>indexFactsV1(source,'é'.repeat(509)+'a.atto'));
+  for(const unit of ['\ud800.atto','src/\u0085x.atto','x.atto\n'])
+    assert.throws(()=>indexFactsV1(source,unit));
+});
+
+test('exhaustive UTF-8 logical unit oracle is a mandatory test',()=>{
+  const model=fileURLToPath(new URL('../src/index-unit-path-model.mjs',import.meta.url));
+  const result=spawnSync(process.execPath,[model],{encoding:'utf8',timeout:60000});
+  assert.equal(result.status,0,result.stderr);
+  const evidence=JSON.parse(result.stdout);
+  assert.equal(evidence.cases,1118577);
+  assert.equal(evidence.assertions,1118578);
+  assert.ok(evidence.suffixOrBudgetMisses>0);
+});
+
+test('portable scalar declaration name bounds',()=>{
+  for(const n of [1,128]){
+    const name='a'.repeat(n);
+    const code='fnc '+name+'(int x): int { return x; } fnc main(): int { return '+name+'(42); }';
+    const rows=indexFactsV1(code,'main.atto').trim().split('\n').map(JSON.parse);
+    assert.ok(rows.some(r=>r.kind==='function'&&r.qname===name));
+  }
+  const name='a'.repeat(129);
+  const code='fnc '+name+'(int x): int { return x; } fnc main(): int { return '+name+'(42); }';
+  assert.throws(()=>indexFactsV1(code,'main.atto'));
+});
+
+test('quartet int_order fixture preserves parameter ordinal and ordinary emission',()=>{
+  // Exact same source bytes as atto-index.rs #37. Distinct argument values
+  // and a noncommutative expression prevent order-neutral fixture drift.
+  const code='fnc choose(int first, int second): int { return first - second; }\nfnc main(): int { return choose(42, 21); }\n';
+  const before=compileAttoScalarV1(code);
+  const [header,...rows]=indexFactsV1(code,'src/int_order.atto').trim().split('\n').map(JSON.parse);
+  assert.equal(header.unit,'src/int_order.atto');
+  assert.equal(header.source_sha256,createHash('sha256').update(code).digest('hex'));
+  const functions=rows.filter(r=>r.kind==='function').map(r=>[r.id,r.qname,r.arity,r.owner,r.ret,r.suspends]);
+  assert.deepEqual(functions,[
+    ['choose/2','choose',2,'top','int',false],
+    ['main/0','main',0,'top','int',false]
+  ]);
+  const parameters=rows.filter(r=>r.kind==='binding').map(r=>[r.id,r.fn,r.name,r.type,r.param_index,r.mutable]);
+  assert.deepEqual(parameters,[
+    ['choose/2#first@0','choose/2','first','int',0,false],
+    ['choose/2#second@0','choose/2','second','int',1,false]
+  ]);
+  assert.ok(rows.filter(r=>r.kind==='function').every(r=>r.coverage==='partial'&&r.rejected===null));
+  assert.equal(compileAttoScalarV1(code),before);
+});
+
+test('actual checked call graph: distinct edges, nested calls and dormant helpers',()=>{
+  const fixtures=[
+    [source,['increment/1','main/0','twice/1'],[['main/0','increment/1'],['main/0','twice/1']]],
+    ['fnc twice(int x): int { return x + x; } fnc dormant(int x): int { return twice(x); } fnc main(): int { return twice(3) + twice(4); }',
+     ['dormant/1','main/0','twice/1'],[['dormant/1','twice/1'],['main/0','twice/1']]],
+    ['fnc main(): int { return 42; }',['main/0'],[]]
+  ];
+  for(const [code,nodes,edges] of fixtures){
+    const before=compileAttoScalarV1(code),facts=indexFactsV1(code,'logical/日本😀');
+    const raw=indexCallGraphV1(code,'logical/日本😀'),doc=JSON.parse(raw);
+    assert.equal(doc.schema,'atto-index-checked-direct-calls-v1');
+    assert.equal(doc.producer,'atto-source.js');
+    assert.equal(doc.unit,'logical/日本😀');
+    assert.equal(doc.source_sha256,createHash('sha256').update(code).digest('hex'));
+    assert.equal(doc.dependency_complete,false);
+    assert.deepEqual(doc.declarations,nodes);
+    assert.deepEqual(doc.direct_calls,edges);
+    assert.equal(indexCallGraphV1(code,'logical/日本😀'),raw);
+    assert.equal(indexFactsV1(code,'logical/日本😀'),facts);
+    assert.equal(compileAttoScalarV1(code),before);
+  }
+  for(const bad of ['fnc main(): int { return missing(1); }',
+    'fnc main(): int { return absent; }','\uFEFF'+source])
+    assert.throws(()=>indexCallGraphV1(bad,'logical'));
+  assert.throws(()=>indexCallGraphV1(source,'../bad'));
+});
+test('checked call graph CLI fails closed before publication',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'atto-call-graph-'));
+  try{
+    const path=join(dir,'x.atto');writeFileSync(path,source);
+    const cli=fileURLToPath(new URL('../bin/oreslang-jsc.mjs',import.meta.url));
+    const run=(...args)=>spawnSync(process.execPath,[cli,'--index-call-graph-v1',...args],{encoding:'utf8',timeout:30000});
+    const good=run(path,'logical/日本😀');
+    assert.equal(good.status,0,good.stderr);
+    assert.deepEqual(JSON.parse(good.stdout),JSON.parse(indexCallGraphV1(source,'logical/日本😀')));
+    for(const bad of [run(path,'../x'),run(path,'logical','extra')]){
+      assert.notEqual(bad.status,0);assert.equal(bad.stdout,'');
+    }
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});

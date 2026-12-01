@@ -66,6 +66,13 @@ async function readSource(path, {rejectBom = false} = {}) {
 let temp=null;
 try {
   const rawArgs=process.argv.slice(2);
+  if(rawArgs[0]==='--index-facts-v1'||rawArgs[0]==='--index-call-graph-v1'){
+    if(rawArgs.length!==3||!rawArgs[1].endsWith('.atto')||rawArgs[1].startsWith('-'))
+      throw Error('usage: oreslang-jsc --index-facts-v1|--index-call-graph-v1 SOURCE.atto LOGICAL.atto');
+    const {indexFactsV1,indexCallGraphV1}=await import('../src/index-facts-v1.node.mjs');
+    const source=await readSource(resolve(rawArgs[1]),{rejectBom:true});
+    await writeStdout((rawArgs[0]==='--index-call-graph-v1'?indexCallGraphV1:indexFactsV1)(source,rawArgs[2]));
+  } else {
   // Explicit experimental dialect flag. Default scalar-v1 behavior stays stable
   // until cross-backend semantics and host ABI have been independently validated.
   const meteredScalar=rawArgs[0]==='--entry-metered-scalar';
@@ -147,6 +154,7 @@ try {
       await unlink(temp);
       temp=null;
     }
+  }
   }
 } catch(e) {
   console.error(e instanceof Error?e.message:String(e));
