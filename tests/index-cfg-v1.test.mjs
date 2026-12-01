@@ -129,7 +129,22 @@ test('checked CFG and generated ESM agree with independent signed-i64 boundary o
       assert.equal(ns.main(),expected);results.success++;
     }
   }
-  assert.equal(results.success+results.overflow+results.zero,324);
-  assert.ok(results.success>0&&results.overflow>0&&results.zero===9);
+  assert.deepEqual(results,{success:240,overflow:75,zero:9});
   console.log('INDEX_CFG_CHECKED_ESM_BOUNDARY '+JSON.stringify(results));
+});
+
+test('CFG operation order and native ESM preserve the first checked error',async()=>{
+  for(const [expr,first,second,diagnostic] of [
+    ['(42 / 0) + (9223372036854775807 + 1)','CheckedDivide','CheckedAdd',/ORES_I64_DIVISION_BY_ZERO/],
+    ['(9223372036854775807 + 1) + (42 / 0)','CheckedAdd','CheckedDivide',/ORES_I64_OVERFLOW/]
+  ]){
+    const source='pub fnc main(): int { return '+expr+'; }\n';
+    const cfg=JSON.parse(indexCfgV1(source,'first-error.atto'));
+    const ops=cfg.functions.find(f=>f.name==='main').blocks[0].ops;
+    const arithmetic=ops.filter(o=>o.op.startsWith('Checked'));
+    assert.deepEqual(arithmetic.map(o=>o.op),[first,second,'CheckedAdd']);
+    assert.deepEqual([arithmetic[2].left,arithmetic[2].right],[arithmetic[0].id,arithmetic[1].id]);
+    const ns=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileAttoScalarV1(source)));
+    assert.throws(()=>ns.main(),diagnostic);
+  }
 });
