@@ -42,3 +42,23 @@ test('bare scalar assignment and const rebinding must reject',()=>{
   assert.throws(()=>compileProgramV2(source));
  }
 });
+
+test('scalar set root and same-target two-arm join preserve sequence',async()=>{
+ const m=await guest('pub fnc choose(int x): int { let int q = 1; set q = q + 1; if x > 0 then set q = q * 21; else set q = q + 38; fi return q; }');
+ assert.equal(m.choose(1n),42n);assert.equal(m.choose(0n),40n);
+});
+test('scalar set lazy join does not evaluate an untaken overflow',async()=>{
+ const m=await guest('pub fnc choose(int x): int { let int q = 42; if x > 0 then set q = 9223372036854775807 + x; fi return q; }');
+ assert.equal(m.choose(0n),42n);assert.throws(()=>m.choose(1n));
+});
+test('scalar set rejects absent, parameter, immutable and noninteger targets',()=>{
+ for(const source of [
+  'pub fnc f(): int { set x = 1; return x; }',
+  'pub fnc f(int x): int { set x = 1; return x; }',
+  'pub fnc f(): int { const int x = 1; if true then set x = 2; fi return x; }',
+  'pub fnc f(): int { let int x = 1; set x = true; return x; }',
+  'pub fnc f(): int { let int x = 1; if true then set x = true; fi return x; }',
+  'pub fnc f(): int { let int x = 1; let int y = 2; if true then set x = 2; else set y = 3; fi return x; }',
+  'pub fnc f(): int { let int x = 1; if true then set x = 2; set x = 3; fi return x; }'
+ ])assert.throws(()=>compileProgramV2(source),undefined,source);
+});
