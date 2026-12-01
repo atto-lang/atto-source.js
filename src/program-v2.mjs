@@ -1133,10 +1133,17 @@ class Parser {
         }
         statements.push({kind:'local',name,init,localType:isConst&&directional?'constInt':directional&&localType==='inferredTrap'?'directionalInferred':localType,writable:readOnlyLet&&localType==='string',taskWritable:readOnlyLet&&localType==='int',lexicalLet:readOnlyLet&&!directional&&localType==='int',bindingTransfer:transfer});
       } else if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='){
-        if(depth!==0)fail('E_STRING_VIEW_SCOPE: rebinding requires root function scope',this.peek());
         const name=this.name();this.expect('=');
         const init=this.expression();this.expect(';');
-        statements.push({kind:'local',name,init,localType:'string',writable:true,rebind:true});
+        if(depth===0){
+          statements.push({kind:'local',name,init,localType:'string',writable:true,rebind:true});
+        }else{
+          // Preserve the historical name = value spelling for conditional
+          // updates of an existing mutable int let. Resolve still proves the
+          // target is a writable, unshared int local before lowering.
+          if(depth>1)fail('E_SCALAR_SET_SCOPE: nested scalar assignment unsupported',this.peek());
+          statements.push({kind:'scalarSet',name,init,branchOnly:true,legacyAssignment:true});
+        }
       } else if(['if','ifnot','unless'].includes(this.peek().value)) {
         const head=this.tokens[this.i++].value;
         const predicate=this.expression();
