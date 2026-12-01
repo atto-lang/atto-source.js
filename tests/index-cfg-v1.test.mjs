@@ -67,3 +67,69 @@ test('public CFG admission remains closed root and scalar only',()=>{
     'pub fnc main(): int { const x = 4; return x; }'])
     assert.throws(()=>indexCfgV1(source,'main.atto'));
 });
+
+test('checked CFG and generated ESM agree with independent signed-i64 boundary oracle',async()=>{
+  const min=-(1n<<63n),max=(1n<<63n)-1n;
+  const points=[min,min+1n,-2n,-1n,0n,1n,2n,max-1n,max];
+  // Spell MIN using valid representable operands. Do not assume that the
+  // parser accepts a positive literal of magnitude 2^63.
+  const literal=n=>n===min?'(-9223372036854775807 - 1)':String(n);
+  const ops=[['+','CheckedAdd'],['-','CheckedSubtract'],['*','CheckedMultiply'],['/','CheckedDivide']];
+  const results={success:0,overflow:0,zero:0};
+  for(const [operator,opcode] of ops)for(const a of points)for(const b of points){
+    const source='fnc calculate(int lhs, int rhs): int { return lhs '+operator+' rhs; }\n'+
+      'pub fnc main(): int { return calculate('+literal(a)+', '+literal(b)+'); }\n';
+    const unit='boundary.atto';
+    const wire=indexCfgV1(source,unit), cfg=JSON.parse(wire);
+    assert.equal(cfg.schema,'atto-index-scalar-cfg-v1');
+    assert.equal(cfg.producer,'atto-source.js');
+    assert.equal(cfg.unit,unit);
+    assert.equal(cfg.source_sha256,createHash('sha256').update(source).digest('hex'));
+    const fn=cfg.functions.find(x=>x.name==='calculate');
+    assert.ok(fn);
+    assert.deepEqual(fn.params,['int','int']);
+    assert.equal(fn.blocks.length,1);
+    const block=fn.blocks[0];
+    assert.deepEqual(block.ops,[
+      {id:0,type:'int',op:'Argument',integer:'0'},
+      {id:1,type:'int',op:'Argument',integer:'1'},
+      {id:2,type:'int',op:opcode,left:0,right:1}
+    ]);
+    assert.deepEqual(block.term,{op:'return',value:2});
+    const main=cfg.functions.find(x=>x.name==='main').blocks[0];
+    const call=main.ops.at(-1);
+    assert.equal(call.op,'Call');
+    assert.equal(call.target,'calculate');
+    assert.equal(call.args.length,2);
+    assert.equal(main.term.value,call.id);
+    // Independently reconstruct the literal arguments without invoking the
+    // backend runtime or evaluating its emitted JavaScript.
+    const values=new Map();
+    for(const o of main.ops.slice(0,-1)){
+      if(o.op==='ConstantI64')values.set(o.id,BigInt(o.integer));
+      else{
+        assert.equal(o.op,'CheckedSubtract');
+        assert.ok(values.has(o.left)&&values.has(o.right));
+        const value=values.get(o.left)-values.get(o.right);
+        assert.ok(value>=min&&value<=max);
+        values.set(o.id,value);
+      }
+    }
+    assert.deepEqual(call.args.map(id=>values.get(id)),[a,b]);
+    const esm=compileAttoScalarV1(source);
+    const ns=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(esm));
+    if(operator==='/'&&b===0n){
+      assert.throws(()=>ns.main(),/ORES_I64_DIVISION_BY_ZERO/);results.zero++;
+      continue;
+    }
+    const expected=operator==='+'?a+b:operator==='-'?a-b:operator==='*'?a*b:a/b;
+    if(expected<min||expected>max){
+      assert.throws(()=>ns.main(),/ORES_I64_OVERFLOW/);results.overflow++;
+    }else{
+      assert.equal(ns.main(),expected);results.success++;
+    }
+  }
+  assert.equal(results.success+results.overflow+results.zero,324);
+  assert.ok(results.success>0&&results.overflow>0&&results.zero===9);
+  console.log('INDEX_CFG_CHECKED_ESM_BOUNDARY '+JSON.stringify(results));
+});
