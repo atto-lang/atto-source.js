@@ -3103,7 +3103,7 @@ function resolveProgram(parsed) {
     ...(resolvedClasses.length?{classes:resolvedClasses}:{})
   };
 }
-function emitProgram(program) {
+function emitProgram(program, entryCounts=false) {
   const hosted=program.functions.some(f=>hasStdout(f.body));
   function hasStdout(n){return !!n&&typeof n==='object'&&(['rootStdoutDefer','stdoutSeq','taskDefer'].includes(n.kind)||Object.values(n).some(hasStdout));}
   const hostArgs=args=>hosted?['_stdout',...args]:args;
@@ -3117,6 +3117,11 @@ function emitProgram(program) {
     // code, NOT the portable guest Error wire ABI or actor CONTROL signal.
     'function _rem(a,b){_check(a);_check(b);if(b===0n)throw _arith("division_by_zero","ORES_I64_DIVISION_BY_ZERO: checked signed 64-bit remainder by zero");return _check(a%b);}'
   ];
+  if(entryCounts) {
+    // Compiler-owned storage, not a guest import or an ambient tracing sink.
+    out.push('const _profileCounts=['+program.functions.map(()=> '0').join(',')+'];',
+      'const _profileLost=['+program.functions.map(()=> 'false').join(',')+'];');
+  }
   if(hosted)out.push('function _writeStdout(sink,message){try{if(sink(message)!==undefined)throw new TypeError("stdout sink must return undefined");}catch{throw new TypeError("stdout capability failed");}}');
   function emitExpr(expr,depth=0) {
     if(depth > MAX_DEPTH) fail('codegen depth exceeded');
@@ -3505,6 +3510,7 @@ function emitProgram(program) {
       if(!check)fail('unsupported portable parameter type');
       out.push(check+'('+p+');');
     });
+    if(entryCounts)out.push('if(_profileCounts['+i+']<4294967295){_profileCounts['+i+']++;}else{_profileLost['+i+']=true;}');
     const returnType=fn.returnType??'int';
     const check={int:'_check',bool:'_checkbool',symbol:'_checksymbol','option<int>':'_checkoption','result<int,int>':'_checkresult'}[returnType];
     // Private string Result has a separate checked representation; preserve it.
@@ -3556,6 +3562,8 @@ function emitProgram(program) {
   (program.classes??[]).forEach((cls,i)=>{
     if(cls.pub)out.push('export { _class'+i+' as '+JSON.stringify(cls.name)+' };');
   });
+  if(entryCounts)out.push('function _profileSnapshot(){return Object.freeze(_profileCounts.map((count,index)=>Object.freeze({site:index+1,count,saturated:_profileLost[index]})));}',
+    'export { _profileSnapshot as "@atto/profile-entry-counts-v1" };');
   if(hasSymbol)out.push('export { _symbolWireV1 as "@oreslang/symbol-wire-v1" };');
   return out.join('\n')+'\n';
 }
@@ -3792,6 +3800,18 @@ export function compileToAttoScalarIRV1(source) {
 }
 export function compileAttoScalarV1(source) {
   return compileProgramIRV2(compileToAttoScalarIRV1(source));
+}
+// Explicit, narrow scalar pilot. Normal compiler entrypoints remain byte-identical.
+// Site numbers are artifact-local typed function ordinals, NOT semantic registry IDs.
+// Snapshot is a host-side observation; no clock, callback, reset, or runtime eval.
+export function compileScalarEntryCountsV1(source) {
+  const ir=compileToAttoScalarIRV1(source);
+  if(!ir.functions.length||ir.functions.length>512)
+    fail('E_PROFILE_BUDGET: scalar entry-count function count outside 1..512');
+  const sites=Object.freeze(ir.functions.map((f,i)=>Object.freeze({
+    site:i+1,name:f.name,arity:f.params.length,kind:'function_entry'
+  })));
+  return Object.freeze({code:emitProgram(ir,true),sites});
 }
 export function checkAttoScalarV1(source) {
   compileAttoScalarV1(source);
