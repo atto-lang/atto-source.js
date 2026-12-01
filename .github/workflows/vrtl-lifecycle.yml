@@ -4,6 +4,7 @@ on:
     paths:
       - 'tests/vrtl-lifecycle/**'
       - 'tests/vrtl-lifecycle.test.mjs'
+      - 'tests/vrtl-admission.test.mjs'
       - '.github/workflows/vrtl-lifecycle.yml'
 permissions:
   contents: read
@@ -23,8 +24,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
           test "$(git hash-object tests/vrtl-lifecycle/lifecycle.atto)" = "b2e900250142f1d2b0a05d503427c1da5e1d5aec"
+          test "$(git hash-object tests/vrtl-lifecycle/admission.atto)" = "87cbbdcabc55fb25ffda29c54519769fd7f0a339"
           git rev-parse HEAD HEAD^{tree}
           node --version
           node -e 'if(Number(process.versions.node.split(".")[0])<22)process.exit(1)'
-      - name: Execute generated ESM lifecycle guest and matrix
-        run: node --test tests/vrtl-lifecycle.test.mjs
+      - name: Execute generated ESM lifecycle and admission guests and matrices
+        run: node --test tests/vrtl-lifecycle.test.mjs tests/vrtl-admission.test.mjs
