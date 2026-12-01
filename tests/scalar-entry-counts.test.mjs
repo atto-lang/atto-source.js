@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {encodeFrame} from './call-count-frame.mjs';
 import {compileAttoScalarV1,compileScalarEntryCountsV1,compileScalarCallCountsV1} from '../src/program-v2.mjs';
 const source=`fnc inc(int n): int { return n + 1; }
 pub fnc twice(int n): int { return inc(inc(n)); }
@@ -66,6 +67,11 @@ test('compiler-emitted call counts preserve checked result and exception semanti
  assert.deepEqual(snapshot()[sites.outer],{site:sites.outer,entered:6,normal:3,exceptional:3,saturated:false});
  const before=guest[name]();assert.throws(()=>guest.outer(1,1n),TypeError);assert.deepEqual(guest[name](),before);
  assert.ok(Object.isFrozen(before)&&before.every(Object.isFrozen));
+ // The actual emitted guest's immutable snapshot, not a hand-built row.
+ const frame=encodeFrame(before,1n);
+ const hex=Buffer.from(frame).toString('hex');
+ assert.equal(hex,'4154544f434330310200000000000000010000000000000001000000060000000400000002000000000000000200000006000000030000000300000000000000');
+ console.log(JSON.stringify({kind:'atto_call_counts_frame_pilot',source_sha256:sha(src),artifact_sha256:sha(on.code),frame_sha256:sha(frame),hex}));
  console.log(JSON.stringify({kind:'scalar_call_counts_v1',source_sha256:sha(src),off_sha256:sha(off),on_sha256:sha(on.code),sites:on.sites,observations:before}));
 });
 
@@ -117,4 +123,15 @@ test('test-seeded emitted call counters cross saturation without wrapping or cle
  check(failure,max,0,max,true);
  assert.deepEqual(observed(failure),observed(plain));
  check(failure,max,0,max,true);
+});
+
+test('host snapshot frame rejects ambiguous or out-of-bounds rows',()=>{
+ const good={site:1,entered:1,normal:1,exceptional:0,saturated:false};
+ for(const bad of [{...good,site:2},{...good,normal:-1},{...good,entered:2},
+   {...good,saturated:1},{...good,saturated:true},
+   {site:1,entered:0xffffffff,normal:1,exceptional:0xfffffffe,saturated:true}])
+  assert.throws(()=>encodeFrame([bad],1n),RangeError);
+ for(const bad of [-1n,1n<<64n,1])assert.throws(()=>encodeFrame([good],bad),RangeError);
+ assert.throws(()=>encodeFrame([],1n),RangeError);
+ assert.throws(()=>encodeFrame(Array(513).fill(good),1n),RangeError);
 });
