@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {compileToProgramIRV2,compileProgramIRV2,compileProgramV2} from '../src/program-v2.mjs';
-const hashes={"restart":"78c5a8202cbd360bbd18959bf86bcc47a47097f3","clock":"283459214b3d0dfcf4ebfed7972693de96736bd5","dsp":"db4f9b451b28dfe5bfb3383febd05d37999dc0db","compute":"41d2d2996afd7da02b57ddccb6c80ab5baf4b462"};
+const hashes={"restart":"78c5a8202cbd360bbd18959bf86bcc47a47097f3","clock":"283459214b3d0dfcf4ebfed7972693de96736bd5","dsp":"b1f809623e4528d4ae74c43dcd365b2e8ccac244","compute":"41d2d2996afd7da02b57ddccb6c80ab5baf4b462"};
 async function guest(key){
   const bytes=await readFile(new URL('./vrtl-scalar/'+key+'.atto',import.meta.url));
   assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),hashes[key]);
