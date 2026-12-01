@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {compile} from '../src/compiler.mjs';
-import {describeQualifiedScalarSource as describe} from '../src/scalar-incremental-plan.mjs';
+import {describeQualifiedScalarSource as describe,planScalarSourceChanges as plan} from '../src/scalar-incremental-plan.mjs';
 const p='workspace:shop',file='src/main.atto';
 const decls=['fnc f():int{return 40;}','fnc g():int{return f()+1;}','pub fnc main():int{return g()+1;}'];
 const source=decls.join(' ');
@@ -31,4 +31,44 @@ test('bad source and invalid identity contexts fail closed',()=>{
  assert.throws(()=>describe(source.replace('f()+1','missing()+1'),p,file));
  assert.throws(()=>describe(source.replace('return 40','return main()'),p,file));
  for(const [pkg,path] of [['',file],[p,'../main.atto'],[p,'/main.atto'],[p,'a\\b.atto']])assert.throws(()=>describe(source,pkg,path));
+});
+
+test('exhaustive four-node ordered DAG edits match independent union reachability',()=>{
+ const names=['a','b','c','main'];
+ const edges=[[1,0],[2,0],[2,1],[3,0],[3,1],[3,2]];
+ const graphs=Array.from({length:64},(_,mask)=>{
+   const calls=names.map(()=>[]);
+   edges.forEach(([from,to],bit)=>{if(mask&(1<<bit))calls[from].push(to);});
+   const source=names.map((name,i)=>(i===3?'pub ':'')+'fnc '+name+'():int{return '+[String(i+1),...calls[i].map(j=>names[j]+'()')].join('+')+';}').join(' ');
+   return {calls,source};
+ });
+ let worlds=0,negativeWitnesses=0;
+ for(const old of graphs)for(const next of graphs){
+   const changed=names.filter((_,i)=>old.calls[i].join(',')!==next.calls[i].join(',')).sort();
+   const reach=names.map((_,i)=>names.map((_,j)=>i===j||old.calls[i].includes(j)||next.calls[i].includes(j)));
+   for(let k=0;k<4;k++)for(let i=0;i<4;i++)for(let j=0;j<4;j++)reach[i][j] ||= reach[i][k]&&reach[k][j];
+   const expected=names.filter((_,i)=>names.some((n,j)=>changed.includes(n)&&reach[i][j])).sort();
+   const directOnly=names.filter((n,i)=>changed.includes(n)||[...old.calls[i],...next.calls[i]].some(j=>changed.includes(names[j]))).sort();
+   if(directOnly.join(',')!==expected.join(','))negativeWitnesses++;
+   const actual=plan(old.source,next.source);
+   assert.deepEqual(actual.bodyChanged,changed);
+   assert.deepEqual(actual.behaviorImpact,expected);
+   assert.deepEqual(actual.interfaceImpact,[]);
+   assert.deepEqual(actual.fragmentChanged,changed);
+   assert.deepEqual(actual.reverseDependencies,names.slice().sort().map(n=>[n,names.filter((_,i)=>next.calls[i].includes(names.indexOf(n))).sort()]));
+   worlds++;
+ }
+ assert.equal(worlds,4096);
+ assert.ok(negativeWitnesses>0,'the direct-only negative control must fail');
+ console.log('DEPENDENCY_DAG_MODEL|worlds='+worlds+'|direct_only_counterexamples='+negativeWitnesses);
+});
+test('removed and added callees propagate through the union of old and new graphs',()=>{
+ const before='fnc a():int{return 1;} fnc b():int{return a();} pub fnc main():int{return b();}';
+ const after='fnc c():int{return 1;} fnc b():int{return c();} pub fnc main():int{return b();}';
+ const result=plan(before,after);
+ assert.deepEqual(result.removed,['a']);
+ assert.deepEqual(result.added,['c']);
+ assert.deepEqual(result.bodyChanged,['b']);
+ assert.deepEqual(result.interfaceImpact,['a','b','c','main']);
+ assert.deepEqual(result.behaviorImpact,['a','b','c','main']);
 });
