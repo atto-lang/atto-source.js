@@ -1044,6 +1044,11 @@ class Parser {
           fail('E_GUARD: every failure path must explicitly return from the function',this.peek());
         statements.push({kind:'branch',condition:{kind:'not',inner:condition},
           yes:failure,no:[]});
+      } else if(this.peek().value==='set'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='='){
+        if(depth>1)fail('E_SCALAR_SET_SCOPE: nested scalar assignment unsupported',this.peek());
+        this.expect('set');const name=this.name();this.expect('=');
+        const init=this.expression();this.expect(';');
+        statements.push({kind:'scalarSet',name,init,branchOnly:depth!==0});
       } else if(this.peek().value==='set'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='<-'){
         if(depth!==0)fail('E_OWNERSHIP: binding arrow requires root scalar scope',this.peek());
         this.expect('set');const name=this.name();this.expect('<-');
@@ -1265,6 +1270,11 @@ class Parser {
         result={kind:'conditionalReturn',subject:stmt.subject,selectors:stmt.selectors,fallback:result};
       }
       else if(stmt.kind==='tryCatch')result={kind:'tryCatch',name:stmt.name,body:this.lowerStatements(stmt.body,null),handler:this.lowerStatements(stmt.handler,null)};
+      else if(stmt.kind==='scalarSet'){
+        if(stmt.branchOnly||result===null)
+          fail('E_SCALAR_SET_SCOPE: branch assignment requires a single-target scalar join');
+        result={kind:'local',name:stmt.name,init:stmt.init,localType:'int',lexicalLet:true,scalarSet:true,body:result};
+      }
       else if(stmt.kind==='localProduct'){
         if(result===null)fail('RETURN_EXPLICIT_REQUIRED: Product local must precede a value return');
         result={kind:'localProduct',name:stmt.name,factory:stmt.factory,fields:stmt.fields,body:result};
@@ -1281,6 +1291,18 @@ class Parser {
         if(result===null)fail('RETURN_EXPLICIT_REQUIRED: void call must precede a value return');
         result={kind:'seqVoidCall',call:stmt.expr,value:result};
       }else {
+        // Single-target conditional assignment is a value join, not a
+        // duplicated continuation. The predicate and selected RHS execute
+        // once; the untouched arm reads the prior immutable scalar slot.
+        if(stmt.kind==='branch'&&stmt.yes.length===1&&stmt.yes[0].kind==='scalarSet'&&
+           (stmt.no.length===0||(stmt.no.length===1&&stmt.no[0].kind==='scalarSet'&&stmt.no[0].name===stmt.yes[0].name))){
+          if(result===null)fail('E_SCALAR_SET_SCOPE: scalar join requires a continuation');
+          const {name,init}=stmt.yes[0];
+          result={kind:'local',name,localType:'int',lexicalLet:true,scalarSet:true,
+            init:{kind:'if',condition:stmt.condition,yes:init,no:stmt.no.length?stmt.no[0].init:{kind:'variable',name}},
+            body:result};
+          continue;
+        }
         const yes=this.lowerStatements(stmt.yes,result);
         const no=this.lowerStatements(stmt.no,result);
         if(!yes||!no)fail('RETURN_EXPLICIT_REQUIRED: int function requires return on every if branch');
@@ -2689,7 +2711,11 @@ function resolveProgram(parsed) {
         const previous=bindings.findLast(b=>b.name===expr.name);
         if(owner.ownerKind==='method'||owner.params.includes(expr.name))
           fail('LOCAL_DUPLICATE_OR_SHADOW: '+expr.name);
-        if(expr.transferSet){
+        if(expr.scalarSet){
+          if(owner.kind!=='fnc'||owner.inlineTask||!previous||previous.type!=='int'||
+             !previous.lexicalLet||previous.taskMutable||taskWrites(expr,expr.name))
+            fail('E_SCALAR_SET: requires an existing unshared writable int let');
+        }else if(expr.transferSet){
           if(!previous||previous.type!=='int'||!previous.lexicalLet||previous.taskMutable||owner.inlineTask||
              taskWrites(expr,expr.name))
             fail('E_OWNERSHIP: transfer set requires an existing writable unshared int let');
@@ -2743,6 +2769,8 @@ function resolveProgram(parsed) {
           };
           if(typeof fold(init)!=='bigint')fail('directional const int requires int');
         }
+        if(expr.scalarSet&&resolvedType(init,owner)!=='int')
+          fail('E_SCALAR_SET: int assignment required');
         if(expr.bindingTransfer&&resolvedType(init,owner)!=='int')
           fail('E_OWNERSHIP: transfer source must be intrinsic int');
         if(expr.taskRebind&&resolvedType(init,owner)!=='int')fail('E_TASK_LOCAL_WRITE: int assignment required');
