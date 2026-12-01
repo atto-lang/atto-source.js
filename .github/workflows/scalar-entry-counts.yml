@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/program-v2.mjs'
       - 'tests/scalar-entry-counts.test.mjs'
+      - 'tests/call-count-frame.mjs'
       - '.github/workflows/scalar-entry-counts.yml'
   workflow_dispatch:
 permissions:
