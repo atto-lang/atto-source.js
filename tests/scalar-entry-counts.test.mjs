@@ -68,3 +68,53 @@ test('compiler-emitted call counts preserve checked result and exception semanti
  assert.ok(Object.isFrozen(before)&&before.every(Object.isFrozen));
  console.log(JSON.stringify({kind:'scalar_call_counts_v1',source_sha256:sha(src),off_sha256:sha(off),on_sha256:sha(on.code),sites:on.sites,observations:before}));
 });
+
+test('test-seeded emitted call counters cross saturation without wrapping or clearing',async()=>{
+ const max=4294967295;
+ const src='pub fnc divide(int n,int d): int { return n / d; }';
+ const on=compileScalarCallCountsV1(src);
+ assert.equal(on.sites.length,1);
+ const seed=(entered,normal,exceptional)=>{
+  assert.equal(entered,normal+exceptional,'seed must be quiescent and exact');
+  let code=on.code;
+  for(const [name,value] of [['_profileCounts',entered],['_profileNormal',normal],['_profileExceptional',exceptional]]){
+   const anchor='const '+name+'=[0];';
+   assert.equal(code.split(anchor).length,2,'exact emitted counter initializer required');
+   code=code.replace(anchor,'const '+name+'=['+value+'];');
+  }
+  return code;
+ };
+ // Only initial counter state is modified for this test; never a production
+ // reset/seed API. Executes the actual compiler-emitted increment paths.
+ const plain=await load(compileAttoScalarV1(src),'sat-off');
+ const snapshotName='@atto/profile-call-counts-v1';
+ const check=(guest,entered,normal,exceptional,saturated)=>{
+  assert.deepEqual(guest[snapshotName](),[{site:1,entered,normal,exceptional,saturated}]);
+ };
+ const success=await load(seed(max-1,max-1,0),'sat-normal');
+ check(success,max-1,max-1,0,false);
+ assert.equal(success.divide(42n,2n),plain.divide(42n,2n));
+ check(success,max,max,0,false);
+ assert.throws(()=>success.divide(42,2n),TypeError);
+ check(success,max,max,0,false);
+ assert.equal(success.divide(42n,2n),21n);
+ check(success,max,max,0,true);
+ assert.equal(success.divide(42n,2n),21n);
+ check(success,max,max,0,true);
+ const split=await load(seed(max-1,max-2,1),'sat-split');
+ function observed(g){try{return {result:g.divide(42n,0n)};}
+  catch(e){return {code:e.code,abiCode:e.abiCode,message:e.message};}}
+ assert.deepEqual(observed(split),observed(plain));
+ check(split,max,max-2,2,false);
+ assert.deepEqual(observed(split),observed(plain));
+ check(split,max,max-2,3,true);
+ assert.equal(split.divide(42n,2n),21n);
+ check(split,max,max-1,3,true);
+ assert.ok(Object.isFrozen(split[snapshotName]()));
+ const failure=await load(seed(max,0,max),'sat-exception');
+ check(failure,max,0,max,false);
+ assert.deepEqual(observed(failure),observed(plain));
+ check(failure,max,0,max,true);
+ assert.deepEqual(observed(failure),observed(plain));
+ check(failure,max,0,max,true);
+});
