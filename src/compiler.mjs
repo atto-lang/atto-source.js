@@ -1,18 +1,20 @@
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
-import {createScalarIR,ScalarConversionSession} from './scalar-ir.mjs';
-import {snapshotIRData} from './ir-data-snapshot.mjs';
+import {createScalarIR, validateScalarIR} from './scalar-ir.mjs';
 import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
 import {scanStringLiteral} from './string-literal-syntax.mjs';
 import {preflightCoreFutureOwnership} from './core-future-ownership.mjs';
-import {emitValidated} from './scalar-emission-internal.mjs';
-import {CompileError} from './compile-error.mjs';
-export {CompileError} from './compile-error.mjs';
+import {ENTRY_METERING_PRELUDE} from './entry-metering-v1.mjs';
 /** Experimental fail-closed Oreslang scalar-to-ESM compiler. */
 const MAX_BYTES = 262144;
 const I64_MAX = (1n << 63n) - 1n;
-
+export class CompileError extends Error {
+  constructor(message, where) {
+    super('error: ' + message + (where ? ' at ' + where.line + ':' + where.col : ''));
+    this.name = 'CompileError';
+  }
+}
 function validateSourceText(src) {
   if (typeof src !== 'string' || src.length > MAX_BYTES)
     throw new CompileError('invalid or oversized source');
@@ -1481,8 +1483,7 @@ function lowerReusableSlot(tokens,source) {
   return 'pub fnc main(): int { return '+literal+'; }';
 }
 
-export function compileToIR(source) { return compileScalarSource(source,[]); }
-function compileScalarSource(source,external,convert=createScalarIR) {
+export function compileToIR(source) {
   const {tokens,ownershipBang}=lex(source);
   // Reject affine Future violations at the compiler core boundary before IR.
   // Valid Future code still cannot execute in the scalar-only JS backend.
@@ -1496,10 +1497,8 @@ function compileScalarSource(source,external,convert=createScalarIR) {
   rejectUnloweredActorHeap(tokens);
   rejectUnsupportedSelect(tokens);
   rejectAmbiguousProductFactories(tokens);
-  if(tokens.some(t=>t.kind==='id'&&t.value==='RawPointer')){
-    if(external.length)throw new CompileError('external scalar slots do not support RawPointer lowering');
+  if(tokens.some(t=>t.kind==='id'&&t.value==='RawPointer'))
     return compileToIR(lowerReusableSlot(tokens,source));
-  }
   // Keep existing affine Future and ownership diagnostics ahead of the
   // unsupported-effect admission decision; never emit a synchronous guest.
   const suspension=tokens.find(t=>t.kind==='id'&&t.value==='suspends');
@@ -1507,7 +1506,7 @@ function compileScalarSource(source,external,convert=createScalarIR) {
   const parser=new Parser(tokens);
   const parsed=parser.parse();
   try {
-    const ir=convert([...external,...parsed]);
+    const ir=createScalarIR(parsed);
     // A JS engine's BigInt storage and allocation behavior are not statically
     // controlled by this ESM backend. Never silently accept @noalloc.
     const allocation=parser.guarantees.find(x=>x.marker==='noalloc');
@@ -1518,7 +1517,7 @@ function compileScalarSource(source,external,convert=createScalarIR) {
       // calls, arithmetic helpers or dynamic dispatch admitted in v1.
       const scalar=e=>e.kind==='int'||e.kind==='param'||
         (e.kind==='call'&&e.args.every(scalar));
-      if(external.length||!ir.functions.every(f=>scalar(f.body)))
+      if(!ir.functions.every(f=>scalar(f.body)))
         throw new CompileError('E_NOCOPY: unproven payload-copy effects in scalar module',copy.token);
     }
     return ir;
@@ -1541,85 +1540,87 @@ export function compileIR(input) {
 export function compileIRUntrusted(input) {
   return emitValidated(input,new Map(),true).code;
 }
-/** Compile trusted scalar consumers against an explicit ordered signature table.
- * No provider bodies are compiled or executed; no metered/borrow guarantee.
- */
-// Internal preparation boundary used by the trusted persistent adapter.
-// No memo, generated code, or unchecked IR enters this function.
-export function prepareScalarConsumer(source,providerEntries){
-  const fail=()=>{throw new CompileError('invalid scalar provider interface');};
-  const entries=snapshotIRData(providerEntries,fail,{maxNodes:16898,maxDepth:3,requireEnumerableArrayElements:true});
-  if(!Array.isArray(entries)||entries.length<1||entries.length>128)fail();
-  const external=entries.map(e=>{
-    if(!e||typeof e!=='object'||Array.isArray(e)||Reflect.ownKeys(e).length!==3||
-       !['name','params','resultType'].every(k=>Object.hasOwn(e,k))||
-       typeof e.name!=='string'||!isIdentifier(e.name)||e.name.startsWith('_atto_record_')||
-       e.resultType!=='int'||!Array.isArray(e.params)||e.params.length>128)fail();
-    return {name:e.name,params:e.params,pub:false,body:{kind:'int',n:0n}};
+function emitValidated(input,prior,metered=false,relocatable=false) {
+  const ir = validateScalarIR(input);
+  const next=new Map();let emitted=0,reused=0;
+  const fns = ir.functions;
+  let occurrence=0;
+  // Explicit preorder of validated expressions; independent of object key order.
+  function templateShape(e,slots){
+    switch(e.kind){
+      case 'int':return ['int',e.value];
+      case 'param':return ['param',e.index];
+      case 'neg':return ['neg',templateShape(e.inner,slots)];
+      case 'binary':return ['binary',e.op,templateShape(e.left,slots),templateShape(e.right,slots)];
+      case 'entryProjection':return ['entryProjection',e.field,templateShape(e.first,slots),templateShape(e.second,slots)];
+      case 'call':{slots.push(e.target);return ['call',e.args.map(a=>templateShape(a,slots))];}
+      default:throw new CompileError('invalid scalar relocation expression');
+    }
+  }
+  function lower(e, depth = 0) {
+    if (depth > 384) throw new CompileError('expression depth limit during lowering');
+    if (e.kind === 'int') return e.value + 'n';
+    if (e.kind === 'param') return '_p' + e.index;
+    if (e.kind === 'neg') return 'BigInt.asIntN(64,-(' + lower(e.inner, depth+1) + '))';
+    if (e.kind === 'binary') {
+      // Inline so programs without Integer.mod keep byte-identical output.
+      if (e.op === 'mod')
+        return '((a,b)=>{if(b===0n)throw new RangeError("ORES_I64_DIVISION_BY_ZERO: checked signed 64-bit remainder by zero");const r=a%b;return r<0n?BigInt.asIntN(64,b>0n?r+b:r-b):r;})(' +
+          lower(e.left, depth+1) + ',' + lower(e.right, depth+1) + ')';
+      return 'BigInt.asIntN(64,(' + lower(e.left, depth+1) + ')' + e.op + '(' +
+        lower(e.right, depth+1) + '))';
+    }
+    if (e.kind === 'entryProjection') {
+      // Argument evaluation is eager and left-to-right, with no mutable
+      // aggregate object or host property lookup. Both expressions lower once.
+      return '((a,b)=>'+(e.field==='key'?'a':'b')+')('+
+        lower(e.first, depth+1)+','+lower(e.second, depth+1)+')';
+    }
+    if (e.kind === 'call') {
+      return '_f' + (relocatable?'@'+(++occurrence)+'@':e.target) + '(' + e.args.map(arg => lower(arg, depth+1)).join(',') + ')';
+    }
+    throw new CompileError('invalid IR expression');
+  }
+  const out = [
+    '// Oreslang JS scalar subset. Signed i64 wrapping is PROVISIONAL, not proven Java parity.',
+    'function _int(v){if(typeof v!=="bigint"||v<-(1n<<63n)||v>(1n<<63n)-1n)throw new TypeError("Oreslang int requires a signed i64 BigInt");return v;}',
+  ];
+  if(metered) out.push(...ENTRY_METERING_PRELUDE);
+  fns.forEach((f,i) => {
+    const slots=[i];
+    const key=JSON.stringify(relocatable?['scalar-reloc-v1',metered,f.params.length,templateShape(f.body,slots)]:[metered,i,f]);
+    let template=prior.get(key);
+    if(template===undefined){
+      occurrence=0;
+      const params=f.params.map((_,j)=>'_p'+j);
+      template=['function _f'+(relocatable?'@0@':i)+'('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
+      emitted++;
+    }else reused++;
+    let body=template;
+    if(relocatable){
+      let cursor=0;
+      body=template.replace(/@(\d+)@/g,(_,id)=>{
+        if(id!==String(cursor)||cursor>=slots.length)throw new CompileError('invalid scalar relocation template');
+        return String(slots[cursor++]);
+      });
+      if(cursor!==slots.length||body.includes('@'))throw new CompileError('incomplete scalar relocation template');
+    }
+    next.set(key,template);out.push(body);
   });
-  const ir=compileScalarSource(source,external);
-  const publicInterface=ir.functions.slice(external.length).filter(f=>f.pub)
-    .map(({name,params,resultType})=>Object.freeze({name,params:Object.freeze([...params]),resultType}));
-  if(!publicInterface.length)throw new CompileError('consumer requires public entrypoint');
-  return {ir,externalCount:external.length,publicInterface:Object.freeze(publicInterface)};
-}
-export function compileScalarConsumer(source,providerEntries){
-  const p=prepareScalarConsumer(source,providerEntries);
-  return Object.freeze({moduleSource:emitValidated(p.ir,new Map(),false,p.externalCount).code,
-    publicInterface:p.publicInterface});
+  // String-literal export names prevent ECMAScript keyword collisions.
+  fns.forEach((f,i) => {
+    if (f.pub) out.push('export { _f' + i + ' as ' + JSON.stringify(f.name) + ' };');
+  });
+  return {code:out.join('\n')+'\n',next,emitted,reused};
 }
 /** One previous validated scalar module. No persisted cache or skipped type checking. */
 export class IncrementalSession {
   #memo=new Map();
-  build(source,{cold=false,metered=false}={}){
-    if(typeof cold!=='boolean'||typeof metered!=='boolean')throw new CompileError('invalid incremental options');
-    const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,metered);
+  build(source,{cold=false,relocatable=false}={}){
+    if(typeof relocatable!=='boolean')throw new CompileError('invalid relocation mode');
+    const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,false,relocatable);
     this.#memo=result.next;
     return {code:result.code,emitted:result.emitted,reused:result.reused};
-  }
-  buildConsumer(source,providerEntries,{cold=false}={}){
-    if(typeof cold!=='boolean')throw new CompileError('invalid incremental options');
-    const p=prepareScalarConsumer(source,providerEntries);
-    const result=emitValidated(p.ir,cold?new Map():this.#memo,false,p.externalCount);
-    this.#memo=result.next;
-    return Object.freeze({moduleSource:result.code,publicInterface:p.publicInterface,
-      emitted:result.emitted,reused:result.reused});
-  }
-}
-/** Experimental closed scalar template session. Full validation on every edit.
- * Reuse counts symbolic templates, not rendered bytes. No persistent cache.
- */
-export class RelocatableScalarSession {
-  #memo=new Map();
-  build(source,{cold=false,metered=false}={}){
-    if(typeof cold!=='boolean'||typeof metered!=='boolean')throw new CompileError('invalid incremental options');
-    const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,metered,0,true);
-    this.#memo=result.next;
-    return {code:result.code,emitted:result.emitted,reused:result.reused};
-  }
-}
-/** Experimental scalar session: selectively reuse parser-to-IR conversion
- * and symbolic emission. Lexing, parsing, all IR validation and cycle checks
- * still execute; no general Atto ownership/effect cache claim.
- */
-export class IncrementalSemanticScalarSession {
-  #conversion=new ScalarConversionSession();
-  #memo=new Map();
-  build(source,{cold=false,metered=false}={}){
-    if(typeof cold!=='boolean'||typeof metered!=='boolean')throw new CompileError('invalid incremental options');
-    let staged;
-    const ir=compileScalarSource(source,[],parsed=>{
-      staged=this.#conversion.prepare(parsed,cold);
-      return staged.ir;
-    });
-    const result=emitValidated(ir,cold?new Map():this.#memo,metered,0,true);
-    // The closed RawPointer fallback does not enter the conversion session.
-    // Drop any previous conversion snapshot rather than claiming a hit.
-    if(staged)staged.commit();else this.#conversion=new ScalarConversionSession();
-    this.#memo=result.next;
-    return {code:result.code,emitted:result.emitted,reused:result.reused,
-      converted:staged?.converted??ir.functions.length,conversionReused:staged?.reused??0,
-      conversionRelocated:staged?.relocated??0};
   }
 }
 export function compile(source) {

@@ -1,0 +1,42 @@
+; Abstract static projection authorization. The compiler must consume one
+; descriptor snapshot, not re-read external selected member metadata.
+; This is not a proof of Proxy isolation or of the JS implementation.
+(set-logic QF_UFLIA)
+(declare-const n Int)
+(declare-const selected Int)
+(declare-const emitted Int)
+(declare-const expected_type Int)
+(declare-fun public_slot (Int) Bool)
+(declare-fun slot_type (Int) Int)
+(define-fun in_bounds ((i Int)) Bool (and (<= 0 i) (< i n)))
+(define-fun authorized () Bool
+ (and (in_bounds selected) (public_slot selected)
+      (= (slot_type selected) expected_type)))
+(assert (and (<= 1 n) (<= n 64)))
+; Snapshot refinement is the obligation enforced by the data gate.
+(push)
+(assert (and authorized (= emitted selected) (not (in_bounds emitted))))
+(check-sat)
+(pop)
+(push)
+(assert (and authorized (= emitted selected) (not (public_slot emitted))))
+(check-sat)
+(pop)
+(push)
+(assert (and authorized (= emitted selected) (distinct (slot_type emitted) expected_type)))
+(check-sat)
+(pop)
+; Controls: a legitimate projection, and the old reread mutant disclosing a
+; distinct private slot or a slot with the wrong type.
+(push)
+(assert (and authorized (= emitted selected)))
+(check-sat)
+(pop)
+(push)
+(assert (and authorized (in_bounds emitted) (distinct emitted selected) (not (public_slot emitted))))
+(check-sat)
+(pop)
+(push)
+(assert (and authorized (in_bounds emitted) (distinct emitted selected) (distinct (slot_type emitted) expected_type)))
+(check-sat)
+(pop)
