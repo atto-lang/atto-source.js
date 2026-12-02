@@ -2558,14 +2558,15 @@ function resolveProgram(parsed) {
           if(nextCaptureSlot>=MAX_TOKENS)fail('conditional return slot budget');
           return nextCaptureSlot++;
         };
-        if(expr.selectors===null&&['option<int>','result<int,int>'].includes(type)){
-          if(resultType!=='int')fail('conditional return payload type mismatch');
+        if(expr.selectors===null&&['option<int>','option<bool>','result<int,int>','result<int,string>'].includes(type)){
+          const payloadType=type==='option<bool>'?'bool':'int';
+          if(resultType!==payloadType)fail('conditional return payload type mismatch');
           const approved=slot();
-          const option=type==='option<int>';
+          const option=type.startsWith('option<');
           // Exhaustive typed ADT match: evaluate the tag before reading
           // its payload. Err's scalar slot is mandatory in the existing IR.
           return {kind:'adtMatch',adt:type,subject,arms:[
-            {tag:option?'Some':'Ok',slot:approved,body:{kind:'capture',slot:approved}},
+            {tag:option?'Some':'Ok',slot:approved,body:{kind:payloadType==='bool'?'boolCapture':'capture',slot:approved}},
             {tag:option?'None':'Err',slot:option?null:slot(),body:fallback}
           ]};
         }
@@ -3285,7 +3286,8 @@ function emitProgram(program) {
         return target+'('+expr.args.map(x=>emitExpr(x,depth+1)).join(',')+')';
       }
       case 'adtMatch': {
-        const check=expr.adt==='trapResult'?'_checkTrapResult':expr.adt==='option<int>'?'_checkoption':'_checkresult';
+        const check=({'trapResult':'_checkTrapResult','option<int>':'_checkoption','option<bool>':'_checkoptionbool','result<int,int>':'_checkresult','result<int,string>':'_checkstringresult'})[expr.adt];
+        if(!check)fail('unsupported ADT match runtime type');
         const lines=['(()=>{const _subject='+emitExpr(expr.subject,depth+1)+';'+check+'(_subject);switch(_subject.kind){'];
         for(const arm of expr.arms){
           lines.push('case '+JSON.stringify(arm.tag)+':{');
@@ -3316,10 +3318,11 @@ function emitProgram(program) {
   function containsKind(value,kind){return !!value&&typeof value==='object'&&(value.kind===kind||Object.values(value).some(v=>containsKind(v,kind)));}
   const hasBoolTrap=containsKind(program,'trapBoolLocal')||containsKind(program,'trapBoolMethod')||containsKind(program,'trapBoolCapture')||containsTypedBoolTrap(program);
   function containsTypedBoolTrap(v){return !!v&&typeof v==='object'&&((v.kind==='trap'&&['bool','trapBoolResult'].includes(v.operandType))||Object.values(v).some(containsTypedBoolTrap));}
+  function containsAdt(value,type){return !!value&&typeof value==='object'&&((value.kind==='adtMatch'&&value.adt===type)||Object.values(value).some(v=>containsAdt(v,type)));}
   function containsIntrinsic(value,name){return !!value&&typeof value==='object'&&((value.kind==='intrinsic'&&value.name===name)||Object.values(value).some(v=>containsIntrinsic(v,name)));}
   // Validated IR may inline the carrier rather than bind an Option<bool> local.
-  const hasBoolOption=containsKind(program,'optionBoolLocal')||containsIntrinsic(program,'Option.boolSome')||containsIntrinsic(program,'Option.boolUnwrap');
-  if(hasBoolTrap||program.functions.some(fn=>fn.returnType==='bool'||fn.paramTypes?.includes('bool'))||
+  const hasBoolOption=containsKind(program,'optionBoolLocal')||containsAdt(program,'option<bool>')||containsIntrinsic(program,'Option.boolSome')||containsIntrinsic(program,'Option.boolUnwrap');
+  if(containsAdt(program,'option<bool>')||hasBoolTrap||program.functions.some(fn=>fn.returnType==='bool'||fn.paramTypes?.includes('bool'))||
      classMethods.some(method=>method.returnType==='bool'||method.paramTypes.includes('bool')))
     out.push('function _checkbool(v){if(typeof v!=="boolean")throw new TypeError("Oreslang bool required");return v;}');
   function usesSymbol(expr) {
@@ -3419,8 +3422,11 @@ function emitProgram(program) {
         'const _tagBrand=new WeakSet();',
         'function _tag(k,v){const x=Object.create(null);Object.defineProperty(x,"kind",{value:k,enumerable:true});Object.defineProperty(x,"value",{value:v,enumerable:true});_tagBrand.add(x);return Object.freeze(x);}'
       ]:['function _tag(k,v){const x=Object.create(null);Object.defineProperty(x,"kind",{value:k,enumerable:true});Object.defineProperty(x,"value",{value:v,enumerable:true});return Object.freeze(x);}']),
-      'function _checktag(x,types){if(!x||typeof x!=="object"||Object.getPrototypeOf(x)!==null||!Object.isFrozen(x))throw new TypeError("Oreslang tagged value required");const keys=Reflect.ownKeys(x);if(keys.length!==2||!keys.includes("kind")||!keys.includes("value"))throw new TypeError("Oreslang tagged value shape required");const kd=Object.getOwnPropertyDescriptor(x,"kind"),vd=Object.getOwnPropertyDescriptor(x,"value");if(!kd||!vd||!Object.hasOwn(kd,"value")||!Object.hasOwn(vd,"value")||!kd.enumerable||!vd.enumerable||!types.includes(kd.value))throw new TypeError("Oreslang tagged value type required");if(kd.value==="None"){if(vd.value!==null)throw new TypeError("Oreslang None payload must be null");}else _check(vd.value);return x;}',
+      (containsAdt(program,'option<bool>')||containsAdt(program,'result<int,string>'))?
+        'function _checktag(x,types,checkPayload=_check){if(!x||typeof x!=="object"||Object.getPrototypeOf(x)!==null||!Object.isFrozen(x))throw new TypeError("Oreslang tagged value required");const keys=Reflect.ownKeys(x);if(keys.length!==2||!keys.includes("kind")||!keys.includes("value"))throw new TypeError("Oreslang tagged value shape required");const kd=Object.getOwnPropertyDescriptor(x,"kind"),vd=Object.getOwnPropertyDescriptor(x,"value");if(!kd||!vd||!Object.hasOwn(kd,"value")||!Object.hasOwn(vd,"value")||!kd.enumerable||!vd.enumerable||!types.includes(kd.value))throw new TypeError("Oreslang tagged value type required");if(kd.value==="None"){if(vd.value!==null)throw new TypeError("Oreslang None payload must be null");}else checkPayload(vd.value,kd.value);return x;}':
+        'function _checktag(x,types){if(!x||typeof x!=="object"||Object.getPrototypeOf(x)!==null||!Object.isFrozen(x))throw new TypeError("Oreslang tagged value required");const keys=Reflect.ownKeys(x);if(keys.length!==2||!keys.includes("kind")||!keys.includes("value"))throw new TypeError("Oreslang tagged value shape required");const kd=Object.getOwnPropertyDescriptor(x,"kind"),vd=Object.getOwnPropertyDescriptor(x,"value");if(!kd||!vd||!Object.hasOwn(kd,"value")||!Object.hasOwn(vd,"value")||!kd.enumerable||!vd.enumerable||!types.includes(kd.value))throw new TypeError("Oreslang tagged value type required");if(kd.value==="None"){if(vd.value!==null)throw new TypeError("Oreslang None payload must be null");}else _check(vd.value);return x;}',
       'function _checkoption(v){return _checktag(v,["Some","None"]);}',
+      ...(containsAdt(program,'option<bool>')?['function _checkoptionbool(v){return _checktag(v,["Some","None"],_checkbool);}']:[]),
       'function _checkresult(v){return _checktag(v,["Ok","Err"]);}',
       'function _some(v){return _tag("Some",_check(v));}',
       'function _none(){return _tag("None",null);}',
@@ -3435,9 +3441,10 @@ function emitProgram(program) {
 
     );
   }
-  if((program.functions.some(fn=>fn.returnType==='result<int,string>')||containsIntrinsic(program,'Result.stringOk')||containsIntrinsic(program,'Result.stringErr')||containsIntrinsic(program,'Result.stringUnwrap')))out.push(
+  if((containsAdt(program,'result<int,string>')||program.functions.some(fn=>fn.returnType==='result<int,string>')||containsIntrinsic(program,'Result.stringOk')||containsIntrinsic(program,'Result.stringErr')||containsIntrinsic(program,'Result.stringUnwrap')))out.push(
     'function _stringOk(v){return _tag("Ok",_check(v));}',
-    'function _stringErr(v){if(typeof v!=="string")throw new TypeError("typed Result string required");return _tag("Err",v);}'
+    'function _stringErr(v){if(typeof v!=="string")throw new TypeError("typed Result string required");return _tag("Err",v);}',
+    ...(containsAdt(program,'result<int,string>')?['function _checkstringresult(v){return _checktag(v,["Ok","Err"],(payload,tag)=>{if(tag==="Ok")_check(payload);else if(typeof payload!=="string")throw new TypeError("typed Result string required");});}']:[])
   );
   // Validated IR is bounded plain data. Emit private trap helpers only for
   // programs that actually use trap; keep ordinary ADT artifact overhead low.
