@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {compile} from '../src/compiler.mjs';
+import {boundNamespaceCompilerClosureSha256} from '../src/compile-cached-bound-namespace.node.mjs';
 import {compileCachedScalarUnit,scalarCompilerClosureSha256} from '../src/compile-cached-scalar-unit.node.mjs';
 import {makeLedgerRecord} from '../src/compiler-cache-envelope.node.mjs';
 const source='pub fnc main(): int { return 42; }',scope='tenant/unit',master=Buffer.alloc(32,7);
@@ -31,4 +32,39 @@ test('actual compiler cold/warm persistent source-unit API and process restart',
   assert.throws(()=>compileCachedScalarUnit({...opts,expectedCompilerSha256:'0'.repeat(64)}),/E_CACHE_COMPILER/);
   assert.throws(()=>compileCachedScalarUnit({...opts,source:source+'\ud800'}),/E_CACHE_INPUT/);
  }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+test('installation digests cover the complete current static local compiler import closure',()=>{
+ const hash=b=>createHash('sha256').update(b).digest('hex');
+ const read=name=>readFileSync(new URL('../src/'+name,import.meta.url));
+ // Independent graph walk for this reviewed static module subset.
+ // Keep an explicit inventory in production; this audit must be revisited
+ // if dynamic imports, new import syntax or external dependencies are added.
+ function closure(root){
+   const seen=new Set(),pending=[root];
+   while(pending.length){
+     const name=pending.pop();if(seen.has(name))continue;seen.add(name);
+     const code=read(name).toString('utf8');
+     for(const match of code.matchAll(/^\s*(?:import|export)\s+.*?from\s+['"]\.\/([^'"]+)['"]/gm))pending.push(match[1]);
+   }
+   return [...seen].sort();
+ }
+ const scalar=closure('compile-cached-scalar-unit.node.mjs');
+ for(const name of ['portable-unicode-identifier-v1.mjs','ir-data-snapshot.mjs','entry-metering-v1.mjs'])assert.ok(scalar.includes(name),name);
+ assert.equal(scalar.length,13);
+ const entries=scalar.map(name=>[name,hash(read(name))]);
+ const expected=hash(JSON.stringify(['atto-js-scalar-install-v2',entries]));
+ assert.equal(scalarCompilerClosureSha256(),expected);
+ for(let i=0;i<entries.length;i++){
+   const modified=entries.map(([n,h],j)=>[n,j===i?hash(Buffer.concat([read(n),Buffer.from('\n// changed\n')])):h]);
+   assert.notEqual(hash(JSON.stringify(['atto-js-scalar-install-v2',modified])),expected);
+ }
+ const bound=closure('compile-cached-bound-namespace.node.mjs');
+ const extra=bound.filter(name=>!scalar.includes(name));
+ assert.deepEqual(extra,['compile-cached-bound-namespace.node.mjs','pinned-scalar-namespace-esm.node.mjs']);
+ const ordered=['pinned-scalar-namespace-esm.node.mjs','compile-cached-bound-namespace.node.mjs'];
+ assert.equal(boundNamespaceCompilerClosureSha256(),hash(JSON.stringify(['atto-js-bound-namespace-install-v1',expected,ordered.map(name=>[name,hash(read(name))])])));
+ // Old incomplete manifest is a negative control, not a valid installation pin.
+ const old=entries.filter(([name])=>!['portable-unicode-identifier-v1.mjs','ir-data-snapshot.mjs','entry-metering-v1.mjs'].includes(name));
+ assert.notEqual(hash(JSON.stringify(['atto-js-scalar-install-v1',old])),expected);
 });
