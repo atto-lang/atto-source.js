@@ -9,13 +9,13 @@ import {TrustedArtifactStore} from './compiler-artifact-store.node.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const files=Object.freeze(['compiler.mjs','scalar-ir.mjs','execution-domain-admission.mjs',
  'http-actor-admission.mjs','string-literal-syntax.mjs','core-future-ownership.mjs',
- 'bang-keyword-separator.mjs',
+ 'bang-keyword-separator.mjs','portable-unicode-identifier-v1.mjs','ir-data-snapshot.mjs','entry-metering-v1.mjs',
  'compiler-cache-envelope.node.mjs','compiler-artifact-store.node.mjs','compile-cached-scalar-unit.node.mjs'].sort());
 // The list is deliberately explicit; CI must audit new compiler imports.
 // A mutable installation is outside this API's trust model.
 export function scalarCompilerClosureSha256(){
  const entries=files.map(name=>[name,hash(readFileSync(new URL(name,import.meta.url)))]);
- return hash(JSON.stringify(['atto-js-scalar-install-v1',entries]));
+ return hash(JSON.stringify(['atto-js-scalar-install-v2',entries]));
 }
 export function compileCachedScalarUnit({root,source,owner,unit,expectedCompilerSha256,
  scope,ledgerRecord,ledgerPin,master,cold=false}={}){
