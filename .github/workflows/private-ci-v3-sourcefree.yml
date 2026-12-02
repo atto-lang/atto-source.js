@@ -20,5 +20,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git diff --quiet --exit-code
-      - name: Run source-free V3 publisher regression suite
-        run: python3 scripts/test-publish-private-ci-source-v3.py
+      - name: Run source-free disabled publisher regression suite
+        run: |
+          set -euo pipefail
+          rustc --version
+          rustc --edition=2021 --test tools/private-ci-disabled-tests.rs -o "$RUNNER_TEMP/private-ci-disabled-tests"
+          "$RUNNER_TEMP/private-ci-disabled-tests"
