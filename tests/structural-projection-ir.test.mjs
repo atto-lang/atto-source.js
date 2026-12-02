@@ -61,3 +61,49 @@ test('compile options are exact plain data and never execute accessors',()=>{
  assert.doesNotThrow(()=>compileStructuralProjectionIR(ir(),{portable:false}));
  assert.match(compileStructuralProjectionIR(ir(),{portable:true}),/standalone static typed-IR projection/);
 });
+
+test('portable projection consumes validated descriptor selection, not subsequent Proxy reads',async()=>{
+ let reads=0;
+ const input=new Proxy(ir(),{get(target,key,receiver){
+   if(key==='select'){reads++;return reads<=2?'id':'secret';}
+   return Reflect.get(target,key,receiver);
+ }});
+ const js=compileStructuralProjectionIR(input,{portable:true});
+ const m=await import('data:text/javascript,'+encodeURIComponent(js));
+ assert.equal(m.main(),42n);
+ assert.equal(reads,0);
+ assert.doesNotMatch(js,/return true/);
+});
+test('all portable selections agree with public type proof and private data never emits',async()=>{
+ for(const slot of ['-9223372036854775808','9223372036854775807','0','42']){
+  const input=ir({slots:[slot,'PRIVATE_SENTINEL',true]});
+  const js=compileStructuralProjectionIR(input,{portable:true});
+  const m=await import('data:text/javascript,'+encodeURIComponent(js));
+  assert.equal(m.main(),BigInt(slot));
+  assert.doesNotMatch(js,/PRIVATE_SENTINEL|structural-runtime|createValue/);
+ }
+ for(const slot of ['9223372036854775808','-9223372036854775809','9'.repeat(100000)])
+  assert.throws(()=>compileStructuralProjectionIR(ir({slots:[slot,'hi',true]}),{portable:true}),/out of range/);
+ for(const slot of ['01','-0','+1','1.0'])
+  assert.throws(()=>compileStructuralProjectionIR(ir({slots:[slot,'hi',true]}),{portable:true}),/noncanonical/);
+});
+test('portable option uses captured descriptor value rather than caller getter trap',()=>{
+ let reads=0;
+ const options=new Proxy({portable:true},{get(){reads++;return false;}});
+ assert.match(compileStructuralProjectionIR(ir(),options),/standalone static typed-IR projection/);
+ assert.equal(reads,0);
+});
+
+test('combined portable and runtime projections agree without publishing unused private slots',async()=>{
+ for(const scalar of ['-9223372036854775808','0','42','9223372036854775807']){
+   for(const select of ['id','label','flag']){
+     const input=ir({carrier:{kind:'record',fields:[f('id','int'),f('label','string'),f('flag','bool'),f('secret','string',false)]},
+       view:{kind:'interface',readOnly:true,fields:[f('id','int'),f('label','string'),f('flag','bool')]},
+       slots:[scalar,'hello',true,'PRIVATE_SENTINEL'],select});
+     const portable=compileStructuralProjectionIR(input,{portable:true});
+     const guest=await import('data:text/javascript,'+encodeURIComponent(portable));
+     assert.equal(guest.main(),await run(input));
+     assert.doesNotMatch(portable,/PRIVATE_SENTINEL|createValue|structural-runtime/);
+   }
+ }
+});
