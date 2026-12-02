@@ -22,3 +22,10 @@ const rows=[
 for(const [k,suffix,hash] of rows)test(`golden ${suffix}`,async()=>{const x=id(k);const b=encode(x);assert.equal(hex(b),prefix+suffix);assert.equal(hex(await digest(x)),hash);assert.deepEqual(decode(b),x)});
 test('10000 deterministic typed roundtrips',()=>{let n=1n;for(let j=0;j<10000;j++){n=BigInt.asUintN(64,n*6364136223846793005n+1n);let k=[str('key-'+n),u(n),i(BigInt.asIntN(64,n)),{kind:'compound',items:[str('\ufeff'+j),u(n),i(BigInt.asIntN(64,n))]},rows[6][0]][j%5];const x=id(k);assert.deepEqual(decode(encode(x)),x);assert.notDeepEqual(encode(id(u(n))),encode(id(i(BigInt.asIntN(64,n)))));}});
 test('strict invalid input and wire rejection',()=>{let count=0;const reject=f=>{assert.throws(f,RangeError);count++};for(const k of [str(''),str('e\u0301'),str('\ud800'),str('\udc00'),str('x\0'),str('\x7f'),str('a'.repeat(257)),str('é'.repeat(129)),u(-1n),u(1n<<64n),i(1n<<63n),i(-(1n<<63n)-1n),{kind:'compound',items:[rows[7][0],str('x')]},{kind:'compound',items:Array(8).fill(str('a'.repeat(256)))}])reject(()=>encode(id(k)));const good=encode(id(rows[0][0]));for(let n=0;n<good.length;n++)reject(()=>decode(good.slice(0,n)));for(const suffix of ['010001ff','01000365cc81','ff'])reject(()=>decode(Buffer.from(prefix+suffix,'hex')));const version=good.slice();version[4]=2;reject(()=>decode(version));reject(()=>decode(Uint8Array.from([...good,0])));reject(()=>decode(new Uint8Array(1025)));console.log('negative cases:',count);});
+test('whole identity budget at exact 1024 byte boundary',()=>{
+ const x={tenant:'t'.repeat(128),namespace:'n'.repeat(128),actor_type:'a'.repeat(128),key:{kind:'compound',items:[str('x'.repeat(256)),str('y'.repeat(256)),str('z'.repeat(106))]}};
+ const bytes=encode(x);assert.equal(bytes.length,1024);assert.deepEqual(decode(bytes),x);
+ const tooLong={...x,key:{kind:'compound',items:[...x.key.items.slice(0,2),str('z'.repeat(107))]}};
+ assert.throws(()=>encode(tooLong),RangeError);
+ assert.throws(()=>decode(Uint8Array.from([...bytes,0])),RangeError);
+});
