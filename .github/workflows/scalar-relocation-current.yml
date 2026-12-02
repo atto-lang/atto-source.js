@@ -1,0 +1,42 @@
+name: Scalar relocation and qualified declaration parity
+on:
+  pull_request:
+    paths:
+      - 'src/compiler.mjs'
+      - 'src/scalar-ir.mjs'
+      - 'src/scalar-incremental-plan.mjs'
+      - 'src/incremental-decl-id.mjs'
+      - 'src/incremental-declaration-id.mjs'
+      - 'tests/scalar-relocation-current.test.mjs'
+      - 'tests/scalar-qualified-declarations.test.mjs'
+      - 'verification/formal/scalar-relocation-occurrences.smt2'
+      - '.github/workflows/scalar-relocation-current.yml'
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and execute differential tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD HEAD^{tree}
+          node --version
+          node --test tests/compiler.test.mjs tests/incremental-session.test.mjs tests/scalar-relocation-current.test.mjs tests/scalar-qualified-declarations.test.mjs tests/incremental-declaration-id.test.mjs
+      - name: Execute bounded relocation model with negative control
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          actual="$(z3 -smt2 verification/formal/scalar-relocation-occurrences.smt2)"
+          printf '%s\n' "$actual"
+          test "$actual" = "$(printf 'unsat\nunsat\nunsat\nsat')"

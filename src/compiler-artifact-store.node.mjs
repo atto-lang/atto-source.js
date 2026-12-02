@@ -33,7 +33,7 @@ export class TrustedArtifactStore {
  #root;#identity;
  constructor(root){
   if(process.platform!=='linux'||process.arch!=='x64')throw Error('E_CACHE_PATH: Linux x86-64 only');
-  if(typeof root!=='string'||!root||root.split('/').includes('..'))invalid();
+  if(typeof root!=='string'||root.split('/').includes('..'))invalid();
   this.#root=resolve(root);const fd=rootFd(this.#root);
   try{this.#identity=fstatSync(fd,{bigint:true});}finally{closeSync(fd);}
  }
