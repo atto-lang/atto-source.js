@@ -1716,9 +1716,10 @@ class Parser {
                 {name:null,expr:{kind:'variable',name}},...args
               ]}
             }};
-          }else if(this.eat('await')){
-            if(['(','<'].includes(this.peek().value))fail('pipeline await takes only the left-hand value',this.peek());
-            left={kind:'immediateAwait',inner:left};
+          }else if(this.peek().value==='await'){
+            // No marked callable continuation lowering is admitted yet.
+            // Never erase an explicit await in an unmarked callable.
+            fail('E_SUSPEND: pipeline await requires a susp/suspends callable',this.peek());
           }else if(['if','ifnot','unless'].includes(this.peek().value)){
             const invert=this.tokens[this.i++].value!=='if';
             let condition=this.receiverPredicate(left);
@@ -2000,7 +2001,8 @@ class Parser {
     }
     if(this.peek().value==='sync'&&this.tokens[this.i+1]?.value==='task'){this.i++;return this.inlineTask();}
     if(this.eat('trap!')||this.eat('trap'))return {kind:'trap',inner:this.expression(30)};
-    if(this.eat('await'))return {kind:'immediateAwait',inner:this.expression(30)};
+    if(this.peek().value==='await')
+      fail('E_SUSPEND: await requires a susp/suspends callable',this.peek());
     if(this.eat('!')||this.eat('¬')||this.eat('not'))return {kind:'not',inner:this.expression(30)};
     if(this.eat('new')){
       const className=this.name();
@@ -2391,7 +2393,7 @@ class Parser {
     return {kind:'match',...(boolDomain?{subjectType:'bool'}:{}),subject,arms:arms.map(arm=>({value:arm.value,body:arm.body,...(arm.guardFalse?{guardFalse:true}:{})}))};
   }
 }
-function resolveProgram(parsed) {
+function resolveProgram(parsed, indexLocals) {
   const {modules,functions,generators=[],classes=[],exportDeclarations=[]}=parsed;
   const resolvedExports=new Map();
   for(const entry of exportDeclarations) {
@@ -2783,6 +2785,14 @@ function resolveProgram(parsed) {
           fail('E_OWNERSHIP: transfer source must be intrinsic int');
         if(expr.taskRebind&&resolvedType(init,owner)!=='int')fail('E_TASK_LOCAL_WRITE: int assignment required');
         const taskMutable=expr.taskWritable===true&&taskWrites(expr.body,expr.name);
+        // Host-only immutable lexical identity; never add fields to guest IR.
+        if(indexLocals && type==='int' && !previous && !owner.inlineTask &&
+           !expr.lexicalLet && !expr.taskWritable && !expr.writable && !expr.rebind &&
+           !expr.taskRebind && !expr.literalRebind && !expr.literalName && !expr.literalMutable &&
+           !expr.bindingTransfer && !expr.transferSet && !expr.scalarSet && !taskMutable &&
+           ['int','inferredInt'].includes(expr.localType) &&
+           /^[A-Za-z_][A-Za-z0-9_]{0,127}(?![\s\S])/.test(expr.name))
+          indexLocals.set(slot,Object.freeze({name:expr.name,mutable:false}));
         return {kind:taskMutable?'taskMutableLocal':type==='option<bool>'?'optionBoolLocal':type==='trapBoolResult'?'trapBoolLocal':type==='option<int>'?'optionLocal':type==='result<int,int>'?'resultLocal':type==='trapOptionResult'?'trapOptionLocal':type==='trapResult'?'trapLocal':type==='float'?'floatLocal':type==='bool'?'boolLocal':type==='string'?'stringLocal':'local',slot,init,
           body:resolve(expr.body,owner,depth+1,[...bindings,{name:expr.name,slot,type,writable:expr.writable===true&&type==='string',taskMutable,lexicalLet:expr.lexicalLet===true&&type==='int',literalMutable:expr.literalMutable===true||expr.literalRebind===true}])};
       }
@@ -3139,7 +3149,7 @@ function resolveProgram(parsed) {
     ...(resolvedClasses.length?{classes:resolvedClasses}:{})
   };
 }
-function emitProgram(program) {
+function emitProgram(program, entryCounts=false, exitCounts=false) {
   const hosted=program.functions.some(f=>hasStdout(f.body));
   function hasStdout(n){return !!n&&typeof n==='object'&&(['rootStdoutDefer','stdoutSeq','taskDefer'].includes(n.kind)||Object.values(n).some(hasStdout));}
   const hostArgs=args=>hosted?['_stdout',...args]:args;
@@ -3153,6 +3163,14 @@ function emitProgram(program) {
     // code, NOT the portable guest Error wire ABI or actor CONTROL signal.
     'function _rem(a,b){_check(a);_check(b);if(b===0n)throw _arith("division_by_zero","ORES_I64_DIVISION_BY_ZERO: checked signed 64-bit remainder by zero");return _check(a%b);}'
   ];
+  if(entryCounts) {
+    // Compiler-owned storage, not a guest import or an ambient tracing sink.
+    out.push('const _profileCounts=['+program.functions.map(()=> '0').join(',')+'];',
+      'const _profileLost=['+program.functions.map(()=> 'false').join(',')+'];');
+    if(exitCounts)out.push('const _profileNormal=['+program.functions.map(()=> '0').join(',')+'];',
+      'const _profileExceptional=['+program.functions.map(()=> '0').join(',')+'];',
+      'const _profileExitLost=['+program.functions.map(()=> 'false').join(',')+'];');
+  }
   if(hosted)out.push('function _writeStdout(sink,message){try{if(sink(message)!==undefined)throw new TypeError("stdout sink must return undefined");}catch{throw new TypeError("stdout capability failed");}}');
   function emitExpr(expr,depth=0) {
     if(depth > MAX_DEPTH) fail('codegen depth exceeded');
@@ -3547,10 +3565,18 @@ function emitProgram(program) {
       if(!check)fail('unsupported portable parameter type');
       out.push(check+'('+p+');');
     });
+    if(entryCounts)out.push('if(_profileCounts['+i+']<4294967295){_profileCounts['+i+']++;}else{_profileLost['+i+']=true;}');
     const returnType=fn.returnType??'int';
     const check={int:'_check',bool:'_checkbool',symbol:'_checksymbol','option<int>':'_checkoption','result<int,int>':'_checkresult'}[returnType];
     // Private string Result has a separate checked representation; preserve it.
-    if(returnType==='void')out.push('return;');
+    if(exitCounts){
+      if(returnType!=='int'||check!=='_check')fail('E_PROFILE_DOMAIN: only checked integer function exits');
+      // Validate and evaluate exactly once. Rethrow the identical error object.
+      out.push('let _profileValue;try{_profileValue=_check('+emitExpr(fn.body)+');}catch(_profileError){',
+        'if(_profileExceptional['+i+']<4294967295){_profileExceptional['+i+']++;}else{_profileExitLost['+i+']=true;}throw _profileError;}',
+        'if(_profileNormal['+i+']<4294967295){_profileNormal['+i+']++;}else{_profileExitLost['+i+']=true;}return _profileValue;');
+    }
+    else if(returnType==='void')out.push('return;');
     else if(check)out.push('return '+check+'('+emitExpr(fn.body)+');');
     else if(returnType==='result<int,string>'&&!fn.pub)out.push('return '+emitExpr(fn.body)+';');
     else fail('unsupported portable return type');
@@ -3598,6 +3624,10 @@ function emitProgram(program) {
   (program.classes??[]).forEach((cls,i)=>{
     if(cls.pub)out.push('export { _class'+i+' as '+JSON.stringify(cls.name)+' };');
   });
+  if(entryCounts)out.push('function _profileSnapshot(){return Object.freeze(_profileCounts.map((count,index)=>Object.freeze({site:index+1,count,saturated:_profileLost[index]})));}',
+    'export { _profileSnapshot as "@atto/profile-entry-counts-v1" };');
+  if(exitCounts)out.push('function _profileExitSnapshot(){return Object.freeze(_profileCounts.map((entered,index)=>Object.freeze({site:index+1,entered,normal:_profileNormal[index],exceptional:_profileExceptional[index],saturated:_profileLost[index]||_profileExitLost[index]})));}',
+    'export { _profileExitSnapshot as "@atto/profile-call-counts-v1" };');
   if(hasSymbol)out.push('export { _symbolWireV1 as "@oreslang/symbol-wire-v1" };');
   return out.join('\n')+'\n';
 }
@@ -3767,7 +3797,7 @@ export function compileToProgramIRV2(source, options) {
   const core=lowerCompilerOwnedBooleanImports(mixed??tokens);
   const linked=lowerCompilerOwnedTestingImports(core.rootTokens);
   const parsed=bindCompilerOwnedTestingImports(new Parser(linked.rootTokens,core.aliases).parse(),linked.locals);
-  const program=resolveProgram(parsed);
+  const program=resolveProgram(parsed,options?.indexLocals);
   return validateProgramIRV2({
     schemaVersion:PROGRAM_IR_VERSION,
     dialect:PROGRAM_IR_DIALECT,
@@ -3804,8 +3834,8 @@ export function checkProgramV2(source) {
 // named Integer.rem/mod, not raw percent syntax. Other program-v2 forms remain restricted.
 // Keep this an explicit profile rather than silently changing legacy .ores
 // syntax or treating a broader JS-only feature as verified Java/LLVM parity.
-export function compileToAttoScalarIRV1(source) {
-  const ir=compileToProgramIRV2(source);
+export function compileToAttoScalarIRV1(source, options) {
+  const ir=compileToProgramIRV2(source,{indexLocals:options?.indexLocals});
   if(ir.sourceNamespace!==null||ir.modules.length||
      (ir.classes?.length??0)||(ir.generators?.length??0))
     fail('AttoLang scalar-v1 admits only root integer functions');
@@ -3834,6 +3864,28 @@ export function compileToAttoScalarIRV1(source) {
 }
 export function compileAttoScalarV1(source) {
   return compileProgramIRV2(compileToAttoScalarIRV1(source));
+}
+// Explicit, narrow scalar pilot. Normal compiler entrypoints remain byte-identical.
+// Site numbers are artifact-local typed function ordinals, NOT semantic registry IDs.
+// Snapshot is a host-side observation; no clock, callback, reset, or runtime eval.
+export function compileScalarEntryCountsV1(source) {
+  const ir=compileToAttoScalarIRV1(source);
+  if(!ir.functions.length||ir.functions.length>512)
+    fail('E_PROFILE_BUDGET: scalar entry-count function count outside 1..512');
+  const sites=Object.freeze(ir.functions.map((f,i)=>Object.freeze({
+    site:i+1,name:f.name,arity:f.params.length,kind:'function_entry'
+  })));
+  return Object.freeze({code:emitProgram(ir,true),sites});
+}
+// Separate opt-in contract; preserve entry-only ABI and ordinary output.
+export function compileScalarCallCountsV1(source) {
+  const ir=compileToAttoScalarIRV1(source);
+  if(!ir.functions.length||ir.functions.length>512)
+    fail('E_PROFILE_BUDGET: scalar call-count function count outside 1..512');
+  const sites=Object.freeze(ir.functions.map((f,i)=>Object.freeze({
+    site:i+1,name:f.name,arity:f.params.length,kind:'function_call'
+  })));
+  return Object.freeze({code:emitProgram(ir,true,true),sites});
 }
 export function checkAttoScalarV1(source) {
   compileAttoScalarV1(source);

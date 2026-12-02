@@ -1,0 +1,39 @@
+name: Shared conditional selector ESM guest parity
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**conditional-return-selector-corpus*'
+      - '.github/workflows/conditional-selector-corpus.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify candidate and canonical corpus identity
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='%H %T'
+          test "$(git hash-object tests/fixtures/conditional-return-selector-corpus.mjs)" = f65c58970c2e23335c03660e8fe96a0bf2b94b58
+          test "$(git hash-object tests/fixtures/conditional-return-selector-corpus.test.mjs)" = e297d03f3c71e6ede5f64e1f1d69fe65dcaf1b70
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Execute corpus shape and actual emitted ESM
+        run: |
+          set -euo pipefail
+          node --version
+          node --test tests/fixtures/conditional-return-selector-corpus.test.mjs
+          node --test tests/conditional-return-selector-corpus.test.mjs tests/conditional-return-canonical.test.mjs tests/conditional-return-v1.test.mjs tests/conditional-return-tagged-parity.test.mjs
+          git diff --exit-code HEAD --
