@@ -55,7 +55,7 @@ jobs:
             $1 == "/.github/private-ci-approved-repositories.txt" { allowlist++ }
             $1 == "/.github/workflows/private-ci-policy.yml" { policy++ }
             END {
-              if (bad || workflows != 1 || owners != 1 || allowlist != 1 || policy != 1) exit 1
+              if (bad || defaults != 1 || workflows != 1 || owners != 1 || allowlist != 1 || policy != 1) exit 1
             }
           ' "$file"
       - name: Require private source export to remain disabled

@@ -3,6 +3,10 @@ on:
   pull_request:
     paths:
       - 'src/structural-runtime.mjs'
+      - 'src/structural-types.mjs'
+      - 'tests/structural-types.test.mjs'
+      - 'verification/formal/structural-authority.smt2'
+      - 'verification/formal/structural-mutable-variance.smt2'
       - 'src/ir-data-snapshot.mjs'
       - 'tests/structural-runtime*.test.mjs'
       - 'verification/formal/structural-runtime-loan.smt2'
@@ -29,12 +33,14 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git rev-parse HEAD^{tree}
-          node --test tests/structural-runtime.test.mjs tests/structural-runtime-metadata-admission.test.mjs tests/structural-projection-ir.test.mjs
+          node --test tests/structural-types.test.mjs tests/structural-runtime.test.mjs tests/structural-runtime-metadata-admission.test.mjs tests/structural-projection-ir.test.mjs
       - name: Verify snapshot and loan invariants
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y z3
           test "$(z3 -T:30 verification/formal/structural-runtime-loan.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
+          test "$(z3 -T:30 verification/formal/structural-authority.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
+          test "$(z3 -T:30 verification/formal/structural-mutable-variance.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
       - name: Full repository regression
         run: npm test

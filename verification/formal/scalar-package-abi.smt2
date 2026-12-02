@@ -1,0 +1,25 @@
+; Abstract interface admission, with independently trusted interface identity.
+; Hash equality is a premise; no collision-resistance or JS proof.
+(set-logic QF_LIA)
+(declare-const schema Int)
+(declare-const expected Bool)
+(declare-const digest_matches Bool)
+(declare-const names_match Bool)
+(declare-const declared_arity Int)
+(declare-const actual_arity Int)
+(declare-const target_matches Bool)
+(assert (and (<= 1 schema) (<= schema 2)
+  (<= 0 declared_arity) (<= declared_arity 128)
+  (<= 0 actual_arity) (<= actual_arity 128)))
+(define-fun admission () Bool (and names_match target_matches
+ (ite (= schema 2) (and expected digest_matches (= declared_arity actual_arity)) (not expected))))
+(push) (assert (and admission expected (= schema 1))) (check-sat) (pop)
+(push) (assert (and admission (= schema 2) (not expected))) (check-sat) (pop)
+(push) (assert (and admission (= schema 2) (not digest_matches))) (check-sat) (pop)
+(push) (assert (and admission (= schema 2) (distinct declared_arity actual_arity))) (check-sat) (pop)
+(push) (assert (and admission (not names_match))) (check-sat) (pop)
+(push) (assert (and admission (not target_matches))) (check-sat) (pop)
+; Controls: ordinary v1, v2, and a downgrade mutant that ignores expectation.
+(push) (assert (and admission (= schema 1))) (check-sat) (pop)
+(push) (assert (and admission (= schema 2))) (check-sat) (pop)
+(push) (assert (and (= schema 1) expected names_match target_matches (not admission))) (check-sat) (pop)
