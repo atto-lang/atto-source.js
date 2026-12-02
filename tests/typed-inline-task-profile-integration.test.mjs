@@ -44,5 +44,6 @@ test('checked-effect admission does not erase await or admit a bare helper call'
     'return sync task<int>{return await 42;};',
     'return sync task<int>{return helper();};',
     'let int n=0;return sync task<int>{n=2;return await 40;};'
-  ])assert.throws(()=>compileProgramV2(main(body)+' fnc helper():int{return 42;}',{stdout:true}),/E_TASK_UNSUPPORTED/,body);
+  ])assert.throws(()=>compileProgramV2(main(body)+' fnc helper():int{return 42;}',{stdout:true}),
+    body.includes('await')?/E_SUSPEND:/:/E_TASK_UNSUPPORTED/,body);
 });
