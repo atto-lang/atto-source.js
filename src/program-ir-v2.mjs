@@ -808,10 +808,10 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
       }
       case 'adtMatch': {
         record(expr,['kind','adt','subject','arms'],'ADT match');
-        if(!['option<int>','result<int,int>','trapResult'].includes(expr.adt))
+        if(!['option<int>','option<bool>','result<int,int>','result<int,string>','trapResult'].includes(expr.adt))
           fail('unknown ADT match type');
         const subject=node(expr.subject,owner,depth+1,expr.adt,active);
-        const variants=expr.adt==='option<int>'?['Some','None']:['Ok','Err'];
+        const variants=expr.adt.startsWith('option<')?['Some','None']:['Ok','Err'];
         const arms=sequence(expr.arms,2,'ADT match arms');
         if(arms.length!==2)fail('non-exhaustive ADT match');
         const seen=new Set(),checked=[];
@@ -830,6 +830,8 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
               fail('invalid or repeated ADT payload slot');
             captureSlots[owner].add(arm.slot);
             if(errorArm)errorSlots[owner].add(arm.slot);
+            else if(expr.adt==='option<bool>')boolSlots[owner].add(arm.slot);
+            else if(expr.adt==='result<int,string>'&&arm.tag==='Err')stringSlots[owner].add(arm.slot);
           } else if(arm.slot!==null)fail('discarded variant cannot bind a payload');
           const scopes=payload?[...active,arm.slot]:active;
           checked.push({tag:arm.tag,slot:arm.slot,
