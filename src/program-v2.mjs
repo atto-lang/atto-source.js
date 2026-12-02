@@ -3322,7 +3322,7 @@ function emitProgram(program) {
   function containsIntrinsic(value,name){return !!value&&typeof value==='object'&&((value.kind==='intrinsic'&&value.name===name)||Object.values(value).some(v=>containsIntrinsic(v,name)));}
   // Validated IR may inline the carrier rather than bind an Option<bool> local.
   const hasBoolOption=containsKind(program,'optionBoolLocal')||containsAdt(program,'option<bool>')||containsIntrinsic(program,'Option.boolSome')||containsIntrinsic(program,'Option.boolUnwrap');
-  if(hasBoolOption||hasBoolTrap||program.functions.some(fn=>fn.returnType==='bool'||fn.paramTypes?.includes('bool'))||
+  if(containsAdt(program,'option<bool>')||hasBoolTrap||program.functions.some(fn=>fn.returnType==='bool'||fn.paramTypes?.includes('bool'))||
      classMethods.some(method=>method.returnType==='bool'||method.paramTypes.includes('bool')))
     out.push('function _checkbool(v){if(typeof v!=="boolean")throw new TypeError("Oreslang bool required");return v;}');
   function usesSymbol(expr) {
@@ -3422,9 +3422,11 @@ function emitProgram(program) {
         'const _tagBrand=new WeakSet();',
         'function _tag(k,v){const x=Object.create(null);Object.defineProperty(x,"kind",{value:k,enumerable:true});Object.defineProperty(x,"value",{value:v,enumerable:true});_tagBrand.add(x);return Object.freeze(x);}'
       ]:['function _tag(k,v){const x=Object.create(null);Object.defineProperty(x,"kind",{value:k,enumerable:true});Object.defineProperty(x,"value",{value:v,enumerable:true});return Object.freeze(x);}']),
-      'function _checktag(x,types,checkPayload=_check){if(!x||typeof x!=="object"||Object.getPrototypeOf(x)!==null||!Object.isFrozen(x))throw new TypeError("Oreslang tagged value required");const keys=Reflect.ownKeys(x);if(keys.length!==2||!keys.includes("kind")||!keys.includes("value"))throw new TypeError("Oreslang tagged value shape required");const kd=Object.getOwnPropertyDescriptor(x,"kind"),vd=Object.getOwnPropertyDescriptor(x,"value");if(!kd||!vd||!Object.hasOwn(kd,"value")||!Object.hasOwn(vd,"value")||!kd.enumerable||!vd.enumerable||!types.includes(kd.value))throw new TypeError("Oreslang tagged value type required");if(kd.value==="None"){if(vd.value!==null)throw new TypeError("Oreslang None payload must be null");}else checkPayload(vd.value,kd.value);return x;}',
+      (containsAdt(program,'option<bool>')||containsAdt(program,'result<int,string>'))?
+        'function _checktag(x,types,checkPayload=_check){if(!x||typeof x!=="object"||Object.getPrototypeOf(x)!==null||!Object.isFrozen(x))throw new TypeError("Oreslang tagged value required");const keys=Reflect.ownKeys(x);if(keys.length!==2||!keys.includes("kind")||!keys.includes("value"))throw new TypeError("Oreslang tagged value shape required");const kd=Object.getOwnPropertyDescriptor(x,"kind"),vd=Object.getOwnPropertyDescriptor(x,"value");if(!kd||!vd||!Object.hasOwn(kd,"value")||!Object.hasOwn(vd,"value")||!kd.enumerable||!vd.enumerable||!types.includes(kd.value))throw new TypeError("Oreslang tagged value type required");if(kd.value==="None"){if(vd.value!==null)throw new TypeError("Oreslang None payload must be null");}else checkPayload(vd.value,kd.value);return x;}':
+        'function _checktag(x,types){if(!x||typeof x!=="object"||Object.getPrototypeOf(x)!==null||!Object.isFrozen(x))throw new TypeError("Oreslang tagged value required");const keys=Reflect.ownKeys(x);if(keys.length!==2||!keys.includes("kind")||!keys.includes("value"))throw new TypeError("Oreslang tagged value shape required");const kd=Object.getOwnPropertyDescriptor(x,"kind"),vd=Object.getOwnPropertyDescriptor(x,"value");if(!kd||!vd||!Object.hasOwn(kd,"value")||!Object.hasOwn(vd,"value")||!kd.enumerable||!vd.enumerable||!types.includes(kd.value))throw new TypeError("Oreslang tagged value type required");if(kd.value==="None"){if(vd.value!==null)throw new TypeError("Oreslang None payload must be null");}else _check(vd.value);return x;}',
       'function _checkoption(v){return _checktag(v,["Some","None"]);}',
-      ...(hasBoolOption?['function _checkoptionbool(v){return _checktag(v,["Some","None"],_checkbool);}']:[]),
+      ...(containsAdt(program,'option<bool>')?['function _checkoptionbool(v){return _checktag(v,["Some","None"],_checkbool);}']:[]),
       'function _checkresult(v){return _checktag(v,["Ok","Err"]);}',
       'function _some(v){return _tag("Some",_check(v));}',
       'function _none(){return _tag("None",null);}',
@@ -3442,7 +3444,7 @@ function emitProgram(program) {
   if((containsAdt(program,'result<int,string>')||program.functions.some(fn=>fn.returnType==='result<int,string>')||containsIntrinsic(program,'Result.stringOk')||containsIntrinsic(program,'Result.stringErr')||containsIntrinsic(program,'Result.stringUnwrap')))out.push(
     'function _stringOk(v){return _tag("Ok",_check(v));}',
     'function _stringErr(v){if(typeof v!=="string")throw new TypeError("typed Result string required");return _tag("Err",v);}',
-    'function _checkstringresult(v){return _checktag(v,["Ok","Err"],(payload,tag)=>{if(tag==="Ok")_check(payload);else if(typeof payload!=="string")throw new TypeError("typed Result string required");});}'
+    ...(containsAdt(program,'result<int,string>')?['function _checkstringresult(v){return _checktag(v,["Ok","Err"],(payload,tag)=>{if(tag==="Ok")_check(payload);else if(typeof payload!=="string")throw new TypeError("typed Result string required");});}']:[])
   );
   // Validated IR is bounded plain data. Emit private trap helpers only for
   // programs that actually use trap; keep ordinary ADT artifact overhead low.
