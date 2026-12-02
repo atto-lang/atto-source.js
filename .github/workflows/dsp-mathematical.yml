@@ -41,7 +41,6 @@ jobs:
           test "$(git hash-object "$model")" = 679149d1a81f497bfa61aa919924c378f873a5d4
           actual="$(timeout 30 z3 -smt2 "$model")"
           printf '%s\n' "$actual"
-          test "$(printf '%s\n' "$actual" | grep -E '^(unsat|sat|unknown)
- | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat sat sat'
+          test "$(printf '%s\n' "$actual" | grep -E '^(unsat|sat|unknown)$' | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat sat sat'
           echo 'DSP_ROLLING_ORDER_FORMAL_PASS unsat=5 sat=2'
           test -z "$(git status --porcelain --untracked-files=all)"
