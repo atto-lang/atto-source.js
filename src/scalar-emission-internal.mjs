@@ -11,6 +11,8 @@ export function emitValidated(input,prior,metered=false,externalCount=0) {
     throw new CompileError('invalid external scalar slot boundary');
   const next=new Map();let emitted=0,reused=0;
   const fns = ir.functions;
+  // Placeholder 0 is the definition; calls receive preorder occurrence IDs.
+  let occurrence=0;
   function lower(e, depth = 0) {
     if (depth > 384) throw new CompileError('expression depth limit during lowering');
     if (e.kind === 'int') return e.value + 'n';
@@ -31,7 +33,7 @@ export function emitValidated(input,prior,metered=false,externalCount=0) {
         lower(e.first, depth+1)+','+lower(e.second, depth+1)+')';
     }
     if (e.kind === 'call') {
-      return '_f' + e.target + '(' + e.args.map(arg => lower(arg, depth+1)).join(',') + ')';
+      return '_f@' + (++occurrence) + '@(' + e.args.map(arg => lower(arg, depth+1)).join(',') + ')';
     }
     throw new CompileError('invalid IR expression');
   }
@@ -53,16 +55,31 @@ export function emitValidated(input,prior,metered=false,externalCount=0) {
   }
   fns.forEach((f,i) => {
     if(i<externalCount)return;
-    // Names and visibility affect the rebuilt export table, not the numeric
-    // function fragment. The validated body contains resolved slot indices.
-    const key=JSON.stringify([metered,externalCount,i,f.params.length,f.body]);
-    let body=prior.get(key);
-    if(body===undefined){
+    // validateScalarIR canonicalizes call records with target before args.
+    // Its JSON preorder therefore agrees with lowering's expression preorder.
+    // Current validated slots, not historical call identities, bind each use.
+    const slots=[i];
+    const shape=JSON.stringify(f.body,function(name,value){
+      if(name==='target'&&this.kind==='call'){slots.push(value);return slots.length-1;}
+      return value;
+    });
+    const key=JSON.stringify(['scalar-reloc-v1',metered,externalCount,f.params.length,shape]);
+    let template=prior.get(key);
+    if(template===undefined){
+      occurrence=0;
       const params=f.params.map((_,j)=>'_p'+j);
-      body=['function _f'+i+'('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
+      template=['function _f@0@('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
       emitted++;
     }else reused++;
-    next.set(key,body);out.push(body);
+    // All generated @ markers must occur exactly once in order. Validated IR
+    // cannot introduce literal @ characters into generated function bodies.
+    let cursor=0;
+    const body=template.replace(/@(\d+)@/g,(_,id)=>{
+      if(id!==String(cursor)||cursor>=slots.length)throw new CompileError('invalid scalar relocation template');
+      return String(slots[cursor++]);
+    });
+    if(cursor!==slots.length||body.includes('@'))throw new CompileError('incomplete scalar relocation template');
+    next.set(key,template);out.push(body);
   });
   if(externalCount){
     out.push('const api=Object.create(null);');
