@@ -1,4 +1,6 @@
-// Bounded, capture-free, direct-call scalar const fnc -> ESM profile.
+// Bounded direct-call scalar const lambda -> ESM profile.
+// Plain local const lambdas may use preceding immutable i64 literal bindings;
+// explicit const fnc and module-scope callables remain capture-free.
 // Inputs MUST already be tokenized and screened by the main source frontend.
 // This is not first-class closure storage, a runtime lambda ABI, or Wasm codegen.
 const MAX_TOKENS = 128;
@@ -49,8 +51,10 @@ export function compileIntConstLambdaDirect(tokens) {
     return v;
   };
   const typedLocalHead = () => (has('val') || has('const')) && tokens[i+1]?.kind === 'id' && tokens[i+2]?.value === ':' && tokens[i+3]?.value === 'fnc';
+  const captures = new Map();
   const parseHead = (explicit = false) => {
     let functionName, signature = null;
+    let explicitFnc = false;
     if (explicit) {
       if (!take('val')) expect('const');
       functionName = name(); expect(':'); expect('fnc'); expect('(');
@@ -61,8 +65,10 @@ export function compileIntConstLambdaDirect(tokens) {
       } while (take(','));
       expect(')'); expect('->'); expect('int');
     } else {
-      expect('const'); take('fnc'); functionName = name();
+      expect('const'); explicitFnc = take('fnc'); functionName = name();
+      if (captures.has(functionName)) fail('E_DUPLICATE', 'callable shadows preceding scalar binding');
     }
+    if (captures.size && (explicit || explicitFnc)) fail('E_CONST', 'only plain local const lambdas admit literal captures');
     expect('=');
     const wrappedResult = take('<');
     const leadingResult = wrappedResult || (peek().kind === 'id' && tokens[i+1]?.value === '•');
@@ -126,8 +132,8 @@ export function compileIntConstLambdaDirect(tokens) {
     }
     if (!block && take('{')) block = true;
     if (block) expect('return');
-    // The checked scalar body admits an int literal or parameter with at
-    // most one arithmetic operation and a literal right operand.
+    // Resolve parameters before preceding immutable literal bindings. Never
+    // splice source identifiers into emitted code. At most one operation.
     let body;
     if (has('-') || peek().kind === 'int') {
       body = {kind:'literal',value:number()};
@@ -135,10 +141,23 @@ export function compileIntConstLambdaDirect(tokens) {
       const identifier = name();
       if (identifier === '_') fail('E_CONST', 'discarded parameter cannot be read');
       const index = params.findIndex(p => p.name === identifier);
-      if (index < 0) fail('E_CONST', 'closed const fnc cannot capture external names');
-      if (params[index].type === 'bool') fail('E_TYPE', 'bool value cannot be returned as int');
+      if (index < 0 && !captures.has(identifier))
+        fail('E_CONST', 'unknown or unsupported capture');
+      if (index >= 0 && params[index].type === 'bool') fail('E_TYPE', 'bool value cannot be returned as int');
       const times = take('*');
-      body = {kind:'param',index,times,operand:times || take('+') ? number() : 0n};
+      const op = times || take('+');
+      let operand = 0n;
+      if (op) {
+        if (peek().kind === 'id') {
+          const rhs = name();
+          if (rhs === '_' || params.some(p => p.name === rhs) || !captures.has(rhs))
+            fail('E_CONST', 'right operand must be a literal or unshadowed immutable scalar binding');
+          operand = captures.get(rhs);
+        } else operand = number();
+      }
+      body = index >= 0
+        ? {kind:'param',index,times,operand}
+        : {kind:'capture',value:captures.get(identifier),times,operand};
     } else fail('E_SYNTAX', 'only a bounded scalar lambda body is lowered');
     if (block) { expect(';'); expect('}'); }
     if (take('as')) {
@@ -168,6 +187,22 @@ export function compileIntConstLambdaDirect(tokens) {
     parseMainHeader();
   } else {
     parseMainHeader();
+    // Only preceding, non-effectful plain const i64 literals are admitted.
+    // Scope and source order are explicit; mutable locals and expressions
+    // remain outside this profile. No runtime closure allocation is added.
+    while (has('const') && tokens[i+1]?.kind === 'id' &&
+           tokens[i+2]?.value === '=' &&
+           (tokens[i+3]?.kind === 'int' || tokens[i+3]?.value === '-')) {
+      if (captures.size >= MAX_PARAMS) fail('E_UNSUPPORTED', 'too many literal captures');
+      expect('const');
+      const n = name();
+      if (n === '_' || n === 'tuple' || captures.has(n))
+        fail('E_DUPLICATE', 'invalid or duplicate scalar binding');
+      expect('=');
+      const value = number();
+      expect(';');
+      captures.set(n,value);
+    }
     if (!typedLocalHead() && (has('val') || has('let'))) {
       // A legacy anonymous function head is a syntax error, NOT a runtime
       // capture. Keep canonical diagnostics stable for mandatory |...|.
@@ -220,7 +255,7 @@ export function compileIntConstLambdaDirect(tokens) {
   let saved;
   if (take('val')) {
     const identifier = name();
-    if (identifier === binding.functionName || identifier === 'tuple')
+    if (identifier === binding.functionName || identifier === 'tuple' || captures.has(identifier))
       fail('E_DUPLICATE', 'tuple binding shadows callable or constructor');
     expect('=');
     saved = {identifier, args:literalTuple()};
@@ -272,7 +307,7 @@ export function compileIntConstLambdaDirect(tokens) {
     : `if(typeof _p${k}!=="boolean")throw new TypeError("E_TYPE: bool argument");`);
   const expr = binding.body.kind === 'literal'
     ? `${binding.body.value}n`
-    : `_p${binding.body.index}${binding.body.times ? '*' : '+'}(${binding.body.operand}n)`;
+    : `${binding.body.kind === 'capture' ? '('+binding.body.value+'n)' : '_p'+binding.body.index}${binding.body.times ? '*' : '+'}(${binding.body.operand}n)`;
   const checkedReturn = `const _result=${expr};if(_result<-(1n<<63n)||_result>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW: checked signed i64");return _result;`;
   const argText = args.map(arg => arg.type === 'int' ? `${arg.value}n` : String(arg.value)).join(',');
   return [
