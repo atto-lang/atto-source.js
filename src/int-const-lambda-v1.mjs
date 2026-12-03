@@ -294,13 +294,12 @@ export function compileIntConstLambdaDirect(tokens) {
   const normalizeArgs = args => {
     if (args.length !== binding.params.length) fail('E_ARITY', 'missing lambda arguments');
     for (let k = 0; k < args.length; k++) {
-    const p = binding.params[k];
-    if (p.type !== null && p.type !== args[k].type) fail('E_TYPE', 'lambda argument type mismatch');
+      const p = binding.params[k];
+      if (p.type !== null && p.type !== args[k].type) fail('E_TYPE', 'lambda argument type mismatch');
       if (p.type === null) p.type = args[k].type;
     }
     return args;
   };
-  normalizeArgs(args);
   const renderArgs = args => args.map(arg => arg.type === 'int' ? `${arg.value}n` : String(arg.value)).join(',');
   const directCall = args => `_lambda(${renderArgs(normalizeArgs(args))})`;
   let answer = directCall(args);
