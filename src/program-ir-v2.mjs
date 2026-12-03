@@ -400,13 +400,15 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
            !/^[0-9]+\.[0-9]+$/.test(expr.value)||!Number.isFinite(Number(expr.value)))fail('invalid float literal/type');
         return {kind:'float',value:expr.value};
       case 'trap':
-        record(expr,['kind','operandType','inner'],'typed arithmetic trap');
-        const option=['option<int>','trapOptionResult'].includes(expr.operandType);
+        {const explicit=Object.hasOwn(expr,'mode');
+        record(expr,explicit?['kind','operandType','inner','mode']:['kind','operandType','inner'],'typed arithmetic trap');
+        if(explicit&&!['normalize','preserve'].includes(expr.mode))fail('invalid trap normalization mode');
+        const option=['option<int>','trapOptionResult'].includes(expr.operandType)&&expr.mode!=='normalize';
         const bool=['bool','trapBoolResult'].includes(expr.operandType);
         if(expected!==(bool?'trapBoolResult':option?'trapOptionResult':'trapResult')||
            !['int','bool','option<int>','result<int,int>','trapResult','trapOptionResult','trapBoolResult'].includes(expr.operandType))
           fail('trap operand/result type mismatch');
-        return {kind:'trap',operandType:expr.operandType,inner:node(expr.inner,owner,depth+1,expr.operandType,active)};
+        return {kind:'trap',operandType:expr.operandType,...(explicit?{mode:expr.mode}:{}),inner:node(expr.inner,owner,depth+1,expr.operandType,active)};}
       case 'trapMethod':case 'trapOptionMethod':case 'trapBoolMethod':{
         record(expr,['kind','name','receiver'],'trap Result method');
         const option=desc.value==='trapOptionMethod',bool=desc.value==='trapBoolMethod';

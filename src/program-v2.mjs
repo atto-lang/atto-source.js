@@ -310,13 +310,15 @@ function tokenize(source, scheduledFutureFormals=false) {
       if(['trap','throw','raise','panic'].includes(word) && source[pos]==='!' &&
          source[pos+1]!=='=' && !(source.startsWith('!eq',pos)&&!isIdentifierPart(identifierCharAt(source,pos+3))))
         {
-          if(!/[ \t\r\n\v\f]/.test(source[pos+1]??''))
-            fail('E_BANG_KEYWORD_WHITESPACE: ASCII whitespace required after '+word+'!',start);
+          const preserveSuffix=word==='trap'&&source[pos+1]==='?';
+          if(!/[ \t\r\n\v\f]/.test(source[pos+(preserveSuffix?2:1)]??''))
+            fail('E_BANG_KEYWORD_WHITESPACE: ASCII whitespace required after '+word+(preserveSuffix?'!?':'!'),start);
           if(word==='trap'&&!['=','|>','return','('].includes(result.at(-1)?.value))
             fail('EXCEPTION_BANG_BACKEND_UNSUPPORTED: typed guest effects and Result lowering required',start);
           if(word!=='trap'&&!['{',';','then','else','do'].includes(result.at(-1)?.value))
             fail('EXCEPTION_BANG_BACKEND_UNSUPPORTED: exceptional control must be a statement',start);
           advance();word+='!';
+          if(preserveSuffix){advance();word+='?';}
         }
       // Reject all unsupported protected state declarations before scalar artifacts exist.
       if (word==='state' &&
@@ -380,7 +382,7 @@ function rejectUnsupportedTrapEffect(tokens) {
   const admitted = new Set();
   for (let i=0;i<tokens.length;i++) {
     const token=tokens[i];
-    if (token.kind==='id' && (token.value==='trap'||token.value==='trap!')) {
+    if (token.kind==='id' && (['trap','trap!','trap!?'].includes(token.value))) {
       // Only the statically validated inferred local binding slice is admitted.
       // All other contexts retain the existing fail-closed admission.
       if(tokens[i-3]?.value==='val'&&tokens[i-2]?.kind==='id'&&tokens[i-1]?.value==='='){admitted.add(i);continue;}
@@ -413,7 +415,7 @@ function rejectUnsupportedStaticSelect(tokens) {
   }
 }
 class Parser {
-  constructor(tokens,coreBooleanModules=new Set()) {this.tokens = tokens;this.i = 0;this.depth = 0;this.expressions = 0;this.statementNodes = 0;this.coreBooleanModules=coreBooleanModules;this.scalarDenotations=new Map();this.literalDenotations=new Map();this.denotationTargets=new Map();this.patternConstants=new Map();this.patternUses=new Set();this.patternTypeNames=new Set();this.patternTypeAliases=new Map();this.patternAliasUses=new Set();this.scalarGenericNames=new Set();}
+  constructor(tokens,coreBooleanModules=new Set(),trapOptionalV2=false) {this.trapOptionalV2=trapOptionalV2;this.tokens = tokens;this.i = 0;this.depth = 0;this.expressions = 0;this.statementNodes = 0;this.coreBooleanModules=coreBooleanModules;this.scalarDenotations=new Map();this.literalDenotations=new Map();this.denotationTargets=new Map();this.patternConstants=new Map();this.patternUses=new Set();this.patternTypeNames=new Set();this.patternTypeAliases=new Map();this.patternAliasUses=new Set();this.scalarGenericNames=new Set();}
   peek() {return this.tokens[this.i];}
   eat(s) {if(this.peek().value === s) {this.i++; return true;} return false;}
   expect(s) {if(!this.eat(s)) fail('expected ' + s + ', found ' + this.peek().value,this.peek());}
@@ -1117,7 +1119,10 @@ class Parser {
         if(!directional&&!transfer)this.expect('=');
         let init;
         if(localType==='inferredTrap'&&!directional&&!isConst){
-          if(this.eat('trap!')||this.eat('trap'))init={kind:'trap',inner:this.expression()};
+          if(['trap','trap!','trap!?'].includes(this.peek().value)){
+            const spelling=this.tokens[this.i++].value;
+            init={kind:'trap',...(spelling==='trap!?'?{mode:'preserve'}:this.trapOptionalV2?{mode:'normalize'}:{}),inner:this.expression()};
+          }
           else {localType='inferredInt';init=this.expression();}
         }else init=this.expression();
         this.expect(';');
@@ -1712,7 +1717,7 @@ class Parser {
             this.expect('(');
             const args=this.argumentsAfterOpen();
             left={kind:'local',name,init:left,localType:'int',body:{
-              kind:'trap',inner:{kind:'call',qualifier:null,name:target,args:[
+              kind:'trap',...(this.trapOptionalV2?{mode:'normalize'}:{}),inner:{kind:'call',qualifier:null,name:target,args:[
                 {name:null,expr:{kind:'variable',name}},...args
               ]}
             }};
@@ -1999,7 +2004,10 @@ class Parser {
       return value;
     }
     if(this.peek().value==='sync'&&this.tokens[this.i+1]?.value==='task'){this.i++;return this.inlineTask();}
-    if(this.eat('trap!')||this.eat('trap'))return {kind:'trap',inner:this.expression(30)};
+    if(['trap','trap!','trap!?'].includes(this.peek().value)){
+      const spelling=this.tokens[this.i++].value;
+      return {kind:'trap',...(spelling==='trap!?'?{mode:'preserve'}:this.trapOptionalV2?{mode:'normalize'}:{}),inner:this.expression(30)};
+    }
     if(this.eat('await'))return {kind:'immediateAwait',inner:this.expression(30)};
     if(this.eat('!')||this.eat('¬')||this.eat('not'))return {kind:'not',inner:this.expression(30)};
     if(this.eat('new')){
@@ -2511,7 +2519,7 @@ function resolveProgram(parsed) {
     switch(expr.kind){
       case 'closedNamedStage':case 'closedRecur':case 'int':case 'neg':case 'binary':case 'capture':case 'match':return 'int';
       case 'float':case 'floatNeg':case 'floatBin':case 'floatCapture':return 'float';
-      case 'trap':return expr.operandType==='bool'||expr.operandType==='trapBoolResult'?'trapBoolResult':['option<int>','trapOptionResult'].includes(expr.operandType)?'trapOptionResult':'trapResult';
+      case 'trap':return expr.operandType==='bool'||expr.operandType==='trapBoolResult'?'trapBoolResult':['option<int>','trapOptionResult'].includes(expr.operandType)&&expr.mode!=='normalize'?'trapOptionResult':'trapResult';
       case 'errorCapture':return 'error';
       case 'optionCapture':return 'option<int>';
       case 'optionBoolCapture':return 'option<bool>';
@@ -2904,7 +2912,7 @@ function resolveProgram(parsed) {
         const inner=resolve(expr.inner,owner,depth+1,bindings);
         const operandType=resolvedType(inner,owner);
         if(!['int','bool','option<int>','result<int,int>','trapResult','trapOptionResult','trapBoolResult'].includes(operandType))fail('trap requires int, Option<int> or closed Result operand');
-        return {kind:'trap',operandType,inner};
+        return {kind:'trap',operandType,...(expr.mode?{mode:expr.mode}:{}),inner};
       }
       case 'scalarCopy':{
         const inner=resolve(expr.inner,owner,depth+1,bindings);
@@ -3241,7 +3249,7 @@ function emitProgram(program) {
       case 'refinementCheck':
         return '((v)=>{_check(v);if(v<'+expr.minimum+'n||v>'+expr.maximum+'n){const e=new RangeError("E_REFINEMENT_CHECK_FAILED: checked refinement violated");Object.defineProperty(e,"code",{value:"refinement_violation",enumerable:true});throw Object.freeze(e);}return v;})('+emitExpr(expr.inner,depth+1)+')';
       case 'neg':return '_check(-('+emitExpr(expr.inner,depth+1)+'))';
-      case 'trap':return '_trap(()=>('+emitExpr(expr.inner,depth+1)+'),'+JSON.stringify(expr.operandType)+')';
+      case 'trap':return '_trap(()=>('+emitExpr(expr.inner,depth+1)+'),'+JSON.stringify(expr.operandType)+(expr.mode?','+JSON.stringify(expr.mode):'')+')';
       case 'trapMethod':case 'trapOptionMethod':case 'trapBoolMethod':return '_trapMethod('+JSON.stringify(expr.name)+','+emitExpr(expr.receiver,depth+1)+','+(expr.kind==='trapBoolMethod'?'"bool"':expr.kind==='trapOptionMethod')+')';
       case 'floatNeg':return '(-('+emitExpr(expr.inner,depth+1)+'))';
       case 'floatBin':return '(('+emitExpr(expr.left,depth+1)+')'+expr.op+'('+emitExpr(expr.right,depth+1)+'))';
@@ -3503,7 +3511,7 @@ function emitProgram(program) {
   function containsCatch(value){return !!value&&typeof value==='object'&&(value.kind==='tryCatch'||Object.values(value).some(containsCatch));}
   function containsTypedThrow(value){return !!value&&typeof value==='object'&&(value.kind==='throwError'||Object.values(value).some(containsTypedThrow));}
   const hasErrorParameter=program.functions.some(fn=>fn.paramTypes?.includes('error'))||containsTypedThrow(program);
-  if(containsTrap(program)||containsCatch(program)||hasErrorParameter)out.push('function _isOrdinaryGuest(e){return _arithmeticBrand.has(e)||(typeof _ordinaryGuestBrand!=="undefined"&&_ordinaryGuestBrand.has(e))||(typeof _checkedUnwrapBrand!=="undefined"&&_checkedUnwrapBrand.has(e));}');
+  if(containsTrap(program)||containsCatch(program)||hasErrorParameter)out.push('function _isOrdinaryGuest(e){return _arithmeticBrand.has(e)||(typeof _ordinaryGuestBrand!=="undefined"&&_ordinaryGuestBrand.has(e))||(typeof _checkedUnwrapBrand!=="undefined"&&_checkedUnwrapBrand.has(e))||(typeof _noneErrorBrand!=="undefined"&&_noneErrorBrand.has(e));}');
   if(hasErrorParameter)out.push('function _checkGuestError(e){if(!_isOrdinaryGuest(e))throw new TypeError("untrusted guest Error");return e;}');
   if(containsTrap(program))out.push(
       'const _trapBrand=new WeakSet(),_checkedUnwrapBrand=new WeakSet();',
@@ -3518,7 +3526,10 @@ function emitProgram(program) {
       'function _resultExpect(v,message){if(!_tagBrand.has(v))throw new TypeError("untrusted Result expect carrier");if(typeof message!=="string")throw new TypeError("expect message must be string");const x=_checkresult(v);if(x.kind==="Ok")return x.value;return _expectPanic(message,x.value);}'
       ]:[]),
       'function _checkTrapResult(v){if(!_trapBrand.has(v))throw new TypeError("invalid trap Result");return v;}',
-      'function _trap(thunk,t){try{const v=thunk();if(t==="trapResult"||t==="trapOptionResult"||t==="trapBoolResult"){if(!_trapBrand.has(v))throw new TypeError("invalid trap Result");return v;}const result=t==="option<int>"?_tag("Ok",_checkoption(v)):t==="int"?_ok(v):t==="bool"?_tag("Ok",_checkbool(v)):_checkresult(v);_trapBrand.add(result);return result;}catch(e){if(!_isOrdinaryGuest(e))throw e;const result=_tag("Err",e);_trapBrand.add(result);return result;}}',
+      "const _noneErrorBrand=new WeakSet();",
+      "function _noneError(){const e=Object.freeze(Object.assign(Object.create(null),{name:\"NoneError\",abiCode:131073,message:\"optional success is absent\"}));_noneErrorBrand.add(e);return e;}",
+      "function _trapResult(k,v){const r=_tag(k,v);_trapBrand.add(r);return r;}",
+      "function _trap(thunk,t,mode){let v;try{v=thunk();}catch(e){if(!_isOrdinaryGuest(e))throw e;return _trapResult(\"Err\",e);}if(t===\"trapResult\"||t===\"trapOptionResult\"||t===\"trapBoolResult\"){if(!_trapBrand.has(v))throw new TypeError(\"invalid trap Result\");if(t!==\"trapOptionResult\"||mode!==\"normalize\"||v.kind===\"Err\")return v;v=v.value;t=\"option<int>\";}if(t===\"option<int>\"){const o=_checkoption(v);if(mode===\"normalize\")return o.kind===\"Some\"?_trapResult(\"Ok\",o.value):_trapResult(\"Err\",_noneError());return _trapResult(\"Ok\",o);}const r=t===\"int\"?_ok(v):t===\"bool\"?_tag(\"Ok\",_checkbool(v)):_checkresult(v);_trapBrand.add(r);return r;}",
       'function _trapMethod(m,result,option){if(!_trapBrand.has(result))throw new TypeError("invalid trap Result");if(m==="is_ok")return result.kind==="Ok";if(m==="is_err")return result.kind==="Err";if(m==="unwrap"&&result.kind==="Ok")return option==="bool"?_checkbool(result.value):option?_checkoption(result.value):_check(result.value);if(m==="unwrap"){const e=new Error("cannot unwrap Err",{cause:result.value});Object.defineProperty(e,"name",{value:"ResultUnwrapError"});_checkedUnwrapBrand.add(e);throw Object.freeze(e);}throw new TypeError("invalid trap Result method");}'
   );
   (program.classes??[]).forEach((cls,classIndex)=>{
@@ -3804,7 +3815,7 @@ export function compileToProgramIRV2(source, options) {
   });
   const core=lowerCompilerOwnedBooleanImports(mixed??tokens);
   const linked=lowerCompilerOwnedTestingImports(core.rootTokens);
-  const parsed=bindCompilerOwnedTestingImports(new Parser(linked.rootTokens,core.aliases).parse(),linked.locals);
+  const parsed=bindCompilerOwnedTestingImports(new Parser(linked.rootTokens,core.aliases,options?.trapOptionalV2===true).parse(),linked.locals);
   const program=resolveProgram(parsed);
   return validateProgramIRV2({
     schemaVersion:PROGRAM_IR_VERSION,
