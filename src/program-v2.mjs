@@ -2335,9 +2335,10 @@ class Parser {
             if(this.peek().value==='(')fail('None has no payload',this.peek());
           } else {
             this.expect('(');
-            if(tag==='Err'&&this.eat(')'))bind=null;
+            if(this.eat(')'))bind=null;
+            else if(this.eat('_')){this.expect(')');bind=null;}
             else {bind=this.name();this.expect(')');}
-            if(bind==='_'||['None','Some','Ok','Err'].includes(bind))
+            if(['None','Some','Ok','Err'].includes(bind))
               fail('unsupported ADT payload binding name',at);
           }
         } else {

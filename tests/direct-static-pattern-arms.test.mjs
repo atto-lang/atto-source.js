@@ -46,3 +46,39 @@ test('bare named Option and Result variants reuse checked tagged IR',async()=>{
     'fnc pick(Result<int,int> x): int { return match<int> x over Ok(n) -> n, Err(e) -> e end; } pub fnc main(): int { return pick(Result.err(42)); }'
   ])assert.equal((await load(src)).main(),42n);
 });
+
+test('bare and legacy ADT discard have no capture slot and execute real ESM',async()=>{
+  for(const [type,ctor,arms] of [
+    ['Option<int>','Option.some(42)','Some() -> 42, None -> 0'],
+    ['Option<int>','Option.some(42)','Some(_) -> 42, None -> 0'],
+    ['Option<int>','Option.none()','Some() -> 0, None -> 42'],
+    ['Result<int,int>','Result.ok(42)','Ok() -> 42, Err(_) -> 0'],
+    ['Result<int,int>','Result.err(42)','Ok(_) -> 0, Err() -> 42'],
+    ['Option<int>','Option.some(42)','on Some() -> 42, on None -> 0']
+  ]){
+    const src='fnc pick('+type+' x): int { return match<int> x over '+arms+' end; } pub fnc main(): int { return pick('+ctor+'); }';
+    const ir=compileToProgramIRV2(src);
+    const body=ir.functions.find(f=>f.body?.kind==='adtMatch').body;
+    assert.ok(body.arms.every(a=>a.slot===null),src);
+    const esm=compileProgramIRV2(validateProgramIRV2(JSON.parse(JSON.stringify(ir))));
+    assert.doesNotMatch(esm,/const _v\d+=_subject\.value/);
+    assert.equal((await load(src)).main(),42n,src);
+  }
+});
+test('discard cannot grant capture authority or relax constructor arity',()=>{
+  for(const src of [
+    'fnc pick(Option<int> x): int { return match<int> x over Some() -> n, None -> 0 end; } pub fnc main(): int { return pick(Option.some(42)); }',
+    'fnc pick(Option<int> x): int { return match<int> x over Some(_) -> _, None -> 0 end; } pub fnc main(): int { return pick(Option.some(42)); }',
+    'fnc pick(Option<int> x): int { return match<int> x over Some() -> 42, None() -> 0 end; } pub fnc main(): int { return pick(Option.some(42)); }',
+    'fnc pick(Option<int> x): int { return match<int> x over Some() -> 42, Some(_) -> 0, None -> 0 end; } pub fnc main(): int { return pick(Option.some(42)); }',
+    'fnc pick(Option<int> x): int { return match<int> x over Some() -> 42, None -> 0 end; } pub fnc main(): int { return pick(Option.some()); }'
+  ])assert.throws(()=>compileProgramV2(src),/error:/i,src);
+  const ir=compileToProgramIRV2('fnc pick(Option<int> x): int { return match<int> x over Some() -> 42, None -> 0 end; } pub fnc main(): int { return pick(Option.some(42)); }');
+  const forged=JSON.parse(JSON.stringify(ir));
+  const body=forged.functions.find(f=>f.body?.kind==='adtMatch').body;
+  body.arms[0].body={kind:'capture',slot:0};
+  assert.throws(()=>compileProgramIRV2(forged),/error: program IR:/);
+  const forgedNone=JSON.parse(JSON.stringify(ir));
+  forgedNone.functions.find(f=>f.body?.kind==='adtMatch').body.arms[1].slot=0;
+  assert.throws(()=>compileProgramIRV2(forgedNone),/error: program IR:/);
+});
