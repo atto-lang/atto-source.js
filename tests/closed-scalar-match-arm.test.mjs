@@ -41,14 +41,20 @@ test('sibling local scopes and skipped dynamic checked overflow',async()=>{
 });
 test('closed arm negative controls reject before ESM',()=>{
  const wrap=body=>'pub fnc main(): int { val int x = match true over on true -> { '+body+' } on false -> { return 3; } end; return x; }';
- for(const [source,diagnostic] of [
+ const cases=[
  [wrap('val int local = 1; return false;'),/boolean value cannot be used as non-bool|expected int|int type|type mismatch/i],
  [wrap('val int local = false; return local;'),/boolean value cannot be used as non-bool|expected int|int type|type mismatch/i],
  [wrap('val int local = 1; local;'),/return/],
  [wrap('return 1; return 2;'),/expected/],
  [wrap('let int local = 1; return local;'),/expected|unsupported/],
  [wrap('val int local = 1; val int local = 2; return local;'),/DUPLICATE|SHADOW/],
- ['pub fnc main(): int { val int x = match true over on true -> { val int secret = 4; return secret; } on false -> { return 7; } end; return secret; }',/unknown|unbound|variable/i],
+ ['pub fnc main(): int { val int x = match true over on true -> { val int secret = 4; return secret; } on false -> { return 7; } end; return secret; }',/unresolved identifier secret/],
  ['pub fnc main(): int { return match true over on true -> { return 42; } end; }',/exhaustive/]
- ])assert.throws(()=>compileProgramV2(source),diagnostic,source);
+ ];
+ const failures=[];
+ for(const [source,diagnostic] of cases){
+  try{assert.throws(()=>compileProgramV2(source),diagnostic,source);}
+  catch(e){failures.push(e);}
+ }
+ assert.equal(failures.length,0,failures.map(e=>e.stack).join('\n'));
 });
