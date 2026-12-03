@@ -591,6 +591,7 @@ export function compile(source) {
         const a = tokens[j + 1]?.value, b = tokens[j + 2]?.value;
         const c = tokens[j + 3]?.value, d = tokens[j + 4]?.value;
         return ((a === ':' || a === '=>') && b === 'int') ||
+          (a === '(' && (b === ':' || b === '=>') && c === 'int' && d === ')') ||
           (a === '->' && ((b === 'int' && c === '{') ||
             (b === '<' && c === 'int' && d === '>') ||
             (b === '(' && c === 'int' && d === ')')));
