@@ -557,7 +557,7 @@ export function compile(source) {
     (/\bfnc\s*\(/.test(source) ||
       /=\s*\(\s*(?:int|bool)\s+[A-Za-z_]\w*\s*\)\s*->/.test(source));
   if (typeof source === 'string' &&
-      (source.includes('|') || /\bconst\s+fnc\b/.test(source) || possibleLegacyHead)) {
+      (source.includes('|') || source.includes('•') || /\bconst\s+fnc\b/.test(source) || possibleLegacyHead)) {
     const tokens = checkedSourceTokens(source, true);
     const hasConstFnc = tokens.some((t, i) =>
       t.value === 'const' && tokens[i + 1]?.value === 'fnc');
@@ -623,8 +623,14 @@ export function compile(source) {
       tokens[i + 2]?.value === ':' &&
       tokens[i + 3]?.value === 'fnc' &&
       tokens[i + 4]?.value === '(');
-    if (hasVoidLambda || hasConstFnc || hasUnpipedAnonymous || hasTypedLocalCallable) {
-      return hasConstFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasPlainIntLambda
+    const hasLeadingResult = tokens.some((token, i) =>
+      token.kind === 'id' && token.value === 'const' &&
+      tokens[i + 1]?.kind === 'id' && tokens[i + 2]?.value === '=' &&
+      ((tokens[i + 3]?.value === '<' && tokens[i + 4]?.kind === 'id' &&
+        tokens[i + 5]?.value === '>' && tokens[i + 6]?.value === '|') ||
+       (tokens[i + 3]?.kind === 'id' && tokens[i + 4]?.value === '•')));
+    if (hasVoidLambda || hasConstFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasLeadingResult) {
+      return hasConstFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasPlainIntLambda || hasLeadingResult
         ? compileIntConstLambdaDirect(tokens)
         : compileVoidLambdaDirect(tokens);
     }

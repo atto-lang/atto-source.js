@@ -1,4 +1,6 @@
-// Bounded, capture-free, direct-call scalar const fnc -> ESM profile.
+// Bounded direct-call scalar const lambda -> ESM profile.
+// Plain local const lambdas may use preceding immutable i64 literal bindings;
+// explicit const fnc and module-scope callables remain capture-free.
 // Inputs MUST already be tokenized and screened by the main source frontend.
 // This is not first-class closure storage, a runtime lambda ABI, or Wasm codegen.
 const MAX_TOKENS = 128;
@@ -49,8 +51,10 @@ export function compileIntConstLambdaDirect(tokens) {
     return v;
   };
   const typedLocalHead = () => (has('val') || has('const')) && tokens[i+1]?.kind === 'id' && tokens[i+2]?.value === ':' && tokens[i+3]?.value === 'fnc';
+  const captures = new Map();
   const parseHead = (explicit = false) => {
     let functionName, signature = null;
+    let explicitFnc = false;
     if (explicit) {
       if (!take('val')) expect('const');
       functionName = name(); expect(':'); expect('fnc'); expect('(');
@@ -61,9 +65,18 @@ export function compileIntConstLambdaDirect(tokens) {
       } while (take(','));
       expect(')'); expect('->'); expect('int');
     } else {
-      expect('const'); take('fnc'); functionName = name();
+      expect('const'); explicitFnc = take('fnc'); functionName = name();
+      if (captures.has(functionName)) fail('E_DUPLICATE', 'callable shadows preceding scalar binding');
     }
-    expect('='); expect('|');
+    if (captures.size && (explicit || explicitFnc)) fail('E_CONST', 'only plain local const lambdas admit literal captures');
+    expect('=');
+    const wrappedResult = take('<');
+    const leadingResult = wrappedResult || (peek().kind === 'id' && tokens[i+1]?.value === '•');
+    if (leadingResult) {
+      if (!take('int')) fail('E_TYPE', 'leading result must be int in the closed scalar profile');
+      expect(wrappedResult ? '>' : '•');
+    }
+    expect('|');
     const params = [];
     if (!has('|')) {
       do {
@@ -92,7 +105,14 @@ export function compileIntConstLambdaDirect(tokens) {
     let declared = true;
     // Every explicit result spelling requires exactly int in this bounded
     // profile. Grouped clauses are recognized only after the pipe head.
-    if (has('(') && tokens[i+1]?.kind === 'sym' &&
+    if (leadingResult) {
+      if (has(':') || has('=>') || (has('(') && [':', '=>'].includes(tokens[i+1]?.value)))
+        fail('E_SYNTAX', 'duplicate lambda result annotation');
+      expect('->');
+      if (has('<') || (has('int') && tokens[i+1]?.value === '{') ||
+          (has('(') && tokens[i+1]?.value === 'int' && tokens[i+2]?.value === ')'))
+        fail('E_SYNTAX', 'duplicate lambda result annotation');
+    } else if (has('(') && tokens[i+1]?.kind === 'sym' &&
         [':', '=>'].includes(tokens[i+1].value)) {
       expect('(');
       if (!take(':')) expect('=>');
@@ -112,8 +132,8 @@ export function compileIntConstLambdaDirect(tokens) {
     }
     if (!block && take('{')) block = true;
     if (block) expect('return');
-    // Body is a single signed literal or an int parameter optionally plus a
-    // signed literal. No external reads, member access, arbitrary statements.
+    // Resolve parameters before preceding immutable literal bindings. Never
+    // splice source identifiers into emitted code. At most one operation.
     let body;
     if (has('-') || peek().kind === 'int') {
       body = {kind:'literal',value:number()};
@@ -121,9 +141,29 @@ export function compileIntConstLambdaDirect(tokens) {
       const identifier = name();
       if (identifier === '_') fail('E_CONST', 'discarded parameter cannot be read');
       const index = params.findIndex(p => p.name === identifier);
-      if (index < 0) fail('E_CONST', 'closed const fnc cannot capture external names');
-      if (params[index].type === 'bool') fail('E_TYPE', 'bool value cannot be returned as int');
-      body = {kind:'param',index,offset:take('+') ? number() : 0n};
+      if (index < 0 && !captures.has(identifier))
+        fail('E_CONST', 'unknown or unsupported capture');
+      if (index >= 0 && params[index].type === 'bool') fail('E_TYPE', 'bool value cannot be returned as int');
+      const times = take('*');
+      const plus = !times && take('+');
+      const minus = !times && !plus && leadingResult && params.every(p=>p.type==='int') && take('-');
+      const op = times || plus || minus;
+      let operand = 0n, rhsIndex = -1;
+      if (op) {
+        if (peek().kind === 'id') {
+          const rhs = name();
+          const right = params.findIndex(p => p.name === rhs);
+          if (leadingResult && right >= 0 && right !== index && rhs !== '_' && params.every(p=>p.type==='int')) rhsIndex = right;
+          else {
+            if (rhs === '_' || right >= 0 || !captures.has(rhs))
+              fail('E_CONST', 'right operand must be a literal or unshadowed immutable scalar binding');
+            operand = captures.get(rhs);
+          }
+        } else operand = number();
+      }
+      body = index >= 0
+        ? {kind:'param',index,times,minus,operand,rhsIndex}
+        : {kind:'capture',value:captures.get(identifier),times,minus,operand,rhsIndex};
     } else fail('E_SYNTAX', 'only a bounded scalar lambda body is lowered');
     if (block) { expect(';'); expect('}'); }
     if (take('as')) {
@@ -136,7 +176,7 @@ export function compileIntConstLambdaDirect(tokens) {
       if (!declared) fail('E_SYNTAX', 'explicit int result annotation required in this profile');
       if (block) take(';'); else expect(';');
     }
-    return {functionName,params,body};
+    return {functionName,params,body,leadingResult};
   };
   const parseMainHeader = () => {
     expect('pub'); expect('fnc'); expect('main'); expect('('); expect(')');
@@ -153,6 +193,22 @@ export function compileIntConstLambdaDirect(tokens) {
     parseMainHeader();
   } else {
     parseMainHeader();
+    // Only preceding, non-effectful plain const i64 literals are admitted.
+    // Scope and source order are explicit; mutable locals and expressions
+    // remain outside this profile. No runtime closure allocation is added.
+    while (has('const') && tokens[i+1]?.kind === 'id' &&
+           tokens[i+2]?.value === '=' &&
+           (tokens[i+3]?.kind === 'int' || tokens[i+3]?.value === '-')) {
+      if (captures.size >= MAX_PARAMS) fail('E_UNSUPPORTED', 'too many literal captures');
+      expect('const');
+      const n = name();
+      if (n === '_' || n === 'tuple' || captures.has(n))
+        fail('E_DUPLICATE', 'invalid or duplicate scalar binding');
+      expect('=');
+      const value = number();
+      expect(';');
+      captures.set(n,value);
+    }
     if (!typedLocalHead() && (has('val') || has('let'))) {
       // A legacy anonymous function head is a syntax error, NOT a runtime
       // capture. Keep canonical diagnostics stable for mandatory |...|.
@@ -205,7 +261,7 @@ export function compileIntConstLambdaDirect(tokens) {
   let saved;
   if (take('val')) {
     const identifier = name();
-    if (identifier === binding.functionName || identifier === 'tuple')
+    if (identifier === binding.functionName || identifier === 'tuple' || captures.has(identifier))
       fail('E_DUPLICATE', 'tuple binding shadows callable or constructor');
     expect('=');
     saved = {identifier, args:literalTuple()};
@@ -221,8 +277,49 @@ export function compileIntConstLambdaDirect(tokens) {
       fail('E_CONST', 'only direct calls to the closed const binding are supported');
   };
   expect('return');
-  let args;
-  if (has('(') || (has('tuple') && binding.functionName !== 'tuple') || (saved && has(saved.identifier))) {
+  let args, terminal = null, needsChecked = false;
+  // Closed fully typed leading-result callables may compose direct calls in
+  // checked scalar expressions. Keep legacy tuple/call/apply paths unchanged.
+  const composed = !saved && !moduleScope && binding.leadingResult &&
+    binding.params.every(p=>p.type==='int') &&
+    ((has(binding.functionName) && tokens[i+1]?.value==='(') ||
+     (has('(') && tokens[i+1]?.value===binding.functionName));
+  if (composed) {
+    let budget=0, calls=0;
+    const scalar=(allowCall,min=0,depth=0)=>{
+      if(++budget>128||depth>16)fail('E_UNSUPPORTED','scalar expression budget exceeded');
+      let left;
+      if(take('(')){
+        left=scalar(allowCall,0,depth+1);expect(')');
+      }else if(allowCall && has(binding.functionName)){
+        i++;expect('(');
+        if(++calls>16)fail('E_UNSUPPORTED','too many direct call instances');
+        const actuals=[];
+        for(let k=0;k<binding.params.length;k++){
+          if(k)expect(',');
+          if(has(')'))fail('E_ARITY','missing lambda arguments');
+          actuals.push(scalar(false,0,depth+1));
+        }
+        if(!has(')'))fail('E_ARITY','too many lambda arguments');
+        expect(')');
+        left='_lambda('+actuals.join(',')+')';
+      }else if(has('-')||peek().kind==='int'){
+        left=String(number())+'n';
+      }else fail('E_TYPE','expected closed signed i64 argument or direct invocation');
+      for(;;){
+        const op=peek().value, prec=op==='*'?20:op==='+'||op==='-'?10:-1;
+        if(prec<min)return left;
+        if(++budget>128)fail('E_UNSUPPORTED','scalar expression budget exceeded');
+        i++;
+        const right=scalar(allowCall,prec+1,depth+1);
+        needsChecked=true;
+        left='_checked(('+left+')'+op+'('+right+'))';
+      }
+    };
+    terminal=scalar(true);
+    if(!calls)fail('E_CONST','direct invocation required');
+    args=[];
+  } else if (has('(') || (has('tuple') && binding.functionName !== 'tuple') || (saved && has(saved.identifier))) {
     args = tupleOperand();
     expect('|>'); requireCallable(); expect('.'); expect('apply');
   } else {
@@ -246,7 +343,7 @@ export function compileIntConstLambdaDirect(tokens) {
     if (p.type === null) p.type = args[k].type;
   }
   if (peek()?.kind !== 'eof') fail('E_SYNTAX', 'trailing source not admitted');
-  if (args.length !== binding.params.length) fail('E_ARITY', 'missing lambda arguments');
+  if (terminal === null && args.length !== binding.params.length) fail('E_ARITY', 'missing lambda arguments');
   if (binding.body.kind === 'param' && binding.params[binding.body.index].type !== 'int')
     fail('E_TYPE', 'lambda result requires int input');
   // Emit only compiler-generated identifiers and source-checked scalar
@@ -257,14 +354,15 @@ export function compileIntConstLambdaDirect(tokens) {
     : `if(typeof _p${k}!=="boolean")throw new TypeError("E_TYPE: bool argument");`);
   const expr = binding.body.kind === 'literal'
     ? `${binding.body.value}n`
-    : `_p${binding.body.index}+(${binding.body.offset}n)`;
+    : `${binding.body.kind === 'capture' ? '('+binding.body.value+'n)' : '_p'+binding.body.index}${binding.body.times ? '*' : binding.body.minus ? '-' : '+'}(${binding.body.rhsIndex >= 0 ? '_p'+binding.body.rhsIndex : binding.body.operand+'n'})`;
   const checkedReturn = `const _result=${expr};if(_result<-(1n<<63n)||_result>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW: checked signed i64");return _result;`;
   const argText = args.map(arg => arg.type === 'int' ? `${arg.value}n` : String(arg.value)).join(',');
   return [
     '// Checked, nonescaping scalar const fnc. No closure environment or host imports.',
     'export function main(){',
     `function _lambda(${paramNames.join(',')}){${checks.join('')}${checkedReturn}}`,
-    `return _lambda(${argText});`,
+    ...(needsChecked ? ['function _checked(v){if(v<-(1n<<63n)||v>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW: checked signed i64");return v;}'] : []),
+    terminal === null ? `return _lambda(${argText});` : `return ${terminal};`,
     '}',
     ''
   ].join('\n');
