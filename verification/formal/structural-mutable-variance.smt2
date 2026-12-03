@@ -1,0 +1,27 @@
+; Abstract capability lattice for alias-preserving mutable positions.
+; Type identity, recursive well-formedness and complete signatures are premises.
+(set-logic QF_UF)
+(declare-const a_mut Bool)
+(declare-const a_ro Bool)
+(declare-const b_mut Bool)
+(declare-const b_ro Bool)
+(declare-const same_actor Bool)
+(declare-const same_type Bool)
+(declare-const well_formed Bool)
+(declare-const writable_position Bool)
+(declare-const static_contract Bool)
+(define-fun ab () Bool (and same_actor same_type (=> a_ro b_ro) (=> b_mut a_mut) (not (and a_mut a_ro)) (not (and b_mut b_ro))))
+(define-fun ba () Bool (and same_actor same_type (=> b_ro a_ro) (=> a_mut b_mut) (not (and a_mut a_ro)) (not (and b_mut b_ro))))
+(define-fun admitted () Bool (and well_formed (not static_contract) ab (=> writable_position ba)))
+(push) (assert (and admitted writable_position (distinct a_mut b_mut))) (check-sat) (pop)
+(push) (assert (and admitted writable_position (distinct a_ro b_ro))) (check-sat) (pop)
+(push) (assert (and admitted (not well_formed))) (check-sat) (pop)
+(push) (assert (and admitted static_contract)) (check-sat) (pop)
+(push) (assert (and admitted (not same_actor))) (check-sat) (pop)
+(push) (assert (and admitted (not same_type))) (check-sat) (pop)
+(push) (assert (and admitted (or (and a_mut a_ro) (and b_mut b_ro)))) (check-sat) (pop)
+; Positive controls, including directional narrowing outside writable positions.
+(push) (assert (and admitted writable_position a_mut b_mut)) (check-sat) (pop)
+(push) (assert (and admitted (not writable_position) a_mut b_ro)) (check-sat) (pop)
+; Counterexample to the old one-way mutable-position rule.
+(push) (assert (and ab writable_position (not ba))) (check-sat) (pop)

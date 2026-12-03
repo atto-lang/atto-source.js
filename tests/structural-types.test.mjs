@@ -179,3 +179,54 @@ test('nominal shape assignment validates methods and field visibility metadata',
  ),false);
  assert.equal(canAssignNominal(good,good),true);
 });
+
+test('nominal assignment cannot erase actor or readonly authority or substitute methods',()=>{
+ const m=(result='int',extra={})=>({name:'read',params:[{type:'int'}],result,public:true,...extra});
+ const c=(methods=[],extra={})=>({kind:'class',name:'C',fields:[],methods,...extra});
+ const tuple=(x,extra={})=>({kind:'tuple',elements:[x],...extra});
+ const invalid=[
+  [c([m()]),c()],[c(),c([m()])],[c([m()]),c([m('string')])],
+  [c([m()]),c([m('int',{params:[{type:'string'}]})])],
+  [c([m()]),c([m('int',{async:true})])],[c([m()]),c([m('int',{static:true})])],
+  [c([m()]),c([m('int',{public:false})])],
+  [c([],{actor:true}),c()],[c(),c([],{actor:true})],
+  [tuple('int',{readOnly:true}),tuple('int')],
+  [c([],{fields:[field('x',tuple('int',{readOnly:true}))]}),c([],{fields:[field('x',tuple('int'))]})],
+  [c(),c([],{mutable:true})]
+ ];
+ for(const [a,b] of invalid)assert.equal(canAssignNominal(a,b),false);
+ assert.equal(canAssignNominal(c([m()]),c([m()])),true);
+ assert.equal(canAssignNominal(c([],{mutable:true}),c([],{readOnly:true})),true);
+ assert.equal(canAssignNominal(c([],{actor:true}),c([],{actor:true})),true);
+ assert.equal(canAssignNominal(c([method('T',[v('T')],v('T'))]),c([method('U',[v('U')],v('U'))])),true);
+ let reads=0;
+ const proxy=new Proxy(c([m()]),{get(target,key,receiver){
+  if(key==='methods'){reads++;return [];}return Reflect.get(target,key,receiver);
+ }});
+ assert.equal(canAssignNominal(proxy,c([m()])),true);
+ assert.equal(canAssignNominal(proxy,c()),false);
+ assert.equal(reads,0);
+});
+
+test('whole descriptor admission and mutable alias invariance',()=>{
+ const f=(name,type)=>({name,type,public:true});
+ const rec=(fields=[],extra={})=>({kind:'record',fields,...extra});
+ const ro=(fields=[])=>rec(fields,{readOnly:true});
+ const mut=rec([],{mutable:true});
+ const m=(params=[],extra={})=>({name:'m',params,result:'int',public:true,...extra});
+ const tuple=x=>({kind:'tuple',elements:[x]});
+ for(const bad of [
+   rec([],{mutable:true,readOnly:true}),rec([f('x',tuple('bogus'))]),
+   rec([f('x',{kind:'var',name:'T'})]),rec([],{methods:[m([],{result:tuple('bogus')})]}),
+   rec([],{methods:null}),rec([f('x',rec([],{mutable:true,readOnly:true}))])
+ ])assert.equal(canBorrowStructural(bad,ro()),false);
+ assert.equal(canImplementMethod(m([],{generics:null}),m()),false);
+ assert.equal(canImplementMethod(m(),m([],{static:true})),false);
+ assert.equal(canImplementMethod(m([{type:ro(),mutable:true}]),m([{type:mut,mutable:true}])),false);
+ assert.equal(canAssignNominal(rec([f('x',mut)],{mutable:true}),rec([f('x',ro())],{mutable:true})),false);
+ assert.equal(canBorrowStructural(rec([f('hidden',tuple('int'))]),ro()),true);
+ assert.equal(canImplementMethod(m([{type:ro()}]),m([{type:mut}])),true);
+ assert.equal(canImplementMethod(m([{type:mut,mutable:true}]),m([{type:mut,mutable:true}])),true);
+ assert.equal(canAssignNominal(rec([f('x',mut)]),ro([f('x',ro())])),true);
+ assert.equal(canImplementMethod(m([]),m([],{abstract:true})),true);
+});

@@ -83,3 +83,59 @@ test('sparse, accessor-backed, extra-key and custom-prototype arrays fail closed
  assert.throws(()=>d.createValue(t,slots),/noncanonical/);
  assert.throws(()=>d.defineType({kind:'record',fields:Object.setPrototypeOf([fld('id','int')],null)}),/untrusted array/);
 });
+
+test('typed slot storage consumes validated descriptor values, never subsequent reads',()=>{
+ const d=createStructuralDomain(),t=d.defineType({kind:'record',fields:[fld('id','int')]});
+ const p=d.compileView(t,view([fld('id','int')]));
+ let reads=0;
+ const slots=new Proxy([42n],{get(target,key,receiver){
+   if(key==='0'){reads++;return reads===1?42n:'wrong-type';}
+   return Reflect.get(target,key,receiver);
+ }});
+ const x=d.createValue(t,slots);
+ assert.equal(d.withView(x,p,v=>v.id),42n);
+ assert.equal(reads,0);
+ slots[0]=99n;
+ assert.equal(d.withView(x,p,v=>v.id),42n);
+});
+test('descriptor snapshot preserves field identity and refuses coerced names',()=>{
+ const d=createStructuralDomain();let reads=0;
+ const field=new Proxy(fld('id','int'),{get(target,key,receiver){
+   if(key==='name'){reads++;return 'bad';}
+   return Reflect.get(target,key,receiver);
+ }});
+ const t=d.defineType({kind:'record',fields:[field]});
+ const p=d.compileView(t,view([field]));
+ assert.equal(d.withView(d.createValue(t,[42n]),p,v=>v.id),42n);
+ assert.equal(reads,0);
+ for(const name of [42,true,null,undefined,{},['id']]){
+   assert.throws(()=>d.defineType({kind:'record',fields:[fld(name,'int')]}),/unsupported scalar field/);
+   assert.throws(()=>d.defineType({kind:'class',name,fields:[]}),/nominal carrier/);
+ }
+});
+test('all loan exits revoke the original view, including exceptions and rejected object results',()=>{
+ const d=createStructuralDomain(),t=d.defineType({kind:'record',fields:[fld('id','int')]});
+ const p=d.compileView(t,view([fld('id','int')])),x=d.createValue(t,[42n]);
+ for(const kind of ['throw','object','normal']){
+   let escaped;
+   const run=()=>d.withView(x,p,v=>{
+     escaped=v;
+     if(kind==='throw')throw Error('callback failed');
+     if(kind==='object')return v;
+     return v.id;
+   });
+   if(kind==='normal')assert.equal(run(),42n);
+   else assert.throws(run,/callback failed|scalar\/non-escaping/);
+   assert.throws(()=>escaped.id,/expired structural view loan/);
+ }
+});
+
+test('snapshot preserves enumerable dense slot contract and bounds malformed metadata',()=>{
+ const d=createStructuralDomain(),t=d.defineType({kind:'record',fields:[fld('id','int')]});
+ const hidden=[42n];Object.defineProperty(hidden,'0',{enumerable:false});
+ assert.throws(()=>d.createValue(t,hidden),/sparse metadata|array getters/);
+ const fields=Array.from({length:128},(_,i)=>fld('f'+i,'int'));
+ assert.doesNotThrow(()=>d.defineType({kind:'record',fields}));
+ let nested={};for(let i=0;i<10;i++)nested={nested};
+ assert.throws(()=>d.defineType({kind:'record',fields:[],extra:nested}),/complexity/);
+});

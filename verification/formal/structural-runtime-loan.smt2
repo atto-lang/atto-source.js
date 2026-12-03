@@ -1,0 +1,22 @@
+; Abstract typed-slot snapshot and one synchronous readonly loan.
+; Assumes trusted descriptor snapshot and fixed field proof, not JS sandboxing.
+(set-logic QF_LIA)
+(declare-const checked_type Int)
+(declare-const required_type Int)
+(declare-const stored_type Int)
+(declare-const exit_kind Int)
+(declare-const active Bool)
+(declare-const correct_token Bool)
+(assert (and (<= 0 checked_type) (< checked_type 3) (<= 0 required_type) (< required_type 3) (<= 0 stored_type) (< stored_type 3) (<= 0 exit_kind) (<= exit_kind 3)))
+(define-fun admitted () Bool (= checked_type required_type))
+(define-fun snapshot () Bool (= stored_type checked_type))
+(define-fun next_active () Bool (and active (= exit_kind 0)))
+(define-fun read_allowed () Bool (and next_active correct_token))
+(push) (assert (and admitted snapshot (distinct stored_type required_type))) (check-sat) (pop)
+(push) (assert (and (not active) next_active)) (check-sat) (pop)
+(push) (assert (and (> exit_kind 0) read_allowed)) (check-sat) (pop)
+(push) (assert (and (not correct_token) read_allowed)) (check-sat) (pop)
+; Controls: valid read, mutable reread type confusion, missed revocation mutant.
+(push) (assert (and admitted snapshot active correct_token (= exit_kind 0) read_allowed)) (check-sat) (pop)
+(push) (assert (and admitted (distinct stored_type required_type))) (check-sat) (pop)
+(push) (assert (and active correct_token (> exit_kind 0) (not next_active))) (check-sat) (pop)
