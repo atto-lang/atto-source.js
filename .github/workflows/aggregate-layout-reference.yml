@@ -1,0 +1,31 @@
+name: verify(js) - logical aggregate stack layout parity
+on:
+  pull_request:
+    paths:
+      - 'verification/aggregate-stack-layout.mjs'
+      - '.github/workflows/aggregate-layout-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/aggregate-stack-layout.mjs)" = 3099bf1d1ae43adc8eb8b8c28a18403e7a8cefb5
+          actual="$(timeout 120s node verification/aggregate-stack-layout.mjs)"
+          printf '%s\n' "$actual"
+          test "$actual" = 'AGGREGATE_STACK_LAYOUT_PASS cases=629856 accepted=340722 rejected=289134 negatives=8'
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
