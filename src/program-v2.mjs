@@ -2357,7 +2357,7 @@ class Parser {
     if(typed&&!hasOver)fail('typed scalar match requires over',this.peek());
     const braced=this.eat('{');
     const arms=[],seen=new Set();
-    let family=null,wildcard=false;
+    let family=null,wildcard=false,namedPatternSeen=false,namedProfileOverlap=false;
     const ended=()=>braced?this.peek().value==='}':this.peek().value==='end';
     while(!ended()&&this.peek().kind!=='eof') {
       let tag=null, bind=null, value=null, resolvedTypeWildcard=false, guardFalse=false;
@@ -2383,6 +2383,7 @@ class Parser {
         if(this.patternEnums.has(at.value)){
           if(prefixed||!hasOver||family==='adt')fail('named scalar pattern requires a bare qualified arm',at);
           family='int';
+          namedPatternSeen=true;
           const resolved=this.scalarPatternArm(this.namedPatternEnumRef());
           tag=resolved.tag;value=resolved.value;
         } else if(this.patternConstants.has(at.value)){
@@ -2423,6 +2424,11 @@ class Parser {
       if(tag==='wildcard'&&(this.peek().value==='when'||this.peek().value==='as'))
         fail('match default/wildcard arm cannot have a guard or binding',this.peek());
       if(wildcard)fail('unreachable arm after wildcard',this.peek());
+      // The new enum profile follows ordinary disjointness, even when a
+      // legacy membership arm would otherwise discard overlapping values.
+      if(!guardFalse&&((resolvedTypeWildcard&&seen.size>0)||
+         (tag==='membership'&&value.some(item=>seen.has('int:'+item)))))
+        namedProfileOverlap=true;
       if(tag==='wildcard'&&!guardFalse)wildcard=true;
       if(guardFalse) {
         // No coverage contribution from the disabled type-test arm.
@@ -2506,6 +2512,7 @@ class Parser {
       return {kind:'adtMatch',adt:option?'option<int>':'result<int,int>',
         typed,subject,arms:arms.map(arm=>({tag:arm.tag,bind:arm.bind,body:arm.body}))};
     }
+    if(namedPatternSeen&&namedProfileOverlap)fail('overlapping ordinary named pattern enum match');
     const literals=arms.flatMap(arm=>arm.value===null?[]:Array.isArray(arm.value)?arm.value:[arm.value]);
     const boolDomain=literals.some(v=>typeof v==='boolean');
     if(boolDomain&&literals.some(v=>typeof v!=='boolean'))fail('mixed scalar match domains');
