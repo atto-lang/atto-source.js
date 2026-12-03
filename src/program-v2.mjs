@@ -412,6 +412,73 @@ function rejectUnsupportedStaticSelect(tokens) {
     }
   }
 }
+// Bounded explicit lifetime signature admission. The only understood body
+// is a direct shared return of an original parameter. Even this remains
+// artifact-free until the production guest loan ABI is implemented.
+function rejectExplicitLifetimeSignature(tokens, begin, fail) {
+  let end=begin;
+  while(end<tokens.length&&end-begin<280&&!['>','(', '{',';','<eof>'].includes(tokens[end].value))end++;
+  if(tokens[end]?.value!=='>'||!tokens.slice(begin,end).some((t,i)=>
+    t.kind==='id'&&['lt','lifetime'].includes(t.value)&&tokens[begin+i+1]?.value==='!'))return;
+  const pos=tokens[begin];
+  const invalid=why=>fail(why,pos,'E_LIFETIME');
+  const unsupported=()=>fail('generic shared-return signature requires typed borrow-result guest lowering',pos,'E_LIFETIME_GUEST_UNSUPPORTED');
+  const at=i=>tokens[i]?.value;
+  const word=i=>tokens[i]?.kind==='id'?tokens[i].value:null;
+  const reserved=name=>GENERATOR_RESERVED.has(name)||CLASS_METHOD_RESERVED.has(name)||isProtectedPreludeIdentity(name);
+  const types=[],regions=[];
+  let p=begin;
+  while(p<end){
+    const name=word(p);
+    if(name===null)invalid('expected generic binder');
+    if(['lt','lifetime'].includes(name)&&at(p+1)==='!'){
+      const bang=tokens[p+1],id=tokens[p+2];
+      if(!id||id.kind!=='id'||bang.line!==tokens[p].line||bang.col!==tokens[p].col+name.length||
+        (id.line===bang.line&&id.col<=bang.col+1))invalid('lifetime binder requires contiguous bang and a separator');
+      if(id.value==='static'||reserved(id.value)||regions.includes(id.value))invalid('duplicate or reserved lifetime binder');
+      regions.push(id.value);p+=3;
+    }else{
+      if(reserved(name)||types.includes(name))invalid('invalid generic type binder');
+      types.push(name);p++;
+    }
+    if(p===end)break;
+    if(at(p)!==','||p+1>=end)invalid('malformed generic binder list');
+    p++;
+  }
+  if(regions.length>64||types.length>4)fail('too many lifetime/type binders',pos,'E_SOURCE_LIMIT');
+  const borrow=j=>{
+    if(word(j)!=='Borrow'||at(j+1)!=='<'||at(j+3)!==','||word(j+4)!=='lt'||
+      at(j+5)!=='='||at(j+7)!=='>')unsupported();
+    const ty=types.indexOf(word(j+2)),lt=regions.indexOf(word(j+6));
+    if(ty<0)invalid('unknown generic pointee type');
+    if(lt<0)invalid('unbound lifetime or unproved static lifetime');
+    return {ty,lt};
+  };
+  p=end+1;
+  if(at(p++)!=='(')unsupported();
+  const params=[];
+  while(true){
+    const type=borrow(p),name=word(p+8);
+    if(name===null)unsupported();
+    if(params.some(x=>x.name===name))invalid('duplicate parameter');
+    if(params.length===64)fail('too many borrowed inputs',pos,'E_SOURCE_LIMIT');
+    params.push({...type,name});
+    p+=9;
+    if(at(p)===')'){p++;break;}
+    if(at(p++)!==',')unsupported();
+  }
+  if(![':', '->'].includes(at(p)))unsupported();
+  const result=borrow(p+1);p+=9;
+  if(at(p)!=='{'||word(p+1)!=='return'||at(p+3)!==';'||at(p+4)!=='}')unsupported();
+  const origin=params.find(x=>x.name===word(p+2));
+  if(!origin)invalid('return is not an original borrowed parameter');
+  if(origin.ty!==result.ty)invalid('returned pointee type differs');
+  // No outlives clauses in this profile: distinct quantified binders cannot
+  // establish a universal outlives relationship, even at coincident callers.
+  if(origin.lt!==result.lt)invalid('returned parameter lifetime is not universally justified');
+  unsupported();
+}
+
 class Parser {
   constructor(tokens,coreBooleanModules=new Set()) {this.tokens = tokens;this.i = 0;this.depth = 0;this.expressions = 0;this.statementNodes = 0;this.coreBooleanModules=coreBooleanModules;this.scalarDenotations=new Map();this.literalDenotations=new Map();this.denotationTargets=new Map();this.patternConstants=new Map();this.patternUses=new Set();this.patternTypeNames=new Set();this.patternTypeAliases=new Map();this.patternAliasUses=new Set();this.scalarGenericNames=new Set();}
   peek() {return this.tokens[this.i];}
@@ -812,6 +879,7 @@ class Parser {
     // parametric body, so specializing T=int cannot conceal an unproved
     // operation on T. No exported, module, method, or runtime generic ABI.
     if(this.eat('<')){
+      rejectExplicitLifetimeSignature(this.tokens,this.i,fail);
       if(!fnc||returnFirst||angleReturn||pub||moduleName!==null)
         fail('generic identity profile requires a private root fnc',start,'E_GENERIC_UNSUPPORTED');
       if(this.scalarGenericNames.size>=16||this.scalarGenericNames.has(name))
