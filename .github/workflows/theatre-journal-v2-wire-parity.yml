@@ -1,0 +1,26 @@
+name: Durable journal v2 JS wire witness (host only)
+on:
+  pull_request:
+    paths:
+      - 'verification/theatre-durable/durable-journal-v2-wire.mjs'
+      - '.github/workflows/theatre-journal-v2-wire-parity.yml'
+permissions:
+  contents: read
+jobs:
+  host-wire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head JS witness
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node --version
+          node verification/theatre-durable/durable-journal-v2-wire.mjs | tee "$RUNNER_TEMP/journal-wire.log"
+          grep -Fx 'JS_JOURNAL_V2_HOST_PASS|checks=1056|chain=a014a051a7ac540e9845405914a401be83af95c1d2566587913781ca782dda33|guest_atto=0' "$RUNNER_TEMP/journal-wire.log"
