@@ -403,7 +403,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         {const explicit=Object.hasOwn(expr,'mode');
         record(expr,explicit?['kind','operandType','inner','mode']:['kind','operandType','inner'],'typed arithmetic trap');
         if(explicit&&!['normalize','preserve'].includes(expr.mode))fail('invalid trap normalization mode');
-        const option=['option<int>','trapOptionResult'].includes(expr.operandType)&&expr.mode!=='normalize';
+        const option=expr.operandType==='trapOptionResult'||expr.operandType==='option<int>'&&expr.mode!=='normalize';
         const bool=['bool','trapBoolResult'].includes(expr.operandType);
         if(expected!==(bool?'trapBoolResult':option?'trapOptionResult':'trapResult')||
            !['int','bool','option<int>','result<int,int>','trapResult','trapOptionResult','trapBoolResult'].includes(expr.operandType))
