@@ -170,7 +170,7 @@ export function compileIntConstLambdaDirect(tokens) {
       if (!declared) fail('E_SYNTAX', 'explicit int result annotation required in this profile');
       if (block) take(';'); else expect(';');
     }
-    return {functionName,params,body};
+    return {functionName,params,body,leadingResult};
   };
   const parseMainHeader = () => {
     expect('pub'); expect('fnc'); expect('main'); expect('('); expect(')');
@@ -272,6 +272,7 @@ export function compileIntConstLambdaDirect(tokens) {
   };
   expect('return');
   let args;
+  let direct = false;
   if (has('(') || (has('tuple') && binding.functionName !== 'tuple') || (saved && has(saved.identifier))) {
     args = tupleOperand();
     expect('|>'); requireCallable(); expect('.'); expect('apply');
@@ -287,16 +288,57 @@ export function compileIntConstLambdaDirect(tokens) {
     } else {
       if (saved) fail('E_UNSUPPORTED', 'unused tuple binding is unsupported');
       args = parseArgs();
+      direct = true;
     }
   }
-  expect(';'); expect('}');
-  for (let k = 0; k < args.length; k++) {
+  const normalizeArgs = args => {
+    if (args.length !== binding.params.length) fail('E_ARITY', 'missing lambda arguments');
+    for (let k = 0; k < args.length; k++) {
     const p = binding.params[k];
     if (p.type !== null && p.type !== args[k].type) fail('E_TYPE', 'lambda argument type mismatch');
-    if (p.type === null) p.type = args[k].type;
+      if (p.type === null) p.type = args[k].type;
+    }
+    return args;
+  };
+  normalizeArgs(args);
+  const renderArgs = args => args.map(arg => arg.type === 'int' ? `${arg.value}n` : String(arg.value)).join(',');
+  const directCall = args => `_lambda(${renderArgs(normalizeArgs(args))})`;
+  let answer = directCall(args);
+  let terminalArithmetic = false;
+  if (direct && binding.leadingResult && ['+','-','*'].includes(peek().value)) {
+    // Only explicit leading result heads opt into this bounded terminal
+    // direct-call grammar. Do not broaden tuple, member or legacy admission.
+    let calls = 1;
+    let operations = 0;
+    const precedence = () => has('*') ? 20 : has('+') || has('-') ? 10 : -1;
+    const atom = depth => {
+      if (depth > 16) fail('E_UNSUPPORTED', 'terminal expression depth');
+      if (take('(')) {
+        const value = rest(atom(depth+1),0,depth+1);
+        expect(')');
+        return value;
+      }
+      requireCallable();
+      if (++calls > 16) fail('E_UNSUPPORTED', 'too many direct invocations');
+      return directCall(parseArgs());
+    };
+    const rest = (left,min,depth) => {
+      if (depth > 16) fail('E_UNSUPPORTED', 'terminal expression depth');
+      while (precedence() >= min) {
+        if (++operations > 16) fail('E_UNSUPPORTED', 'too many terminal operations');
+        const op = peek().value;
+        const bp = precedence();
+        i++;
+        const right = rest(atom(depth+1),bp+1,depth+1);
+        left = `_checked(${left}${op}${right})`;
+      }
+      return left;
+    };
+    answer = rest(answer,0,0);
+    terminalArithmetic = true;
   }
+  expect(';'); expect('}');
   if (peek()?.kind !== 'eof') fail('E_SYNTAX', 'trailing source not admitted');
-  if (args.length !== binding.params.length) fail('E_ARITY', 'missing lambda arguments');
   if (binding.body.kind === 'param' && binding.params[binding.body.index].type !== 'int')
     fail('E_TYPE', 'lambda result requires int input');
   // Emit only compiler-generated identifiers and source-checked scalar
@@ -309,12 +351,12 @@ export function compileIntConstLambdaDirect(tokens) {
     ? `${binding.body.value}n`
     : `${binding.body.kind === 'capture' ? '('+binding.body.value+'n)' : '_p'+binding.body.index}${binding.body.times ? '*' : '+'}(${binding.body.operand}n)`;
   const checkedReturn = `const _result=${expr};if(_result<-(1n<<63n)||_result>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW: checked signed i64");return _result;`;
-  const argText = args.map(arg => arg.type === 'int' ? `${arg.value}n` : String(arg.value)).join(',');
   return [
     '// Checked, nonescaping scalar const fnc. No closure environment or host imports.',
     'export function main(){',
     `function _lambda(${paramNames.join(',')}){${checks.join('')}${checkedReturn}}`,
-    `return _lambda(${argText});`,
+    ...(terminalArithmetic ? ['function _checked(v){if(v<-(1n<<63n)||v>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW: checked signed i64");return v;}'] : []),
+    `return ${answer};`,
     '}',
     ''
   ].join('\n');
