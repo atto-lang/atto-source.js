@@ -411,3 +411,39 @@ test('postfix result annotations do not authorize arbitrary expressions or casts
       assert.throws(() => compile(variant), /error:/, variant);
   }
 });
+
+test('plain local immutable scalar captures lower both leading forms and grouped result', async () => {
+  const source = (prefix, body, arg, locals = 'const offset = 2;') =>
+    'pub fnc main(): int { ' + locals + ' const f = ' + prefix + body + '; return f(' + arg + '); }';
+  for (const [locals,body,arg,want] of [
+    ['const offset = 2;', 'x + offset', '40', 42n],
+    ['const offset = -2;', 'x * offset', '-21', 42n],
+    ['const offset = 42;', 'offset', '0', 42n],
+    ['const offset = 40; const delta = 2;', 'offset + delta', '0', 42n],
+    ['const x = 99;', 'x + 2', '40', 42n],
+  ]) {
+    const baseline = compile(source('|int x| (: int) -> ',body,arg,locals));
+    for (const prefix of ['<int> |int x| -> ', 'int • |int x| -> ']) {
+      const input = source(prefix,body,arg,locals);
+      assert.equal(compile(input),baseline);
+      assert.equal(await guest(input),want);
+    }
+  }
+  const overflow = source('<int> |int x| -> ','x + offset','9223372036854775807','const offset = 1;');
+  const mod = await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compile(overflow)));
+  assert.throws(()=>mod.main(),/E_OVERFLOW/);
+});
+
+test('literal capture admission rejects mutable, unknown, duplicate and shadowed operands', () => {
+  const source = (locals,head,call='f(40)') =>
+    'pub fnc main(): int { '+locals+' const f = '+head+'; return '+call+'; }';
+  for(const prefix of ['<int>', 'int •']) {
+    const head=prefix+' |int x| -> x + offset';
+    for(const locals of ['let offset = 2;', 'val offset = 2;', '', 'const offset = 2 + 0;',
+      'const offset = 2; const offset = 3;', 'const offset = 9223372036854775808;',
+      'const f = 2; const offset = 2;']) assert.throws(()=>compile(source(locals,head)), /error:/);
+    assert.throws(()=>compile(source('const offset = 2;',prefix+' |int offset| -> offset + offset')), {code:'E_CONST'});
+    assert.throws(()=>compile(source('const offset = 2;',prefix+' |int x| -> x + offset','other(40)')), /error:/);
+    assert.throws(()=>compile('pub fnc main():int { const offset = 2; const fnc f = '+head+'; return f(40); }'), {code:'E_CONST'});
+  }
+});
