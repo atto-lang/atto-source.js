@@ -98,9 +98,17 @@ test('match else, lazy branches, and negative validations',async()=>{
     'pub fnc f(int x): int {return match x over on 0 -> {1;} end;}',
     'pub fnc f(int x): int {return match x over on 1 -> {1;} on 1 -> {2;} on _ -> {3;} end;}',
     'pub fnc f(int x): int {return match x over on _ -> {1;} on 2 -> {2;} end;}',
-    'pub fnc f(int x): int {return match x over on _ -> {return 1;} end;}',
+    'pub fnc f(int x): int {return match x over on _ -> {return 1; return 2;} end;}',
     'pub fnc f(int x): int {return match x over on 9223372036854775808 -> {1;} on _ -> {2;} end;}'
   ])assert.throws(()=>compileProgramV2(source),/error: program v2:/,source);
+});
+test('explicit closed scalar arm return completes the arm, not the callable',async()=>{
+  const ns=await execute('pub fnc f(int x): int {return match x over on _ -> {return 1;} end;}');
+  assert.equal(ns.f(0n),1n);
+  assert.equal(ns.f(-1n),1n);
+  assert.equal(ns.f(9223372036854775807n),1n);
+  const nested=await execute('pub fnc f(int x): int {val int y = match x over on _ -> {return 1;} end; return y+41;}');
+  assert.equal(nested.f(0n),42n);
 });
 test('conditional recursive call graphs fail closed pending fuel control',()=>{
   assert.throws(()=>compileProgramV2('pub fnc f(int n): int {return match n on 0 -> {0;} on _ -> {f(n-1);} end;}'),/recursive call graph unsupported/);
