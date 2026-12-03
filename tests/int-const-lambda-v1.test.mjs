@@ -447,3 +447,41 @@ test('literal capture admission rejects mutable, unknown, duplicate and shadowed
     assert.throws(()=>compile('pub fnc main():int { const offset = 2; const fnc f = '+head+'; return f(40); }'), {code:'E_CONST'});
   }
 });
+
+test('leading scalar const calls compose with checked terminal arithmetic', async () => {
+  for (const [head, terminal, expected] of [
+    ['|int x| -> x*2;', 'f(10)+f(11)', 42n],
+    ['|x: int| -> x+2;', 'f(20)-f(3)', 17n],
+    ['|int x| -> x;', 'f(3)+f(2)*f(13)', 29n],
+    ['|int x| -> x;', 'f(100)-(f(70)-f(1))', 31n],
+    ['|| -> 21;', 'f()+f()', 42n],
+    ['|int x| -> { return x*2; };', 'f(9)+f(12)', 42n],
+  ]) {
+    const source = prefix => 'pub fnc main(): int { const f = '+prefix+' '+head+' return '+terminal+'; }';
+    const angle=source('<int>'), bullet=source('int •');
+    assert.equal(compile(angle),compile(bullet),terminal);
+    assert.equal(await guest(angle),expected,angle);
+    assert.equal(await guest(bullet),expected,bullet);
+  }
+});
+
+test('terminal callable arithmetic checks every intermediate and rejects unsupported forms', async () => {
+  const source = (head, terminal) => 'pub fnc main():int { const f = '+head+'; return '+terminal+'; }';
+  for (const prefix of ['<int>', 'int •']) {
+    const head=prefix+' |int x| -> x';
+    for(const terminal of [
+      'f(9223372036854775807)+f(1)-f(1)',
+      'f(-9223372036854775808)-f(1)',
+      'f(9223372036854775807)*f(2)'
+    ]) {
+      const code=compile(source(head,terminal));
+      const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(code));
+      assert.throws(()=>mod.main(),/E_OVERFLOW/,terminal);
+    }
+    for(const terminal of ['f(1)+other(2)','f(1)+f(true)','f(1)+f()',
+      'f(1)+f(f(2))','f(1)+f','f(1)+f(2)/f(3)','f(1)+f(2)+outside'])
+      assert.throws(()=>compile(source(head,terminal)), /error:/,terminal);
+  }
+  assert.throws(()=>compile(source('<int> |x| -> 42','f(1)+f(true)')), {code:'E_TYPE'});
+  assert.throws(()=>compile(source('|int x| (: int) -> x','f(1)+f(2)')), /error:/);
+});
