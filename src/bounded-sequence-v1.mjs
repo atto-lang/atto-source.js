@@ -28,7 +28,11 @@ function parse(source){
  const ops=[];while(!eat('return')){
   if(ops.length===32)throw BAD();
   if(eat('stdio')){need('.');need('println');need('(');need(root);const i=index();need(')');need(';');ops.push({i});}
-  else if(array&&eat(root)){const i=index();need('=');const value=num();need(';');ops.push({i,value});}
+  else if(array&&eat('Integer')){need('.');need('sort');need('(');need(root);need(')');need(';');ops.push({sort:'asc'});}
+  else if(array&&eat(root)){
+   if(eat('.')){const sort=eat('sort')?'asc':eat('sort_desc')?'desc':null;if(!sort)throw BAD();need('(');need(')');need(';');ops.push({sort});}
+   else {const i=index();need('=');const value=num();need(';');ops.push({i,value});}
+  }
   else throw BAD();
  }
  need(';');need('}');if(at!==t.length||!ops.length)throw BAD();
@@ -43,7 +47,16 @@ export function compileBoundedSequenceV1(source,{allowStdio=false}={}){
  const lines=['export function sequence_run(index,print) {',
  'if(typeof index!=="bigint" || index < -9223372036854775808n || index > 9223372036854775807n || typeof print!=="function") throw new TypeError("host ABI");'];
  cells.forEach((v,i)=>lines.push('let c'+i+'='+literal(v)+';'));
- ops.forEach(({i,value},k)=>{
+ ops.forEach(({i,value,sort},k)=>{
+  if(sort!==undefined){
+   // Fixed adjacent compare-exchanges, no array, host sort, or subtraction.
+   // Strict inversions only: equal elements never cross each other.
+   const cmp=sort==='asc'?'>':'<';
+   for(let pass=1;pass<cells.length;pass++)for(let j=0;j<cells.length-pass;j++){
+    lines.push('if(c'+j+cmp+'c'+(j+1)+'){const tmp=c'+j+';c'+j+'=c'+(j+1)+';c'+(j+1)+'=tmp;}');
+   }
+   return;
+  }
   lines.push('const i'+k+'='+(i===null?'index':literal(i))+';');
   lines.push('if(i'+k+'<0n || i'+k+'>='+cells.length+'n)return 10;');
   lines.push('switch(i'+k+'){');
