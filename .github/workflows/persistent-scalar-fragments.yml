@@ -36,6 +36,6 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y z3
           test "$(z3 -T:30 verification/formal/persistent-fragment-admission.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
-          test "$(z3 -T:30 verification/formal/persistent-consumer-fragment-admission.smt2)" = "$(printf 'unsat\\nunsat\\nunsat\\nunsat\\nunsat\\nunsat\\nsat\\nsat')"
+          test "$(z3 -T:30 verification/formal/persistent-consumer-fragment-admission.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat')"
       - name: Full repository regression
         run: npm test
