@@ -89,9 +89,14 @@ export function compileIntConstLambdaDirect(tokens) {
       });
     }
     let block = false;
-    // The five explicit result spellings all require exactly int in this
-    // bounded profile. Parentheses are not treated as casts.
-    if (take(':') || take('=>')) {
+    // Every explicit result spelling requires exactly int in this bounded
+    // profile. Grouped clauses are recognized only after the pipe head.
+    if (has('(') && tokens[i+1]?.kind === 'sym' &&
+        [':', '=>'].includes(tokens[i+1].value)) {
+      expect('(');
+      if (!take(':')) expect('=>');
+      expect('int'); expect(')'); expect('->');
+    } else if (take(':') || take('=>')) {
       expect('int'); expect('->');
     } else {
       expect('->');
