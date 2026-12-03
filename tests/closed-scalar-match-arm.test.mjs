@@ -42,8 +42,8 @@ test('sibling local scopes and skipped dynamic checked overflow',async()=>{
 test('closed arm negative controls reject before ESM',()=>{
  const wrap=body=>'pub fnc main(): int { val int x = match true over on true -> { '+body+' } on false -> { return 3; } end; return x; }';
  for(const [source,diagnostic] of [
- [wrap('val int local = 1; return false;'),/int|type/i],
- [wrap('val int local = false; return local;'),/int|type/i],
+ [wrap('val int local = 1; return false;'),/boolean value cannot be used as non-bool|expected int|int type|type mismatch/i],
+ [wrap('val int local = false; return local;'),/boolean value cannot be used as non-bool|expected int|int type|type mismatch/i],
  [wrap('val int local = 1; local;'),/return/],
  [wrap('return 1; return 2;'),/expected/],
  [wrap('let int local = 1; return local;'),/expected|unsupported/],
