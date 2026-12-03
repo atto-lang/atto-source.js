@@ -97,3 +97,12 @@ test('closed matcher cannot capture, invoke, allocate or bypass exact type admis
   }
   assert.throws(()=>compileProgramV2(source('const Pattern p = match |x| -> x eq 5;','true','p -> 42, _ -> 0')),/error:/i);
 });
+
+test('finite matcher admits exactly 64 full-width alternatives and rejects 65',async()=>{
+  const values=[...Array.from({length:62},(_,i)=>BigInt(i)), -9223372036854775808n,9223372036854775807n];
+  const def=(xs)=>'const Pattern p = match |v| -> '+xs.map(x=>'v eq '+x).join(' || ')+';';
+  const fn=(xs,x)=>def(xs)+' fnc classify(int v): int { return match<int> v over p -> 42, _ -> 17 end; } pub fnc main(): int { return classify('+x+'); }';
+  for(const x of values) assert.equal((await load(fn(values,x))).main(),42n,String(x));
+  for(const x of [-1n,62n,4294967296n]) assert.equal((await load(fn(values,x))).main(),17n,String(x));
+  for(const xs of [[...values,62n],[...values.slice(0,-1),0n]]) assert.throws(()=>compileProgramV2(fn(xs,0n)),/error:/i);
+});
