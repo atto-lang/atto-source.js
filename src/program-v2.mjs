@@ -1,4 +1,5 @@
 import {lowerContextualScalar} from './contextual-scalar-v1.mjs';
+import {selectTrapStatusProjection} from './trap-status-projection-v2.mjs';
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {validateNamedStageBody,emitNamedStage} from './closed-named-stage.mjs';
 import {lowerVerifiedQuantitySource} from './verified-quantity-source.mjs';
@@ -2519,7 +2520,7 @@ function resolveProgram(parsed) {
     switch(expr.kind){
       case 'closedNamedStage':case 'closedRecur':case 'int':case 'neg':case 'binary':case 'capture':case 'match':return 'int';
       case 'float':case 'floatNeg':case 'floatBin':case 'floatCapture':return 'float';
-      case 'trap':return expr.operandType==='bool'||expr.operandType==='trapBoolResult'?'trapBoolResult':['option<int>','trapOptionResult'].includes(expr.operandType)&&expr.mode!=='normalize'?'trapOptionResult':'trapResult';
+      case 'trap':return expr.operandType==='bool'||expr.operandType==='trapBoolResult'?'trapBoolResult':(expr.operandType==='trapOptionResult'||expr.operandType==='option<int>'&&expr.mode!=='normalize')?'trapOptionResult':'trapResult';
       case 'errorCapture':return 'error';
       case 'optionCapture':return 'option<int>';
       case 'optionBoolCapture':return 'option<bool>';
@@ -3241,7 +3242,14 @@ function emitProgram(program) {
         return '(('+v+')=>{while('+emitExpr(expr.condition,depth+1)+'){'+v+'='+emitExpr(expr.update,depth+1)+';}return '+emitExpr(expr.body,depth+1)+';})('+emitExpr(expr.init,depth+1)+')';
       }
       case 'capture':case 'floatCapture':case 'boolCapture':case 'stringCapture':case 'trapCapture':case 'trapOptionCapture':case 'trapBoolCapture':case 'optionBoolCapture':case 'optionCapture':case 'resultCapture':case 'errorCapture':return '_v'+expr.slot;
-      case 'taskMutableLocal':case 'local':case 'floatLocal':case 'boolLocal':case 'stringLocal':case 'trapLocal':case 'trapOptionLocal':case 'trapBoolLocal':case 'optionBoolLocal':case 'optionLocal':case 'resultLocal':return '((_v'+expr.slot+')=>('+emitExpr(expr.body,depth+1)+'))('+emitExpr(expr.init,depth+1)+')';
+      case 'trapLocal': {
+        // Only the exact validated single-use status shape is eligible.
+        // Retain the normal Option carrier check outside the trap catch.
+        const wantsOk=selectTrapStatusProjection(expr);
+        if(wantsOk!==null)return '((_checkoption('+emitExpr(expr.init.inner,depth+1)+').kind==='+JSON.stringify(wantsOk?'Some':'None')+')?('+emitExpr(expr.body.yes,depth+1)+'):('+emitExpr(expr.body.no,depth+1)+'))';
+        return '((_v'+expr.slot+')=>('+emitExpr(expr.body,depth+1)+'))('+emitExpr(expr.init,depth+1)+')';
+      }
+      case 'taskMutableLocal':case 'local':case 'floatLocal':case 'boolLocal':case 'stringLocal':case 'trapOptionLocal':case 'trapBoolLocal':case 'optionBoolLocal':case 'optionLocal':case 'resultLocal':return '((_v'+expr.slot+')=>('+emitExpr(expr.body,depth+1)+'))('+emitExpr(expr.init,depth+1)+')';
       // Oreslang checked signed-i64 arithmetic is not JS BigInt.asIntN
       // wrapping arithmetic. Check the computed result before returning.
       case 'i32Check':
@@ -3527,9 +3535,9 @@ function emitProgram(program) {
       ]:[]),
       'function _checkTrapResult(v){if(!_trapBrand.has(v))throw new TypeError("invalid trap Result");return v;}',
       "const _noneErrorBrand=new WeakSet();",
-      "function _noneError(){const e=Object.freeze(Object.assign(Object.create(null),{name:\"NoneError\",abiCode:131073,message:\"optional success is absent\"}));_noneErrorBrand.add(e);return e;}",
+      "function _noneError(){const e=Object.freeze(Object.assign(Object.create(null),{name:\"OptionAbsentError\",message:\"optional success is absent\"}));_noneErrorBrand.add(e);return e;}",
       "function _trapResult(k,v){const r=_tag(k,v);_trapBrand.add(r);return r;}",
-      "function _trap(thunk,t,mode){let v;try{v=thunk();}catch(e){if(!_isOrdinaryGuest(e))throw e;return _trapResult(\"Err\",e);}if(t===\"trapResult\"||t===\"trapOptionResult\"||t===\"trapBoolResult\"){if(!_trapBrand.has(v))throw new TypeError(\"invalid trap Result\");if(t!==\"trapOptionResult\"||mode!==\"normalize\"||v.kind===\"Err\")return v;v=v.value;t=\"option<int>\";}if(t===\"option<int>\"){const o=_checkoption(v);if(mode===\"normalize\")return o.kind===\"Some\"?_trapResult(\"Ok\",o.value):_trapResult(\"Err\",_noneError());return _trapResult(\"Ok\",o);}const r=t===\"int\"?_ok(v):t===\"bool\"?_tag(\"Ok\",_checkbool(v)):_checkresult(v);_trapBrand.add(r);return r;}",
+      "function _trap(thunk,t,mode){let v;try{v=thunk();}catch(e){if(!_isOrdinaryGuest(e))throw e;return _trapResult(\"Err\",e);}if(t===\"trapResult\"||t===\"trapOptionResult\"||t===\"trapBoolResult\"){if(!_trapBrand.has(v))throw new TypeError(\"invalid trap Result\");return v;}if(t===\"option<int>\"){const o=_checkoption(v);if(mode===\"normalize\")return o.kind===\"Some\"?_trapResult(\"Ok\",o.value):_trapResult(\"Err\",_noneError());return _trapResult(\"Ok\",o);}const r=t===\"int\"?_ok(v):t===\"bool\"?_tag(\"Ok\",_checkbool(v)):_checkresult(v);_trapBrand.add(r);return r;}",
       'function _trapMethod(m,result,option){if(!_trapBrand.has(result))throw new TypeError("invalid trap Result");if(m==="is_ok")return result.kind==="Ok";if(m==="is_err")return result.kind==="Err";if(m==="unwrap"&&result.kind==="Ok")return option==="bool"?_checkbool(result.value):option?_checkoption(result.value):_check(result.value);if(m==="unwrap"){const e=new Error("cannot unwrap Err",{cause:result.value});Object.defineProperty(e,"name",{value:"ResultUnwrapError"});_checkedUnwrapBrand.add(e);throw Object.freeze(e);}throw new TypeError("invalid trap Result method");}'
   );
   (program.classes??[]).forEach((cls,classIndex)=>{
