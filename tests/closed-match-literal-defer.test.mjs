@@ -57,8 +57,7 @@ test('LIFO scope and independent calls',async()=>{
 });
 test('ordinary throw unwinds only registered cleanup, not later actions',async()=>{
  const ns=await load(`fnc fail(): int { throw new Error("failure"); }
- pub fnc main(): int {
- try {
+ fnc work(): int {
  val int x = match true over on true -> {
    defer stdio.stdout.write("A");
    val int y = match true over on true -> { defer stdio.stdout.write("B"); return fail(); } on false -> 0 end;
@@ -66,7 +65,9 @@ test('ordinary throw unwinds only registered cleanup, not later actions',async()
    return y;
  } on false -> 0 end;
  return x;
- } catch (Error e) { stdio.stdout.write("C"); return 42; }
+ }
+ pub fnc main(): int {
+ try { return work(); } catch (Error e) { stdio.stdout.write("C"); return 42; }
  }`);
  let trace='';assert.equal(ns.main(s=>{trace+=s;}),42n);assert.equal(trace,'BAC');
 });
@@ -79,6 +80,9 @@ test('source, serialized IR and runtime require explicit stdout authority',async
  const ns=await load(source);
  assert.throws(()=>ns.main(),/explicit stdout capability/);
  assert.throws(()=>ns.main(()=>true),/stdout capability failed/);
+});
+test('protected branch-local declaration remains explicitly unsupported',()=>{
+ assert.throws(()=>compileProgramV2('pub fnc main(): int { try { val int x = 1; return x; } catch (Error e) { return 2; } }',opts),/LOCAL_BRANCH_SCOPE_UNSUPPORTED/);
 });
 test('unsupported cleanup and excessive registrations reject before emission',()=>{
  const wrap=body=>'pub fnc main(): int { val int x = match true over on true -> { '+body+' } on false -> { return 3; } end; return x; }';
