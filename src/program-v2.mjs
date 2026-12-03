@@ -2269,6 +2269,9 @@ class Parser {
     return this.combinePatterns(parts);
   }
   patternArray(depth) {
+    return this.combinePatterns(this.patternArrayElements(depth));
+  }
+  patternArrayElements(depth) {
     if(depth>32)fail('compile-time pattern nesting limit',this.peek());
     this.expect('[');
     const parts=[];
@@ -2278,7 +2281,7 @@ class Parser {
       parts.push(this.patternDescriptor(depth+1));
     } while(this.eat(',')&&this.peek().value!==']');
     this.expect(']');
-    return this.combinePatterns(parts);
+    return parts;
   }
   patternMembership(depth) {
     if(depth>32)fail('compile-time pattern nesting limit',this.peek());
@@ -2301,12 +2304,32 @@ class Parser {
     if(this.eat('false'))return false;
     return this.integer(this.eat('-'));
   }
+  // Closed matcher profile: one lexical int subject, finite equality union.
+  // No function lookup, captures, effects, runtime allocation or hidden calls.
+  closedMatcherPattern() {
+    this.expect('|');
+    const at=this.peek(),name=this.name();
+    if(GENERATOR_RESERVED.has(name)||this.patternConstants.has(name)||this.patternTypeAliases.has(name)||name==='_')
+      fail('reserved or shadowed matcher parameter',at);
+    this.expect('|');this.expect('->');
+    const parts=[];
+    do {
+      if(parts.length>=64)fail('matcher alternatives exceed 64',this.peek());
+      const subject=this.peek();
+      if(subject.kind!=='id'||subject.value!==name)fail('matcher must compare its own subject',subject);
+      this.i++;
+      if(!this.eat('eq')&&!this.eat('=='))fail('matcher requires exact integer equality',this.peek());
+      parts.push({values:[this.integer(this.eat('-'))],types:[]});
+    } while(this.eat('or'));
+    return this.combinePatterns(parts);
+  }
   patternDescriptor(depth=0) {
     if(depth>32)fail('compile-time pattern nesting limit',this.peek());
     if(this.eat('on')){
       if(this.patternConstants.has(this.peek().value))return this.patternRef(false);
       return {values:[this.patternLiteral()],types:[]};
     }
+    if(this.eat('match'))return this.closedMatcherPattern();
     if(this.eat('is'))return this.patternTypeList();
     if(this.eat('in'))return this.patternMembership(depth+1);
     return this.patternRef(false);
@@ -2320,10 +2343,25 @@ class Parser {
       fail('duplicate or reserved compile-time Pattern name',this.tokens[index]);
     if(this.patternConstants.size>=128)fail('compile-time Pattern declaration limit',this.peek());
     this.expect('=');
-    const pattern=array?this.patternArray(0):this.patternDescriptor();
+    const elements=array?this.patternArrayElements(0):null;
+    const pattern=array?this.combinePatterns(elements):this.patternDescriptor();
     this.expect(';');
     this.patternUses.add(index);
-    this.patternConstants.set(name,{array,pattern});
+    this.patternConstants.set(name,{array,pattern,elements});
+  }
+  directPatternRef() {
+    const at=this.peek(),entry=this.patternConstants.get(at.value);
+    if(at.kind!=='id'||!entry)fail('unknown compile-time Pattern',at);
+    if(this.tokens[this.i+1]?.value!=='[')return this.patternRef(false);
+    if(!entry.array||!Array.isArray(entry.elements))fail('index requires Pattern[]',at);
+    this.patternUses.add(this.i++);
+    this.expect('[');
+    const indexToken=this.peek();
+    // Parse bounded literal with exact integer semantics before host conversion.
+    const index=BigInt(this.integer());
+    this.expect(']');
+    if(index<0n||index>=BigInt(entry.elements.length))fail('Pattern index out of bounds',indexToken);
+    return entry.elements[Number(index)];
   }
   scalarPatternArm(pattern) {
     if(pattern.values.some(v=>typeof v==='boolean')) {
@@ -2362,14 +2400,18 @@ class Parser {
         const resolved=this.scalarPatternArm(this.patternDescriptor());
         tag=resolved.tag;value=resolved.value;resolvedTypeWildcard=tag==='wildcard';
       } else {
-        this.expect('on');
+        const prefixed=this.eat('on');
         const at=this.peek();
+        const bare=hasOver&&(this.patternConstants.has(at.value)||['_','Some','None','Ok','Err'].includes(at.value));
+        if(!prefixed&&!bare)fail("expected 'on' or a closed direct Pattern arm",at);
+        if(!prefixed&&this.patternConstants.has(at.value)&&['Some','None','Ok','Err'].includes(at.value))
+          fail('ambiguous stored Pattern and ADT constructor name',at);
         if(this.eat('default'))
           fail("match fallback must use 'default ->' without 'on'",at);
         if(this.patternConstants.has(at.value)){
           if(family==='adt')fail('cannot mix scalar and ADT patterns',at);
           family='int';
-          const resolved=this.scalarPatternArm(this.patternRef(false));
+          const resolved=this.scalarPatternArm(prefixed?this.patternRef(false):this.directPatternRef());
           tag=resolved.tag;value=resolved.value;resolvedTypeWildcard=tag==='wildcard';
         } else if(this.eat('_')){
           if(family==='adt')fail('ADT match forbids wildcard');
@@ -2381,9 +2423,10 @@ class Parser {
             if(this.peek().value==='(')fail('None has no payload',this.peek());
           } else {
             this.expect('(');
-            if(tag==='Err'&&this.eat(')'))bind=null;
+            if(this.eat(')'))bind=null;
+            else if(this.eat('_')){this.expect(')');bind=null;}
             else {bind=this.name();this.expect(')');}
-            if(bind==='_'||['None','Some','Ok','Err'].includes(bind))
+            if(['None','Some','Ok','Err'].includes(bind))
               fail('unsupported ADT payload binding name',at);
           }
         } else {
