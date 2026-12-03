@@ -590,11 +590,30 @@ export function compile(source) {
         if (tokens[j].kind !== 'sym' || tokens[j].value !== '|') continue;
         const a = tokens[j + 1]?.value, b = tokens[j + 2]?.value;
         const c = tokens[j + 3]?.value, d = tokens[j + 4]?.value;
-        return ((a === ':' || a === '=>') && b === 'int') ||
+        const leading = ((a === ':' || a === '=>') && b === 'int') ||
           (a === '(' && (b === ':' || b === '=>') && c === 'int' && d === ')') ||
           (a === '->' && ((b === 'int' && c === '{') ||
             (b === '<' && c === 'int' && d === '>') ||
             (b === '(' && c === 'int' && d === ')')));
+        if (leading || a !== '->') return leading;
+        // Only inspect the bounded body of this declaration, never a
+        // subsequent statement. Dispatch is a hint; the emitter validates
+        // every token and rejects captures, duplicate contracts and bad types.
+        let k = j + 2;
+        const bound = Math.min(k + 24, tokens.length);
+        if (tokens[k]?.kind === 'sym' && tokens[k]?.value === '{') {
+          k++;
+          while (k < bound && tokens[k]?.value !== ';' &&
+                 tokens[k]?.value !== '}' && tokens[k]?.value !== '{') k++;
+          if (tokens[k]?.value !== ';' || tokens[k+1]?.value !== '}') return false;
+          k += 2;
+        } else {
+          while (k < bound && !['as',';','{','}'].includes(tokens[k]?.value)) k++;
+        }
+        return k < bound && tokens[k]?.kind === 'id' && tokens[k]?.value === 'as' &&
+          tokens[k+1]?.kind === 'sym' && tokens[k+1]?.value === '<' &&
+          tokens[k+2]?.kind === 'id' && tokens[k+2]?.value === 'int' &&
+          tokens[k+3]?.kind === 'sym' && tokens[k+3]?.value === '>';
       }
       return false;
     });
