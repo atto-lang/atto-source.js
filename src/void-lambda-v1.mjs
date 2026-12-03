@@ -89,6 +89,7 @@ export function compileVoidLambdaDirect(tokens) {
     } while (take(','));
   }
   expect('|');
+  let declared = true;
   if (is('(') && tokens[i+1]?.kind === 'sym' &&
       [':', '=>'].includes(tokens[i+1].value)) {
     expect('(');
@@ -99,14 +100,22 @@ export function compileVoidLambdaDirect(tokens) {
     expect('->');
   } else {
     expect('->');
-    take('void');
+    declared = take('void');
   }
   expect('{');
   expect('return');
   if (!is(';')) fail('void lambda must not return a value', peek(), 'E_TYPE');
   expect(';');
-  const bodyClose = peek();
+  let bodyClose = peek();
   expect('}');
+  if (take('as')) {
+    if (declared) fail('duplicate lambda result annotation', peek(), 'E_SYNTAX');
+    expect('<');
+    if (!take('void')) fail('void lambda result must be void', peek(), 'E_TYPE');
+    bodyClose = peek();
+    expect('>');
+    if (is('as')) fail('duplicate lambda result annotation', peek(), 'E_SYNTAX');
+  }
   const hasSemicolon = take(';');
   if (!hasSemicolon && peek().line <= bodyClose.line)
     fail('lambda binding requires a semicolon or newline');
