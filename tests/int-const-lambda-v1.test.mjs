@@ -485,3 +485,29 @@ test('terminal callable arithmetic checks every intermediate and rejects unsuppo
   assert.throws(()=>compile(source('<int> |x| -> 42','f(1)+f(true)')), {code:'E_TYPE'});
   assert.throws(()=>compile(source('|int x| (: int) -> x','f(1)+f(2)')), /error:/);
 });
+
+test('leading prefix computed arguments preserve checked value, order and exact i64 limits', async () => {
+  const source = (prefix,head,call) => 'pub fnc main(): int { const f = '+prefix+' '+head+'; return '+call+'; }';
+  for (const [head,call,expected] of [
+    ['|int x,int y| -> x-y','f(3*7,1+3)',17n],
+    ['|int x,int y| -> x-y','f(1+3,3*7)',-17n],
+    ['|int x| -> x','f(-9223372036854775808)',-(1n<<63n)],
+    ['|int x| -> x+1','f(9223372036854775806)',(1n<<63n)-1n],
+    ['|int x| -> x','f((3+2)*13)',65n],
+    ['|int x| -> x','f(10+11)+f(3*7)',42n]
+  ]) {
+    const angle=source('<int>',head,call), bullet=source('int •',head,call);
+    assert.equal(compile(angle),compile(bullet),call);
+    assert.equal(await guest(angle),expected,angle);
+    assert.equal(await guest(bullet),expected,bullet);
+  }
+  for (const prefix of ['<int>','int •']) {
+    for (const call of ['f(42,9223372036854775807+1)','f(42,(9223372036854775807+1)-1)','f(42,-9223372036854775808-1)']) {
+      const code=compile(source(prefix,'|int x,int y| -> x',call));
+      const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(code));
+      assert.throws(()=>mod.main(),/E_OVERFLOW/,call);
+    }
+    for (const call of ['f(42,true)','f(42,1/0)','f(42,other(1))','f(42,1+true)','f(42)'])
+      assert.throws(()=>compile(source(prefix,'|int x,int y| -> x',call)),/error:/,call);
+  }
+});
