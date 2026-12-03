@@ -41,7 +41,7 @@ test('named patterns reject overlap, gaps, cycles, arity, dynamic inputs and esc
     src('define enum P as A -> P.B B -> P.A end','P.A -> 42, _ -> 0'),
     src('define enum P as A -> P.A end','P.A -> 42, _ -> 0'),
     src('define enum P as A -> on 5 A -> on 7 end','P.A -> 42, _ -> 0'),
-    src('define enum P as A -> on > 0 end','P.A -> 42, _ -> 0'),
+    src('define enum P as A -> on > x end','P.A -> 42, _ -> 0'),
     src('define enum P as A -> on _ end','P.A -> 42, _ -> 0'),
     src('define enum P as A -> on 9223372036854775808 end','P.A -> 42, _ -> 0'),
     defs+' pub fnc main(): int { return P.Five; }',

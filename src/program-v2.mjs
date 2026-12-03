@@ -2292,17 +2292,25 @@ class Parser {
         if(GENERATOR_RESERVED.has(parameter)||parameter===name)fail('invalid pattern input parameter',at);
       }
       this.expect('->');
-      let value=null;
+      let value=null,interval=null;
       if(parameter!==null){
         this.expect('on');this.expect(parameter);
       }else if(this.eat('on')){
-        value=this.integer(this.eat('-'));
+        const op=this.peek().value;
+        if(['<','<=','>','>='].includes(op)){
+          this.i++;
+          const n=BigInt(this.integer(this.eat('-')));
+          interval=op==='<'?[MIN,n-1n]:op==='<='?[MIN,n]:op==='>'?[n+1n,MAX]:[n,MAX];
+        }else{
+          value=this.integer(this.eat('-'));
+          if(this.eat('.')){this.expect('.');interval=[BigInt(value),BigInt(this.integer(this.eat('-')))];value=null;}
+        }
       }else{
         // Only a previously admitted closed member can be an alias;
         // cycles, forward edges and parameterized aliases fail closed.
-        value=this.namedPatternEnumRef(false).values[0];
+        const alias=this.namedPatternEnumRef(false);value=alias.values[0]??null;interval=alias.interval??null;
       }
-      members.set(member,{parameter:parameter!==null,value});
+      members.set(member,{parameter:parameter!==null,value,interval});
       this.eat(';');
     }
     if(!members.size)fail('empty named pattern enum',this.peek());
@@ -2319,7 +2327,7 @@ class Parser {
       if(!allowParameter)fail('parameterized named pattern aliases unsupported',at);
       this.expect('(');value=this.integer(this.eat('-'));this.expect(')');
     }else if(this.peek().value==='(')fail('closed named pattern member takes no arguments',at);
-    return {values:[value],types:[]};
+    return entry.interval?{values:[],types:[],interval:entry.interval}:{values:[value],types:[]};
   }
   directPatternRef() {
     const at=this.peek(),entry=this.patternConstants.get(at.value);
@@ -2346,6 +2354,43 @@ class Parser {
     if(pattern.values.length)return {tag:'membership',value:pattern.values};
     fail('pattern set does not cover admitted int subject',this.peek());
   }
+  // Restricted typed range slice: exact signed i64, disjoint ordinary arms,
+  // no guards or mixed membership/type descriptors. Sort a detached list;
+  // never change the source order of emitted comparisons or arm bodies.
+  lowerNamedRangeMatch(subject,arms,slot,typed) {
+    if(!typed||arms.length>64)fail('named range match requires match<int> and at most 64 arms');
+    const ranges=[];let fallback=false;
+    for(const [i,arm] of arms.entries()){
+      if(arm.guardFalse||arm.resolvedTypeWildcard)fail('guarded/type pattern mixed with named ranges unsupported');
+      if(arm.tag==='wildcard'){if(i!==arms.length-1)fail('named range fallback must be final');fallback=true;continue;}
+      if(arm.tag!=='range'&&(arm.tag!=='integer'||typeof arm.value!=='string'))fail('named range match requires exact integer arms');
+      const [lo,hi]=arm.interval??[BigInt(arm.value),BigInt(arm.value)];
+      if(lo<MIN||hi>MAX||lo>hi)fail('unreachable empty named range arm');
+      ranges.push([lo,hi]);
+    }
+    const sorted=[...ranges].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+    let next=MIN,gap=null,previous=null;
+    for(const [lo,hi] of sorted){
+      if(previous!==null&&lo<=previous)fail('overlapping named range match at '+lo);
+      if(gap===null&&lo>next)gap=next;
+      next=hi+1n;previous=hi;
+    }
+    if(gap===null&&next<=MAX)gap=next;
+    if(!fallback&&gap!==null)fail('non-exhaustive named range match; uncovered value '+gap);
+    if(fallback&&gap===null)fail('unreachable wildcard after complete named range coverage');
+    const subjectRef=()=>({kind:'variable',name:slot});
+    const lit=n=>({kind:'int',value:n.toString()});
+    const cmp=(op,n)=>({kind:'compare',op,left:subjectRef(),right:lit(n)});
+    // All branch results are independently int-checked via typed locals.
+    const typedBody=(body,i)=>({kind:'local',name:slot+':result:'+i,localType:'int',init:body,body:{kind:'variable',name:slot+':result:'+i}});
+    let body=typedBody(arms.at(-1).body,arms.length-1);
+    for(let i=arms.length-2;i>=0;i--){
+      const a=arms[i],[lo,hi]=a.interval??[BigInt(a.value),BigInt(a.value)];
+      const condition=lo===hi?cmp('==',lo):{kind:'if',condition:cmp('>=',lo),yes:cmp('<=',hi),no:{kind:'bool',value:false}};
+      body={kind:'if',condition,yes:typedBody(a.body,i),no:body};
+    }
+    return {kind:'local',name:slot,localType:'int',init:subject,body};
+  }
   matchExpression(injectedSubject=null) {
     // A typed scalar match is a canonical source form, not a new
     // dynamically-dispatched container or unchecked JS pattern primitive.
@@ -2357,10 +2402,11 @@ class Parser {
     if(typed&&!hasOver)fail('typed scalar match requires over',this.peek());
     const braced=this.eat('{');
     const arms=[],seen=new Set();
+    const intervalSlot='@pattern-range:'+this.i;
     let family=null,wildcard=false,namedPatternSeen=false,namedProfileOverlap=false;
     const ended=()=>braced?this.peek().value==='}':this.peek().value==='end';
     while(!ended()&&this.peek().kind!=='eof') {
-      let tag=null, bind=null, value=null, resolvedTypeWildcard=false, guardFalse=false;
+      let tag=null, bind=null, value=null, interval=null, resolvedTypeWildcard=false, guardFalse=false;
       const canonicalDefault=this.eat('default');
       const legacyElse=!canonicalDefault&&this.eat('else');
       if(canonicalDefault||legacyElse) {
@@ -2384,8 +2430,9 @@ class Parser {
           if(prefixed||!hasOver||family==='adt')fail('named scalar pattern requires a bare qualified arm',at);
           family='int';
           namedPatternSeen=true;
-          const resolved=this.scalarPatternArm(this.namedPatternEnumRef());
-          tag=resolved.tag;value=resolved.value;
+          const descriptor=this.namedPatternEnumRef();
+          if(descriptor.interval){tag='range';interval=descriptor.interval;}
+          else{const resolved=this.scalarPatternArm(descriptor);tag=resolved.tag;value=resolved.value;}
         } else if(this.patternConstants.has(at.value)){
           if(family==='adt')fail('cannot mix scalar and ADT patterns',at);
           family='int';
@@ -2438,7 +2485,7 @@ class Parser {
         value=value.filter(item=>!seen.has('int:'+item));
         if(!value.length)fail('unreachable membership arm');
         for(const item of value)seen.add('int:'+item);
-      } else {
+      } else if(tag!=='range') {
         const key=tag==='integer'?'int:'+value:tag;
         if(seen.has(key))fail('duplicate match pattern '+key);
         seen.add(key);
@@ -2497,7 +2544,7 @@ class Parser {
       const separated=this.eat(',');
       if(!block&&!separated&&!ended()&&!['on','in','is','default','else'].includes(this.peek().value))
         fail('expected match arm boundary',this.peek());
-      arms.push({tag,bind,value,body,...(guardFalse?{guardFalse:true}:{})});
+      arms.push({tag,bind,value,body,interval,resolvedTypeWildcard,...(guardFalse?{guardFalse:true}:{})});
       if(arms.length>256)fail('match arm limit');
     }
     this.expect(braced?'}':'end');
@@ -2513,6 +2560,7 @@ class Parser {
         typed,subject,arms:arms.map(arm=>({tag:arm.tag,bind:arm.bind,body:arm.body}))};
     }
     if(namedPatternSeen&&namedProfileOverlap)fail('overlapping ordinary named pattern enum match');
+    if(arms.some(a=>a.tag==='range'))return this.lowerNamedRangeMatch(subject,arms,intervalSlot,typed);
     const literals=arms.flatMap(arm=>arm.value===null?[]:Array.isArray(arm.value)?arm.value:[arm.value]);
     const boolDomain=literals.some(v=>typeof v==='boolean');
     if(boolDomain&&literals.some(v=>typeof v!=='boolean'))fail('mixed scalar match domains');
