@@ -53,7 +53,8 @@
     "./scheduled-unwind-compiler": "./src/scheduled-unwind-compiler.mjs",
     "./scheduled-unwind-runtime": "./src/scheduled-unwind-runtime.mjs",
     "./core-static-link": "./src/core-static-link.mjs",
-    "./atto-scalar-v1": "./src/atto-scalar-v1.mjs"
+    "./atto-scalar-v1": "./src/atto-scalar-v1.mjs",
+    "./bounded-sequence-v1": "./src/bounded-sequence-v1.mjs"
   },
   "bin": {
     "oreslang-jsc": "./bin/oreslang-jsc.mjs"
