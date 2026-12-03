@@ -2396,15 +2396,29 @@ class Parser {
       if(this.peek().kind==='eof'||members.size>=64)fail('unterminated or oversized named pattern enum',this.peek());
       const at=this.peek(),member=this.name();
       if(members.has(member)||GENERATOR_RESERVED.has(member)||member===name)fail('duplicate or reserved named pattern member',at);
-      let parameter=null;
+      const parameters=[];
       if(this.eat('(')){
-        this.expect('int');parameter=this.name();this.expect(')');
-        if(GENERATOR_RESERVED.has(parameter)||parameter===name)fail('invalid pattern input parameter',at);
+        do {
+          this.expect('int');const p=this.name();
+          if(parameters.length>=2||parameters.includes(p)||GENERATOR_RESERVED.has(p)||p===name||p===member)
+            fail('invalid or excessive pattern input parameter',at);
+          parameters.push(p);
+        } while(this.eat(','));
+        this.expect(')');
       }
       this.expect('->');
-      let value=null,interval=null;
-      if(parameter!==null){
-        this.expect('on');this.expect(parameter);
+      let value=null,interval=null,template=null;
+      if(parameters.length){
+        this.expect('on');
+        if(parameters.length===2){
+          this.expect(parameters[0]);this.expect('.');this.expect('.');this.expect(parameters[1]);
+          template='between';
+        }else{
+          const op=this.peek().value;
+          if(['<','<=','>','>='].includes(op)){this.i++;template=op;}
+          else template='eq';
+          this.expect(parameters[0]);
+        }
       }else if(this.eat('on')){
         const op=this.peek().value;
         if(['<','<=','>','>='].includes(op)){
@@ -2420,7 +2434,7 @@ class Parser {
         // cycles, forward edges and parameterized aliases fail closed.
         const alias=this.namedPatternEnumRef(false);value=alias.values[0]??null;interval=alias.interval??null;
       }
-      members.set(member,{parameter:parameter!==null,value,interval});
+      members.set(member,{parameters:parameters.length,template,value,interval});
       this.eat(';');
     }
     if(!members.size)fail('empty named pattern enum',this.peek());
@@ -2433,9 +2447,18 @@ class Parser {
     const member=this.name(),entry=members.get(member);
     if(!entry)fail('unknown or forward/cyclic named pattern member',at);
     let value=entry.value;
-    if(entry.parameter){
+    if(entry.parameters){
       if(!allowParameter)fail('parameterized named pattern aliases unsupported',at);
-      this.expect('(');value=this.integer(this.eat('-'));this.expect(')');
+      this.expect('(');
+      value=this.integer(this.eat('-'));
+      let second=null;
+      if(entry.parameters===2){this.expect(',');second=this.integer(this.eat('-'));}
+      this.expect(')');
+      const n=BigInt(value),op=entry.template;
+      if(op!=='eq'){
+        const interval=op==='between'?[n,BigInt(second)]:op==='<'?[MIN,n-1n]:op==='<='?[MIN,n]:op==='>'?[n+1n,MAX]:[n,MAX];
+        return {values:[],types:[],interval};
+      }
     }else if(this.peek().value==='(')fail('closed named pattern member takes no arguments',at);
     return entry.interval?{values:[],types:[],interval:entry.interval}:{values:[value],types:[]};
   }
