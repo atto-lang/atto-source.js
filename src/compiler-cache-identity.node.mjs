@@ -8,7 +8,7 @@ export const SCALAR_CACHE_FILES=Object.freeze([
  'entry-metering-v1.mjs','ir-data-snapshot.mjs',
  'compiler-cache-envelope.node.mjs','compiler-artifact-store.node.mjs',
  'compiler-cache-identity.node.mjs','compile-cached-scalar-unit.node.mjs',
- 'compiler-fragment-cache.node.mjs','parity-json-strict.mjs'
+ 'compiler-fragment-cache.node.mjs','parity-json-strict.mjs','scalar-incremental-plan.mjs','incremental-decl-id.mjs','incremental-declaration-id.mjs'
 ].sort());
 export const GRAPH_CACHE_FILES=Object.freeze([
  ...SCALAR_CACHE_FILES,'build-scalar-graph.node.mjs','build-cached-scalar-graph.node.mjs',

@@ -2,10 +2,14 @@
 // bypass source/IR validation. Module-local declaration names are semantic
 // identities in this no-overload profile, NOT general Atto stable IDs.
 import {compileToIR} from './compiler.mjs';
+import {validateScalarIR} from './scalar-ir.mjs';
+import {canonicalDeclId} from './incremental-decl-id.mjs';
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const sorted=s=>[...s].sort();
 function describe(source){
- const {functions}=compileToIR(source);
+ return describeIR(compileToIR(source));
+}
+function describeIR({functions}){
  const reverse=new Map(functions.map(f=>[f.name,new Set()]));
  const byName=new Map();
  for(const [slot,f] of functions.entries()){
@@ -65,4 +69,30 @@ export function planScalarSourceChanges(previous,current){
  return Object.freeze({added:freeze(added),removed:freeze(removed),interfaceChanged:freeze(interfaceChanged),
    bodyChanged:freeze(bodyChanged),slotChanged:freeze(slotChanged),fragmentChanged:freeze(fragmentChanged),
    interfaceImpact:Object.freeze(interfaceImpact),behaviorImpact:Object.freeze(behaviorImpact),reverseDependencies});
+}
+
+/** Fully checked closed scalar source, with caller-supplied resolved package
+ * instance and logical file. No namespace parser or import resolver claim.
+ * Canonical bytes are the identity; numeric slots are diagnostic only.
+ * This is evidence, never a cache authorization or skip-check mechanism.
+ */
+export function describeQualifiedScalarSource(source,packageInstance,logicalFile){
+ return describeQualifiedScalarIR(compileToIR(source),packageInstance,logicalFile);
+}
+// Accept only checked, canonical IR; never trust caller-provided semantic evidence.
+export function describeQualifiedScalarIR(input,packageInstance,logicalFile){
+ const {byName}=describeIR(validateScalarIR(input));
+ const ids=new Map();
+ for(const name of byName.keys()){
+   const bytes=canonicalDeclId({package_instance:packageInstance,scope_kind:'file',
+     scope:logicalFile,enclosing:[],kind:'function',name,overload:[]});
+   ids.set(name,Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join(''));
+ }
+ const declarations=sorted(byName.keys()).map(name=>{
+   const f=byName.get(name);
+   return {id:ids.get(name),name,signature:f.signature,
+     semanticBody:f.semanticBody,dependencies:sorted([...f.calls].map(target=>ids.get(target)))};
+ });
+ declarations.sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+ return {format:'atto.scalar.qualified-declarations.v1',declarations};
 }
