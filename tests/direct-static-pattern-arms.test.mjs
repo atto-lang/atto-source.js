@@ -1,0 +1,90 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {compileProgramV2,compileToProgramIRV2,compileProgramIRV2} from '../src/program-v2.mjs';
+import {validateProgramIRV2} from '../src/program-ir-v2.mjs';
+const source=(defs,subject,arms)=>defs+' pub fnc main(): int { return match<int> '+subject+' over '+arms+' end; }';
+const load=async src=>{
+  const ir=compileToProgramIRV2(src);
+  const checked=validateProgramIRV2(JSON.parse(JSON.stringify(ir)));
+  assert.deepEqual(checked,ir);
+  const esm=compileProgramIRV2(checked);
+  assert.equal(esm,compileProgramV2(src));
+  return import('data:text/javascript;charset=utf-8,'+encodeURIComponent(esm));
+};
+test('ordered direct static descriptor arms preserve element and nested membership identity',async()=>{
+  const cases=[
+    source('const Pattern[] ps = [on 5,on 7];','7','ps[0] -> 0, ps[1] -> 42, _ -> 0'),
+    source('const Pattern[] ps = [on 7,on 5];','7','ps[0] -> 42, ps[1] -> 0, _ -> 0'),
+    source('const Pattern p = on 5;','5','p -> 42, _ -> 0'),
+    source('const Pattern[] ps = [in [2,3],on 7];','3','ps[0] -> 42, ps[1] -> 0, _ -> 0'),
+    source('const Pattern[] ps = [on 5,is int];','7','ps[1] -> 42'),
+    source('const Pattern[] ps = [on 5,on 7];','7','in ps -> 42, _ -> 0'),
+    source('const Pattern p = on 5;','5','on p -> 42, on _ -> 0'),
+  ];
+  for(const src of cases) assert.equal((await load(src)).main(),42n,src);
+});
+test('invalid direct descriptor forms fail before ESM emission',()=>{
+  const cases=[
+    source('const Pattern[] ps = [on 5,on 7];','5','ps[2] -> 42, _ -> 0'),
+    source('const Pattern[] ps = [on 5];','5','ps[-1] -> 42, _ -> 0'),
+    source('const Pattern[] ps = [on 5];','5','ps[9223372036854775808] -> 42, _ -> 0'),
+    source('const Pattern[] ps = [on 5];','5','ps[0+0] -> 42, _ -> 0'),
+    source('const Pattern[] ps = [on 5];','5','ps[i] -> 42, _ -> 0'),
+    source('const Pattern p = on 5;','5','p[0] -> 42, _ -> 0'),
+    source('const Pattern[] ps = [on 5];','5','ps -> 42, _ -> 0'),
+    source('','5','missing -> 42, _ -> 0'),
+    source('','5','5 -> 42, _ -> 0'),
+    source('const Pattern[] ps = [on 5,on 7];','5','ps[0] -> 42, ps[0] -> 0, _ -> 0'),
+    'const Pattern[] ps = [on 5]; pub fnc main(): int { return ps[0]; }',
+    'const Pattern[] ps = [on 5]; pub fnc main(): int { val int ps = 5; return match<int> 5 over ps[0] -> 42, _ -> 0 end; }'
+  ];
+  for(const src of cases) assert.throws(()=>compileProgramV2(src),/error:/i,src);
+});
+test('bare named Option and Result variants reuse checked tagged IR',async()=>{
+  for(const src of [
+    'fnc pick(Option<int> x): int { return match<int> x over Some(n) -> n, None -> 0 end; } pub fnc main(): int { return pick(Option.some(42)); }',
+    'fnc pick(Result<int,int> x): int { return match<int> x over Ok(n) -> n, Err(e) -> e end; } pub fnc main(): int { return pick(Result.err(42)); }'
+  ])assert.equal((await load(src)).main(),42n);
+});
+
+test('bare and legacy ADT discard have no capture slot and execute real ESM',async()=>{
+  for(const [type,ctor,arms] of [
+    ['Option<int>','Option.some(42)','Some() -> 42, None -> 0'],
+    ['Option<int>','Option.some(42)','Some(_) -> 42, None -> 0'],
+    ['Option<int>','Option.none()','Some() -> 0, None -> 42'],
+    ['Result<int,int>','Result.ok(42)','Ok() -> 42, Err(_) -> 0'],
+    ['Result<int,int>','Result.err(42)','Ok(_) -> 0, Err() -> 42'],
+    ['Option<int>','Option.some(42)','on Some() -> 42, on None -> 0']
+  ]){
+    const src='fnc pick('+type+' x): int { return match<int> x over '+arms+' end; } pub fnc main(): int { return pick('+ctor+'); }';
+    const ir=compileToProgramIRV2(src);
+    const body=ir.functions.find(f=>f.body?.kind==='adtMatch').body;
+    assert.ok(body.arms.every(a=>a.slot===null),src);
+    const esm=compileProgramIRV2(validateProgramIRV2(JSON.parse(JSON.stringify(ir))));
+    assert.doesNotMatch(esm,/const _v\d+=_subject\.value/);
+    assert.equal((await load(src)).main(),42n,src);
+  }
+});
+test('discard cannot grant capture authority or relax constructor arity',()=>{
+  for(const src of [
+    'fnc pick(Option<int> x): int { return match<int> x over Some() -> n, None -> 0 end; } pub fnc main(): int { return pick(Option.some(42)); }',
+    'fnc pick(Option<int> x): int { return match<int> x over Some(_) -> _, None -> 0 end; } pub fnc main(): int { return pick(Option.some(42)); }',
+    'fnc pick(Option<int> x): int { return match<int> x over Some() -> 42, None() -> 0 end; } pub fnc main(): int { return pick(Option.some(42)); }',
+    'fnc pick(Option<int> x): int { return match<int> x over Some() -> 42, Some(_) -> 0, None -> 0 end; } pub fnc main(): int { return pick(Option.some(42)); }',
+    'fnc pick(Option<int> x): int { return match<int> x over Some() -> 42, None -> 0 end; } pub fnc main(): int { return pick(Option.some()); }'
+  ])assert.throws(()=>compileProgramV2(src),/error:/i,src);
+  const ir=compileToProgramIRV2('fnc pick(Option<int> x): int { return match<int> x over Some() -> 42, None -> 0 end; } pub fnc main(): int { return pick(Option.some(42)); }');
+  const forged=JSON.parse(JSON.stringify(ir));
+  const body=forged.functions.find(f=>f.body?.kind==='adtMatch').body;
+  body.arms[0].body={kind:'capture',slot:0};
+  assert.throws(()=>compileProgramIRV2(forged),/error: program IR:/);
+  const forgedNone=JSON.parse(JSON.stringify(ir));
+  forgedNone.functions.find(f=>f.body?.kind==='adtMatch').body.arms[1].slot=0;
+  assert.throws(()=>compileProgramIRV2(forgedNone),/error: program IR:/);
+});
+
+// Cross-backend candidate: exact i64 equality and semantic coverage of distinct slots.
+test('direct descriptors retain i64 width and prove coverage by predicate, not slot identity',async()=>{
+  for(const src of ["const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967297); }","const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(1); }"]) assert.equal((await load(src)).main(),42n,src);
+  for(const src of ["const Pattern[] ps = [on 5,on 5]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(5); }","const Pattern[] ps = [on 5,on 7]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0 end; } pub fnc main(): int { return classify(5); }"]) assert.throws(()=>compileProgramV2(src),/error:/i,src);
+});
