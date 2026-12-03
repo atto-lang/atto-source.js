@@ -511,3 +511,16 @@ test('leading prefix computed arguments preserve checked value, order and exact 
       assert.throws(()=>compile(source(prefix,'|int x,int y| -> x',call)),/error:/,call);
   }
 });
+
+
+test('leading scalar body distinguishes binary operators from signed operands', async () => {
+  for (const prefix of ['<int>', 'int •']) {
+    for (const [body, arg, want] of [['x * -3', '13', -39n], ['x * -3', '-13', 39n], ['x + -3', '13', 10n], ['x - -3', '13', 16n], ['x - 3', '13', 10n], ['x * -9223372036854775808', '1', -(1n<<63n)]]) {
+      const source = 'pub fnc main(): int { const f = '+prefix+' |int x| -> '+body+'; return f('+arg+'); }';
+      assert.equal(await guest(source), want, source);
+    }
+    const source = 'pub fnc main(): int { const f = '+prefix+' |int x| -> x * -1; return f(-9223372036854775808); }';
+    const mod = await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compile(source)));
+    assert.throws(()=>mod.main(), /E_OVERFLOW/);
+  }
+});

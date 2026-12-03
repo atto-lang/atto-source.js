@@ -145,7 +145,8 @@ export function compileIntConstLambdaDirect(tokens) {
         fail('E_CONST', 'unknown or unsupported capture');
       if (index >= 0 && params[index].type === 'bool') fail('E_TYPE', 'bool value cannot be returned as int');
       const times = take('*');
-      const subtract = leadingResult && take('-');
+      // A minus after multiplication belongs to the signed RHS literal.
+      const subtract = !times && leadingResult && take('-');
       const op = times || subtract || take('+');
       let operand = 0n;
       let rhsIndex = -1;
