@@ -20,8 +20,11 @@ export function sequenceStorage(capacity,mode,{occupied=0}={}){
   acquire(n){
    check();if(extent||count)throw Error('active sequence');
    if(!Number.isInteger(n)||n<1||n>16)throw RangeError('extent');
+   const needed=Math.ceil(n/2);
+   // Capacity denial must not burn slot generations or alter FIFO order.
+   if(!arena.canAllocateRecords(needed))return false;
    try{
-    for(let i=0;i<Math.ceil(n/2);i++){
+    for(let i=0;i<needed;i++){
      const h=arena.tryAllocate();
      if(h===0n){rollback();return false;}
      handles[count++]=h;

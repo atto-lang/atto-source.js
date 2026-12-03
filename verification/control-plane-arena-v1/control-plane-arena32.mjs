@@ -34,6 +34,21 @@ export class ControlPlaneArena32 {
     if(this.#get(slot,4)!==1||this.#get(slot,0)!==generation)throw Error("stale handle");
     return slot;
   }
+  // Trusted synchronous admission probe for the bounded sequence profile.
+  // No guest callbacks between this read-only preflight and acquisition.
+  canAllocateRecords(count){
+    if(!Number.isInteger(count)||count<1||count>8)throw RangeError("record count");
+    if(this.#closed)return false;
+    let link=this.#head;
+    for(let i=0;i<count;i++){
+      if(link===0)return false;
+      if(link>this.#capacity)throw Error("invalid free slot");
+      const slot=link-1;
+      if(this.#get(slot,0)===0||this.#get(slot,4)!==0)throw Error("invalid free slot");
+      link=this.#get(slot,8);
+    }
+    return true;
+  }
   tryAllocate(){
     if(this.#closed||this.#head===0)return 0n;
     const slot=this.#head-1,generation=this.#get(slot,0);

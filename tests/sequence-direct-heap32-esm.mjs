@@ -15,7 +15,7 @@ function expected(id,i){
  if(id==='tuple-dynamic-read'&&i>=0n&&i<2n)return {status:0,stdout:[11,42][Number(i)]+'\n'};
  return {status:10,stdout:''};
 }
-let closed=0,external=0,exhaustion=0,permission=0,exception=0,rollback=0;
+let closed=0,external=0,exhaustion=0,permission=0,exception=0,rollback=0,preflight=0;
 try{
  for(const c of manifest.cases){
   assert.match(c.id,/^[a-z0-9-]+$/);assert.equal(c.path,c.id+'.atto');
@@ -44,6 +44,9 @@ try{
      if(c.id==='array-write-frame'){
       const partial=sequenceStorage(1,mode);stdout='';
       assert.equal(guest.main(print,partial),12);assert.equal(stdout,'');partial.verifyIdle();
+      for(let j=0;j<4095;j++){assert.equal(guest.main(print,partial),12);partial.verifyIdle();preflight++;}
+      assert.equal(stdout,'');
+      // A previous partial acquire/drop strategy would retire the only slot.
       assert.equal(partial.acquire(2),true);partial.release();partial.close();rollback++;
      }
      if(c.expected.kind==='stdout'){
@@ -58,6 +61,6 @@ try{
    console.log(JSON.stringify({id:c.id,storage,esm_sha256:createHash('sha256').update(esm).digest('hex')}));
   }
  }
- assert.deepEqual([closed,external,exhaustion,permission,exception,rollback],[48,400,24,24,8,2]);
- console.log('JS_DIRECT_HEAP32_ESM_PASS closed=48 external=400 exhaustion=24 permission=24 exception=8 rollback=2');
+ assert.deepEqual([closed,external,exhaustion,permission,exception,rollback,preflight],[48,400,24,24,8,2,8190]);
+ console.log('JS_DIRECT_HEAP32_ESM_PASS closed=48 external=400 exhaustion=24 permission=24 exception=8 rollback=2 preflight=8190');
 }finally{rmSync(dir,{recursive:true,force:true});}
