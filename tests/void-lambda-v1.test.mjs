@@ -79,3 +79,23 @@ test('source validation remains fail-closed for nonstrings', () => {
     assert.throws(() => compile(input), /error: invalid or oversized source/);
   }
 });
+
+
+test('postfix void is a whole-block constraint and preserves direct ESM', async () => {
+  const baseline = compile(guest('|int foo, string x| : void -> { return; };'));
+  for (const ending of [';','']) {
+    const source = guest('|foo: int, string x| -> { return; } as <void>' + ending);
+    assert.equal(compile(source), baseline);
+    const mod = await import('data:text/javascript;charset=utf-8,' + encodeURIComponent(compile(source)));
+    assert.equal(mod.main(), 42n);
+  }
+  for (const form of [
+    '|int foo, string x| : void -> { return; } as <void>;',
+    '|int foo, string x| (=> void) -> { return; } as <void>;',
+    '|int foo, string x| -> { return; } as <void> as <void>;',
+    '|int foo, string x| -> { return; } as <bool>;',
+    '|int foo, string x| -> { return 7; } as <void>;',
+    '|int foo, string x| -> { return; } as <void;',
+  ]) assert.throws(() => compile(guest(form)), /error:/, form);
+  assert.throws(() => compile(guest('|int foo, string x| -> { return; } as <void> v(5, "ok");')), /error:/);
+});
