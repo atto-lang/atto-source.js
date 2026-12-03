@@ -30,3 +30,16 @@ test('opaque comment and existing scalar specialization control',async()=>{
   const guest=await import('data:text/javascript;base64,'+Buffer.from(output).toString('base64'));
   assert.equal(guest.main(),42n);
 });
+
+test('selector signatures check all possible return origins, not selected branch',()=>{
+  const cases=[
+    ['fnc choose<T, lt! a>(bool flag, Borrow<T, lt=a> x, Borrow<T, lt=a> y): Borrow<T, lt=a> { if flag { return x; } return y; }','E_LIFETIME_GUEST_UNSUPPORTED'],
+    ['fnc choose<T, lt! a, lt! b>(bool flag, Borrow<T, lt=a> x, Borrow<T, lt=b> y): Borrow<T, lt=a> { if flag { return x; } return y; }','E_LIFETIME'],
+    ['fnc choose<T, lt! a, lt! b>(bool flag, Borrow<T, lt=a> x, Borrow<T, lt=b> y): Borrow<T, lt=a> { if flag { return y; } return x; }','E_LIFETIME'],
+    ['fnc choose<T, lt! a>(bool flag, Borrow<T, lt=a> x): Borrow<T, lt=a> { if flag { return x; } return x; }','E_LIFETIME_GUEST_UNSUPPORTED'],
+    ['fnc choose<T, lt! a>(bool x, Borrow<T, lt=a> x): Borrow<T, lt=a> { if x { return x; } return x; }','E_LIFETIME']
+  ];
+  for(const [decl,code] of cases){
+    assert.throws(()=>compileProgramV2(decl+' pub fnc main(): int { return 42; }'),e=>e.code===code||String(e.message).includes(code+':'),decl);
+  }
+});
