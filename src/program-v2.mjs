@@ -2236,12 +2236,32 @@ class Parser {
     if(this.eat('false'))return false;
     return this.integer(this.eat('-'));
   }
+  // Closed matcher profile: one lexical int subject, finite equality union.
+  // No function lookup, captures, effects, runtime allocation or hidden calls.
+  closedMatcherPattern() {
+    this.expect('|');
+    const at=this.peek(),name=this.name();
+    if(GENERATOR_RESERVED.has(name)||this.patternConstants.has(name)||this.patternTypeAliases.has(name)||name==='_')
+      fail('reserved or shadowed matcher parameter',at);
+    this.expect('|');this.expect('->');
+    const parts=[];
+    do {
+      if(parts.length>=64)fail('matcher alternatives exceed 64',this.peek());
+      const subject=this.peek();
+      if(subject.kind!=='id'||subject.value!==name)fail('matcher must compare its own subject',subject);
+      this.i++;
+      if(!this.eat('eq')&&!this.eat('=='))fail('matcher requires exact integer equality',this.peek());
+      parts.push({values:[this.integer(this.eat('-'))],types:[]});
+    } while(this.eat('||'));
+    return this.combinePatterns(parts);
+  }
   patternDescriptor(depth=0) {
     if(depth>32)fail('compile-time pattern nesting limit',this.peek());
     if(this.eat('on')){
       if(this.patternConstants.has(this.peek().value))return this.patternRef(false);
       return {values:[this.patternLiteral()],types:[]};
     }
+    if(this.eat('match'))return this.closedMatcherPattern();
     if(this.eat('is'))return this.patternTypeList();
     if(this.eat('in'))return this.patternMembership(depth+1);
     return this.patternRef(false);

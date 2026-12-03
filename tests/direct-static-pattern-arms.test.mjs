@@ -82,3 +82,18 @@ test('discard cannot grant capture authority or relax constructor arity',()=>{
   forgedNone.functions.find(f=>f.body?.kind==='adtMatch').body.arms[1].slot=0;
   assert.throws(()=>compileProgramIRV2(forgedNone),/error: program IR:/);
 });
+
+test('closed matcher equality union erases to checked scalar dispatch',async()=>{
+  for(const [subject,arms] of [['5','p -> 42, _ -> 0'],['4294967301','p -> 42, _ -> 0'],['6','p -> 0, _ -> 42']]){
+    const src=source('const Pattern p = match |x| -> x eq 5 || x eq 4294967301;',subject,arms);
+    assert.equal((await load(src)).main(),42n);
+  }
+  const src=source('const Pattern[] ps = [on 1, match |x| -> x eq -9223372036854775808 || x eq 7];','7','ps[0] -> 0, ps[1] -> 42, _ -> 0');
+  assert.equal((await load(src)).main(),42n);
+});
+test('closed matcher cannot capture, invoke, allocate or bypass exact type admission',()=>{
+  for(const expr of ['match |x| -> y eq 5','match |x| -> x eq y','match |x| -> call(x)','match |x| -> x eq 1 || y eq 2','match |x| -> x eq 1 || x eq 1','match |x| -> x eq 9223372036854775808','match |x| -> x eq 1 && x eq 2','match |x| -> x eq true','match |x,y| -> x eq 1','match fn_name']){
+    assert.throws(()=>compileProgramV2(source('const Pattern p = '+expr+';','5','p -> 42, _ -> 0')),/error:/i,expr);
+  }
+  assert.throws(()=>compileProgramV2(source('const Pattern p = match |x| -> x eq 5;','true','p -> 42, _ -> 0')),/error:/i);
+});
