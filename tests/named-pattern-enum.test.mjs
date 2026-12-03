@@ -11,7 +11,10 @@ test('named equality patterns lower through validated scalar IR and execute ESM'
     src(defs,'P.Exactly(5) -> 42, _ -> 0'),
     src(defs,'P.Exactly(-7) -> 42, _ -> 0','-7'),
     src(defs,'P.Exactly(1) -> 0, P.Exactly(4294967297) -> 42, _ -> 0','4294967297'),
-    src(defs,'P.Exactly(5) -> 0, _ -> 42','6')
+    src(defs,'P.Exactly(5) -> 0, _ -> 42','6'),
+    src(defs,'P.Exactly(-9223372036854775808) -> 42, _ -> 0','-9223372036854775808'),
+    src(defs,'P.Exactly(9223372036854775807) -> 42, _ -> 0','9223372036854775807'),
+    src(defs,'P.Five -> 0, in [6,7] -> 42, _ -> 0','6')
   ]){
     const checked=validateProgramIRV2(JSON.parse(JSON.stringify(compileToProgramIRV2(source))));
     const esm=compileProgramIRV2(checked);
@@ -24,6 +27,10 @@ test('named patterns reject overlap, gaps, cycles, arity, dynamic inputs and esc
     src(defs,'P.Five -> 42, P.Alias -> 0, _ -> 0'),
     src(defs,'P.Five -> 42, P.Exactly(5) -> 0, _ -> 0'),
     src(defs,'P.Five -> 42'),
+    src(defs,'P.Five -> 42, in [5,7] -> 0, _ -> 0'),
+    src(defs,'P.Five -> 42, is int -> 0'),
+    src(defs,'in [1,5] -> 42, in [5,7] -> 1, P.Exactly(8) -> 2, _ -> 0'),
+    src(defs,'in [1,5] -> 42, P.Exactly(5) -> 0, _ -> 0'),
     src(defs,'P.Exactly() -> 42, _ -> 0'),
     src(defs,'P.Exactly(true) -> 42, _ -> 0'),
     src(defs,'P.Exactly(x) -> 42, _ -> 0'),
