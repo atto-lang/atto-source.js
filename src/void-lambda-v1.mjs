@@ -89,7 +89,12 @@ export function compileVoidLambdaDirect(tokens) {
     } while (take(','));
   }
   expect('|');
-  if (take(':')) {
+  if (is('(') && tokens[i+1]?.kind === 'sym' &&
+      [':', '=>'].includes(tokens[i+1].value)) {
+    expect('(');
+    if (!take(':')) expect('=>');
+    expect('void'); expect(')'); expect('->');
+  } else if (take(':') || take('=>')) {
     expect('void');
     expect('->');
   } else {
