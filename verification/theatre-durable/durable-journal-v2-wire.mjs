@@ -41,6 +41,10 @@ equal(chain.toString('hex'),'a014a051a7ac540e9845405914a401be83af95c1d2566587913
 // JavaScript Number cannot distinguish adjacent logical versions at 2^53.
 different(event(g,9007199254740992n,1n,Buffer.alloc(0)),event(g,9007199254740993n,1n,Buffer.alloc(0)));
 equal(u64(MAX).toString('hex'),'7fffffffffffffff');
+// Shared high-version canonical vectors (independent SHA-256 reference).
+equal(event(g,9007199254740992n,1n,Buffer.alloc(0)).toString('hex'),'343ba54007823101f33f4033c966f846d1b2bc4c56dad386cf2a71620fb04024');
+equal(event(g,9007199254740993n,1n,Buffer.alloc(0)).toString('hex'),'f7210034d9e22ffe733da7818523cc4966a6d3e528d9453b8f3ad4463ad60f4d');
+equal(event(g,MAX,0xffffffffn,Buffer.alloc(0)).toString('hex'),'f3d59f61919b4be12b2cc57502f0d8cf884871a188c64aaf546075011aad60f3');
 for(const v of [0n,-1n,MAX+1n,9007199254740992,NaN])rejects(()=>event(g,v,1n,Buffer.alloc(0)));
 for(const v of [0n,-1n,0x100000000n,1])rejects(()=>event(g,1n,v,Buffer.alloc(0)));
 for(const v of ['', 'bad key','é','x'.repeat(129),'a\n'])rejects(()=>genesis(v,'a','s','line'));
