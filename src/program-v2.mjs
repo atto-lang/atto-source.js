@@ -2356,14 +2356,52 @@ class Parser {
       if(!arrow&&(canonicalDefault||this.peek().value!=='{'))
         fail("match expression arms require '->'",this.peek());
       const block=this.eat('{');
-      // Keep the existing single-expression block subset. No arbitrary
-      // statement blocks or early-return control flow are admitted here.
-      if(block&&this.peek().value==='return') {
-        if(family!=='adt')fail('return in scalar expression match is unsupported');
+      // Closed scalar arm region: explicit int val prefixes, then a
+      // single final return. Lower to existing checked local expression
+      // nodes; a return here never targets the enclosing callable.
+      // Preserve legacy single-expression and ADT arm forms.
+      const prefix=[];
+      if(block&&family==='int'){
+        let localCount=0,deferCount=0,writeCount=0;
+        for(;;){
+          if(this.eat('val')){
+            let name;
+            if(this.eat('int'))name=this.name();
+            else {name=this.name();this.expect(':');this.expect('int');}
+            if(GENERATOR_RESERVED.has(name)||isProtectedPreludeIdentity(name))
+              fail('E_MATCH_LOCAL: reserved arm-local name',this.peek());
+            this.expect('=');
+            const init=this.expression();
+            this.expect(';');
+            prefix.push({kind:'local',name,init,localType:'int'});
+            if(++localCount>32)fail('E_MATCH_LOCAL: arm-local binding limit',this.peek());
+            continue;
+          }
+          const deferred=this.eat('defer');
+          const stdout=['stdio . out . write (','process . stdout . write (','stdio . stdout . write ('].includes(this.tokens.slice(this.i,this.i+6).map(t=>t.value).join(' '));
+          if(!deferred&&!stdout)break;
+          if(!stdout)fail('E_STDOUT_PROFILE: match defer requires literal stdout write',this.peek());
+          this.i+=6;
+          const message=this.peek();
+          if(message.kind!=='localString')fail('E_STDOUT_LITERAL: bounded string literal required',message);
+          this.i++;this.expect(')');this.expect(';');
+          if(deferred&&++deferCount>8)fail('E_MATCH_DEFER_LIMIT: at most eight match defers',this.peek());
+          if(!deferred&&++writeCount>32)fail('E_MATCH_STDOUT_LIMIT: at most 32 match writes',this.peek());
+          // The existing checked stdout IR is expression-scoped. Nesting a
+          // registration around only the remaining tail preserves dynamic
+          // registration and LIFO order without a new effect authority.
+          prefix.push({kind:deferred?'rootStdoutDefer':'stdoutSeq',message:message.literal});
+        }
+        if(prefix.length)this.expect('return');
+        else this.eat('return');
+      }else if(block&&this.peek().value==='return'){
         this.i++;
       }
-      const body=this.expression();
+      let body=this.expression();
       if(block){this.expect(';');this.expect('}');}
+      for(let i=prefix.length-1;i>=0;i--){
+        body={...prefix[i],body};
+      }
       const separated=this.eat(',');
       if(!block&&!separated&&!ended()&&!['on','in','is','default','else'].includes(this.peek().value))
         fail('expected match arm boundary',this.peek());
