@@ -1,3 +1,4 @@
+import {instantiateSharedReturnV1} from './shared-return-lifetime-v1.mjs';
 import {lowerContextualScalar} from './contextual-scalar-v1.mjs';
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {validateNamedStageBody,emitNamedStage} from './closed-named-stage.mjs';
@@ -457,10 +458,14 @@ function rejectExplicitLifetimeSignature(tokens, begin, fail) {
   p=end+1;
   if(at(p++)!=='(')unsupported();
   const params=[];
+  let flag=null;
+  if(word(p)==='bool'&&word(p+1)!==null&&at(p+2)===','){
+    flag=word(p+1);if(reserved(flag))invalid('invalid selector parameter');p+=3;
+  }
   while(true){
     const type=borrow(p),name=word(p+8);
     if(name===null)unsupported();
-    if(params.some(x=>x.name===name))invalid('duplicate parameter');
+    if(name===flag||reserved(name)||params.some(x=>x.name===name))invalid('duplicate or reserved parameter');
     if(params.length===64)fail('too many borrowed inputs',pos,'E_SOURCE_LIMIT');
     params.push({...type,name});
     p+=9;
@@ -469,13 +474,30 @@ function rejectExplicitLifetimeSignature(tokens, begin, fail) {
   }
   if(![':', '->'].includes(at(p)))unsupported();
   const result=borrow(p+1);p+=9;
-  if(at(p)!=='{'||word(p+1)!=='return'||at(p+3)!==';'||at(p+4)!=='}')unsupported();
-  const origin=params.find(x=>x.name===word(p+2));
-  if(!origin)invalid('return is not an original borrowed parameter');
-  if(origin.ty!==result.ty)invalid('returned pointee type differs');
-  // No outlives clauses in this profile: distinct quantified binders cannot
-  // establish a universal outlives relationship, even at coincident callers.
-  if(origin.lt!==result.lt)invalid('returned parameter lifetime is not universally justified');
+  if(at(p)!=='{')unsupported();
+  let returned;
+  if(flag!==null){
+    if(word(p+1)!=='if'||word(p+2)!==flag||at(p+3)!=='{'||
+      word(p+4)!=='return'||at(p+6)!==';'||at(p+7)!=='}'||
+      word(p+8)!=='return'||at(p+10)!==';'||at(p+11)!=='}')unsupported();
+    returned=[word(p+5),word(p+9)];
+  }else{
+    if(word(p+1)!=='return'||at(p+3)!==';'||at(p+4)!=='}')unsupported();
+    returned=[word(p+2)];
+  }
+  const origins=[];
+  for(const name of returned){
+    const slot=params.findIndex(x=>x.name===name);
+    if(slot<0)invalid('return is not an original borrowed parameter');
+    if(params[slot].ty!==result.ty)invalid('returned pointee type differs');
+    if(!origins.includes(slot))origins.push(slot);
+  }
+  // Use the actual shared-return host verifier for every possible origin.
+  // These one-point dummy caller facts check universal signature bounds only,
+  // never grant a concrete caller loan or authorize guest emission.
+  const proof=instantiateSharedReturnV1(1,regions.length,params.map(x=>x.lt),result.lt,
+    origins,[],params.map(()=>0n),params.map(()=>1n),0n);
+  if(proof.status!=='ACCEPTED')invalid('returned parameter lifetime is not universally justified');
   unsupported();
 }
 
