@@ -98,6 +98,7 @@ test('match else, lazy branches, and negative validations',async()=>{
   const returning=await execute('pub fnc f(int x): int {return match x over on _ -> {return 1;} end;}');
   assert.equal(returning.f(0n),1n);
   assert.equal(returning.f(9223372036854775807n),1n);
+  assert.throws(()=>compileProgramV2('pub fnc f(int x): int {return match x over on _ -> {return true;} end;}'),/error: program IR: boolean value cannot be used as non-bool/);
   for(const source of [
     'pub fnc f(int x): int {return match x over on 0 -> {1;} end;}',
     'pub fnc f(int x): int {return match x over on 1 -> {1;} on 1 -> {2;} on _ -> {3;} end;}',
