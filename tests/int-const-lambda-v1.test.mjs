@@ -301,3 +301,41 @@ test('plain const and const fnc typed integer lambdas use identical checked ESM'
     'pub fnc main(): int { const v = |int x| -> (int) x + outside; return v(41); }'
   ]) assert.throws(() => compile(source), /error:/, source);
 });
+
+
+test('grouped result clauses preserve checked ESM and exact arity for int and void', async () => {
+  for (const n of [-41, -1, 0, 41, 99]) {
+    const direct = local('|int x| : int -> x + 1;', 'return v(' + n + ');');
+    for (const head of ['|int x| (: int) -> x + 1;', '|x: int| (=> int) -> { return x + 1; };']) {
+      const source = local(head, 'return v(' + n + ');');
+      for (const variant of [source, source.replace('const fnc v', 'const v')]) {
+        assert.equal(compile(variant), compile(direct), variant);
+        assert.equal(await guest(variant), BigInt(n + 1), variant);
+      }
+    }
+  }
+  for (const head of ['|| (: int) -> 17;', '|| (=> int) -> { return 29; };']) {
+    assert.equal(await guest(local(head, 'return v();')), head.includes('17') ? 17n : 29n);
+  }
+  for (const clause of [': void', '=> void', '(: void)', '(=> void)']) {
+    const source = 'pub fnc main(): int { const v = |int x| ' + clause + ' -> { return; }; v(5); return 42; }';
+    assert.equal(await guest(source), 42n, source);
+  }
+});
+
+test('grouped result clauses reject malformed, conflicting, or nonvoid-fallthrough sources', () => {
+  for (const head of [
+    '|| (: ) -> 42;',
+    '|| (=> int -> 42;',
+    '|| (= > int) -> 42;',
+    '|| (: bool) -> 42;',
+    '|| (: int) => int -> 42;',
+    '|| (=> int) -> <int> 42;',
+    '|| (: int) -> { return; };',
+    '|| (=> int) -> true;'
+  ]) assert.throws(() => compile(local(head, 'return v();')), /error:/, head);
+  for (const clause of ['(: void)', '(=> void)']) {
+    const source = 'pub fnc main(): int { const v = |int x| ' + clause + ' -> { return 5; }; v(5); return 42; }';
+    assert.throws(() => compile(source), {code:'E_TYPE'}, source);
+  }
+});
