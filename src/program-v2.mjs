@@ -2252,7 +2252,7 @@ class Parser {
       this.i++;
       if(!this.eat('eq')&&!this.eat('=='))fail('matcher requires exact integer equality',this.peek());
       parts.push({values:[this.integer(this.eat('-'))],types:[]});
-    } while(this.eat('||'));
+    } while(this.eat('or'));
     return this.combinePatterns(parts);
   }
   patternDescriptor(depth=0) {
