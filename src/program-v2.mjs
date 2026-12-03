@@ -2354,14 +2354,34 @@ class Parser {
       if(!arrow&&(canonicalDefault||this.peek().value!=='{'))
         fail("match expression arms require '->'",this.peek());
       const block=this.eat('{');
-      // Keep the existing single-expression block subset. No arbitrary
-      // statement blocks or early-return control flow are admitted here.
-      if(block&&this.peek().value==='return') {
-        if(family!=='adt')fail('return in scalar expression match is unsupported');
+      // Closed scalar arm region: explicit int val prefixes, then a
+      // single final return. Lower to existing checked local expression
+      // nodes; a return here never targets the enclosing callable.
+      // Preserve legacy single-expression and ADT arm forms.
+      const locals=[];
+      if(block&&family==='int'){
+        while(this.eat('val')){
+          let name;
+          if(this.eat('int'))name=this.name();
+          else {name=this.name();this.expect(':');this.expect('int');}
+          if(GENERATOR_RESERVED.has(name)||isProtectedPreludeIdentity(name))
+            fail('E_MATCH_LOCAL: reserved arm-local name',this.peek());
+          this.expect('=');
+          const init=this.expression();
+          this.expect(';');
+          locals.push({name,init});
+          if(locals.length>32)fail('E_MATCH_LOCAL: arm-local binding limit',this.peek());
+        }
+        if(locals.length)this.expect('return');
+        else this.eat('return');
+      }else if(block&&this.peek().value==='return'){
         this.i++;
       }
-      const body=this.expression();
+      let body=this.expression();
       if(block){this.expect(';');this.expect('}');}
+      for(let i=locals.length-1;i>=0;i--){
+        body={kind:'local',name:locals[i].name,init:locals[i].init,localType:'int',body};
+      }
       const separated=this.eat(',');
       if(!block&&!separated&&!ended()&&!['on','in','is','default','else'].includes(this.peek().value))
         fail('expected match arm boundary',this.peek());
