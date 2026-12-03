@@ -89,6 +89,7 @@ export function compileIntConstLambdaDirect(tokens) {
       });
     }
     let block = false;
+    let declared = true;
     // Every explicit result spelling requires exactly int in this bounded
     // profile. Grouped clauses are recognized only after the pipe head.
     if (has('(') && tokens[i+1]?.kind === 'sym' &&
@@ -106,7 +107,7 @@ export function compileIntConstLambdaDirect(tokens) {
       } else if (take('int')) {
         expect('{'); block = true;
       } else {
-        fail('E_SYNTAX', 'explicit int result annotation required in this profile');
+        declared = false; // the bounded postfix contract is required below
       }
     }
     if (!block && take('{')) block = true;
@@ -124,8 +125,17 @@ export function compileIntConstLambdaDirect(tokens) {
       if (params[index].type === 'bool') fail('E_TYPE', 'bool value cannot be returned as int');
       body = {kind:'param',index,offset:take('+') ? number() : 0n};
     } else fail('E_SYNTAX', 'only a bounded scalar lambda body is lowered');
-    expect(';');
-    if (block) { expect('}'); take(';'); }
+    if (block) { expect(';'); expect('}'); }
+    if (take('as')) {
+      if (declared) fail('E_SYNTAX', 'duplicate lambda result annotation');
+      expect('<'); expect('int'); expect('>');
+      declared = true;
+      if (has('as')) fail('E_SYNTAX', 'duplicate lambda result annotation');
+      expect(';');
+    } else {
+      if (!declared) fail('E_SYNTAX', 'explicit int result annotation required in this profile');
+      if (block) take(';'); else expect(';');
+    }
     return {functionName,params,body};
   };
   const parseMainHeader = () => {
