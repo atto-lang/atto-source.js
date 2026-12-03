@@ -823,7 +823,9 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
           const errorArm=expr.adt==='trapResult'&&arm.tag==='Err';
           if(errorArm&&arm.slot!==null&&!(subject.kind==='trap'&&subject.operandType==='int'))
             fail('E_ERROR_BINDING: mixed returned Err payload cannot be bound as Error');
-          const payload=arm.tag!=='None'&&(!errorArm||arm.slot!==null);
+          // Null denotes a tag-only arm, not a capture with an invalid slot.
+          // None is the only variant that cannot bind at all.
+          const payload=arm.tag!=='None'&&arm.slot!==null;
           if(payload) {
             if(!Number.isSafeInteger(arm.slot)||Object.is(arm.slot,-0)||arm.slot<0||
                arm.slot>=LIMIT_NODES||captureSlots[owner].has(arm.slot)||active.includes(arm.slot))

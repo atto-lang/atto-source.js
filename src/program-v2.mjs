@@ -1,3 +1,4 @@
+import {instantiateSharedReturnV1} from './shared-return-lifetime-v1.mjs';
 import {lowerContextualScalar} from './contextual-scalar-v1.mjs';
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {validateNamedStageBody,emitNamedStage} from './closed-named-stage.mjs';
@@ -457,10 +458,14 @@ function rejectExplicitLifetimeSignature(tokens, begin, fail) {
   p=end+1;
   if(at(p++)!=='(')unsupported();
   const params=[];
+  let flag=null;
+  if(word(p)==='bool'&&word(p+1)!==null&&at(p+2)===','){
+    flag=word(p+1);if(reserved(flag))invalid('invalid selector parameter');p+=3;
+  }
   while(true){
     const type=borrow(p),name=word(p+8);
     if(name===null)unsupported();
-    if(params.some(x=>x.name===name))invalid('duplicate parameter');
+    if(name===flag||reserved(name)||params.some(x=>x.name===name))invalid('duplicate or reserved parameter');
     if(params.length===64)fail('too many borrowed inputs',pos,'E_SOURCE_LIMIT');
     params.push({...type,name});
     p+=9;
@@ -469,18 +474,35 @@ function rejectExplicitLifetimeSignature(tokens, begin, fail) {
   }
   if(![':', '->'].includes(at(p)))unsupported();
   const result=borrow(p+1);p+=9;
-  if(at(p)!=='{'||word(p+1)!=='return'||at(p+3)!==';'||at(p+4)!=='}')unsupported();
-  const origin=params.find(x=>x.name===word(p+2));
-  if(!origin)invalid('return is not an original borrowed parameter');
-  if(origin.ty!==result.ty)invalid('returned pointee type differs');
-  // No outlives clauses in this profile: distinct quantified binders cannot
-  // establish a universal outlives relationship, even at coincident callers.
-  if(origin.lt!==result.lt)invalid('returned parameter lifetime is not universally justified');
+  if(at(p)!=='{')unsupported();
+  let returned;
+  if(flag!==null){
+    if(word(p+1)!=='if'||word(p+2)!==flag||at(p+3)!=='{'||
+      word(p+4)!=='return'||at(p+6)!==';'||at(p+7)!=='}'||
+      word(p+8)!=='return'||at(p+10)!==';'||at(p+11)!=='}')unsupported();
+    returned=[word(p+5),word(p+9)];
+  }else{
+    if(word(p+1)!=='return'||at(p+3)!==';'||at(p+4)!=='}')unsupported();
+    returned=[word(p+2)];
+  }
+  const origins=[];
+  for(const name of returned){
+    const slot=params.findIndex(x=>x.name===name);
+    if(slot<0)invalid('return is not an original borrowed parameter');
+    if(params[slot].ty!==result.ty)invalid('returned pointee type differs');
+    if(!origins.includes(slot))origins.push(slot);
+  }
+  // Use the actual shared-return host verifier for every possible origin.
+  // These one-point dummy caller facts check universal signature bounds only,
+  // never grant a concrete caller loan or authorize guest emission.
+  const proof=instantiateSharedReturnV1(1,regions.length,params.map(x=>x.lt),result.lt,
+    origins,[],params.map(()=>0n),params.map(()=>1n),0n);
+  if(proof.status!=='ACCEPTED')invalid('returned parameter lifetime is not universally justified');
   unsupported();
 }
 
 class Parser {
-  constructor(tokens,coreBooleanModules=new Set()) {this.tokens = tokens;this.i = 0;this.depth = 0;this.expressions = 0;this.statementNodes = 0;this.coreBooleanModules=coreBooleanModules;this.scalarDenotations=new Map();this.literalDenotations=new Map();this.denotationTargets=new Map();this.patternConstants=new Map();this.patternUses=new Set();this.patternTypeNames=new Set();this.patternTypeAliases=new Map();this.patternAliasUses=new Set();this.scalarGenericNames=new Set();}
+  constructor(tokens,coreBooleanModules=new Set()) {this.tokens = tokens;this.i = 0;this.depth = 0;this.expressions = 0;this.statementNodes = 0;this.coreBooleanModules=coreBooleanModules;this.scalarDenotations=new Map();this.literalDenotations=new Map();this.denotationTargets=new Map();this.patternConstants=new Map();this.patternEnums=new Map();this.patternUses=new Set();this.patternTypeNames=new Set();this.patternTypeAliases=new Map();this.patternAliasUses=new Set();this.scalarGenericNames=new Set();}
   peek() {return this.tokens[this.i];}
   eat(s) {if(this.peek().value === s) {this.i++; return true;} return false;}
   expect(s) {if(!this.eat(s)) fail('expected ' + s + ', found ' + this.peek().value,this.peek());}
@@ -1482,6 +1504,12 @@ class Parser {
         this.readPatternTypeAlias();
         continue;
       }
+      if(this.peek().value==='define'&&this.tokens[this.i+1]?.value==='enum'){
+        if(functions.length||modules.length||classes.length||generators.length||exportDeclarations.length||namespace!==null)
+          fail('named pattern enums require a closed flat declaration prefix',this.peek());
+        this.readPatternEnum();
+        continue;
+      }
       if(this.peek().value==='const'&&this.tokens[this.i+1]?.value==='Pattern'){
         if(functions.length||modules.length||classes.length||generators.length||exportDeclarations.length)
           fail('compile-time Pattern declarations must precede runtime declarations in this profile',this.peek());
@@ -1546,14 +1574,14 @@ class Parser {
     }
     if((this.scalarDenotations.size||this.literalDenotations.size)&&(classes.length||modules.length||generators.length||exportDeclarations.length))
       fail('denotations with nominal, module, generator or explicit export declarations require linked type identities',this.peek(),'E_UNSUPPORTED');
-    if((this.scalarDenotations.size||this.literalDenotations.size)&&(this.patternTypeAliases.size||this.patternConstants.size))
+    if((this.scalarDenotations.size||this.literalDenotations.size)&&(this.patternTypeAliases.size||this.patternConstants.size||this.patternEnums.size))
       fail('denotations combined with compile-time Pattern declarations require linked type identities',this.peek(),'E_UNSUPPORTED');
     // Initial file-scope profile: reject any other occurrence of a pattern
     // constant identifier, including runtime use or shadowing. This is
     // intentionally conservative until the full lexical resolver supports it.
     for(let i=0;i<this.tokens.length;i++){
       const t=this.tokens[i];
-      if(t.kind==='id'&&this.patternConstants.has(t.value)&&!this.patternUses.has(i))
+      if(t.kind==='id'&&(this.patternConstants.has(t.value)||this.patternEnums.has(t.value))&&!this.patternUses.has(i))
         fail('compile-time Pattern name cannot escape or be shadowed',t);
       if(t.kind==='id'&&this.patternTypeAliases.has(t.value)&&!this.patternAliasUses.has(i))
         fail('scalar pattern alias requires a resolved type position; general alias use unsupported',t);
@@ -2241,7 +2269,7 @@ class Parser {
   }
   readPatternTypeAlias() {
     this.expect('type');const index=this.i,name=this.name();
-    if(this.patternConstants.has(name)||this.patternTypeAliases.has(name)||
+    if(this.patternConstants.has(name)||this.patternTypeAliases.has(name)||this.patternEnums.has(name)||
        GENERATOR_RESERVED.has(name)||['Pattern','Int','String','string','float','f64','boolean','bool','int'].includes(name))
       fail('duplicate or reserved scalar pattern alias',this.tokens[index]);
     if(this.patternTypeAliases.size>=128)fail('scalar pattern alias declaration limit',this.peek());
@@ -2269,6 +2297,9 @@ class Parser {
     return this.combinePatterns(parts);
   }
   patternArray(depth) {
+    return this.combinePatterns(this.patternArrayElements(depth));
+  }
+  patternArrayElements(depth) {
     if(depth>32)fail('compile-time pattern nesting limit',this.peek());
     this.expect('[');
     const parts=[];
@@ -2278,7 +2309,7 @@ class Parser {
       parts.push(this.patternDescriptor(depth+1));
     } while(this.eat(',')&&this.peek().value!==']');
     this.expect(']');
-    return this.combinePatterns(parts);
+    return parts;
   }
   patternMembership(depth) {
     if(depth>32)fail('compile-time pattern nesting limit',this.peek());
@@ -2301,12 +2332,32 @@ class Parser {
     if(this.eat('false'))return false;
     return this.integer(this.eat('-'));
   }
+  // Closed matcher profile: one lexical int subject, finite equality union.
+  // No function lookup, captures, effects, runtime allocation or hidden calls.
+  closedMatcherPattern() {
+    this.expect('|');
+    const at=this.peek(),name=this.name();
+    if(GENERATOR_RESERVED.has(name)||this.patternConstants.has(name)||this.patternTypeAliases.has(name)||name==='_')
+      fail('reserved or shadowed matcher parameter',at);
+    this.expect('|');this.expect('->');
+    const parts=[];
+    do {
+      if(parts.length>=64)fail('matcher alternatives exceed 64',this.peek());
+      const subject=this.peek();
+      if(subject.kind!=='id'||subject.value!==name)fail('matcher must compare its own subject',subject);
+      this.i++;
+      if(!this.eat('eq')&&!this.eat('=='))fail('matcher requires exact integer equality',this.peek());
+      parts.push({values:[this.integer(this.eat('-'))],types:[]});
+    } while(this.eat('or'));
+    return this.combinePatterns(parts);
+  }
   patternDescriptor(depth=0) {
     if(depth>32)fail('compile-time pattern nesting limit',this.peek());
     if(this.eat('on')){
       if(this.patternConstants.has(this.peek().value))return this.patternRef(false);
       return {values:[this.patternLiteral()],types:[]};
     }
+    if(this.eat('match'))return this.closedMatcherPattern();
     if(this.eat('is'))return this.patternTypeList();
     if(this.eat('in'))return this.patternMembership(depth+1);
     return this.patternRef(false);
@@ -2316,14 +2367,91 @@ class Parser {
     const array=this.eat('[');
     if(array)this.expect(']');
     const index=this.i,name=this.name();
-    if(this.patternConstants.has(name)||this.patternTypeAliases.has(name)||GENERATOR_RESERVED.has(name)||name==='Pattern')
+    if(this.patternConstants.has(name)||this.patternTypeAliases.has(name)||this.patternEnums.has(name)||GENERATOR_RESERVED.has(name)||name==='Pattern')
       fail('duplicate or reserved compile-time Pattern name',this.tokens[index]);
     if(this.patternConstants.size>=128)fail('compile-time Pattern declaration limit',this.peek());
     this.expect('=');
-    const pattern=array?this.patternArray(0):this.patternDescriptor();
+    const elements=array?this.patternArrayElements(0):null;
+    const pattern=array?this.combinePatterns(elements):this.patternDescriptor();
     this.expect(';');
     this.patternUses.add(index);
-    this.patternConstants.set(name,{array,pattern});
+    this.patternConstants.set(name,{array,pattern,elements});
+  }
+  // Closed finite scalar pattern enum namespace. A member is a predicate,
+  // never a nominal runtime tag. No user code or arbitrary expression is
+  // evaluated during expansion. Backward-only aliases resolve to values.
+  readPatternEnum() {
+    this.expect('define');this.expect('enum');
+    const index=this.i,name=this.name();
+    if(this.patternEnums.has(name)||this.patternConstants.has(name)||this.patternTypeAliases.has(name)||
+       GENERATOR_RESERVED.has(name)||CLASS_METHOD_RESERVED.has(name)||isProtectedPreludeIdentity(name)||
+       ['Pattern','Int','String','Option','Result','Some','None','Ok','Err','Integer','Symbol'].includes(name))
+      fail('duplicate or reserved named pattern enum',this.tokens[index]);
+    if(this.patternEnums.size>=64)fail('named pattern enum namespace limit',this.peek());
+    this.patternUses.add(index);
+    const members=new Map();
+    this.patternEnums.set(name,members);
+    this.expect('as');
+    while(!this.eat('end')){
+      if(this.peek().kind==='eof'||members.size>=64)fail('unterminated or oversized named pattern enum',this.peek());
+      const at=this.peek(),member=this.name();
+      if(members.has(member)||GENERATOR_RESERVED.has(member)||member===name)fail('duplicate or reserved named pattern member',at);
+      let parameter=null;
+      if(this.eat('(')){
+        this.expect('int');parameter=this.name();this.expect(')');
+        if(GENERATOR_RESERVED.has(parameter)||parameter===name)fail('invalid pattern input parameter',at);
+      }
+      this.expect('->');
+      let value=null,interval=null;
+      if(parameter!==null){
+        this.expect('on');this.expect(parameter);
+      }else if(this.eat('on')){
+        const op=this.peek().value;
+        if(['<','<=','>','>='].includes(op)){
+          this.i++;
+          const n=BigInt(this.integer(this.eat('-')));
+          interval=op==='<'?[MIN,n-1n]:op==='<='?[MIN,n]:op==='>'?[n+1n,MAX]:[n,MAX];
+        }else{
+          value=this.integer(this.eat('-'));
+          if(this.eat('.')){this.expect('.');interval=[BigInt(value),BigInt(this.integer(this.eat('-')))];value=null;}
+        }
+      }else{
+        // Only a previously admitted closed member can be an alias;
+        // cycles, forward edges and parameterized aliases fail closed.
+        const alias=this.namedPatternEnumRef(false);value=alias.values[0]??null;interval=alias.interval??null;
+      }
+      members.set(member,{parameter:parameter!==null,value,interval});
+      this.eat(';');
+    }
+    if(!members.size)fail('empty named pattern enum',this.peek());
+  }
+  namedPatternEnumRef(allowParameter=true) {
+    const at=this.peek(),members=this.patternEnums.get(at.value);
+    if(at.kind!=='id'||!members)fail('unknown named pattern enum',at);
+    this.patternUses.add(this.i++);
+    this.expect('.');
+    const member=this.name(),entry=members.get(member);
+    if(!entry)fail('unknown or forward/cyclic named pattern member',at);
+    let value=entry.value;
+    if(entry.parameter){
+      if(!allowParameter)fail('parameterized named pattern aliases unsupported',at);
+      this.expect('(');value=this.integer(this.eat('-'));this.expect(')');
+    }else if(this.peek().value==='(')fail('closed named pattern member takes no arguments',at);
+    return entry.interval?{values:[],types:[],interval:entry.interval}:{values:[value],types:[]};
+  }
+  directPatternRef() {
+    const at=this.peek(),entry=this.patternConstants.get(at.value);
+    if(at.kind!=='id'||!entry)fail('unknown compile-time Pattern',at);
+    if(this.tokens[this.i+1]?.value!=='[')return this.patternRef(false);
+    if(!entry.array||!Array.isArray(entry.elements))fail('index requires Pattern[]',at);
+    this.patternUses.add(this.i++);
+    this.expect('[');
+    const indexToken=this.peek();
+    // Parse bounded literal with exact integer semantics before host conversion.
+    const index=BigInt(this.integer());
+    this.expect(']');
+    if(index<0n||index>=BigInt(entry.elements.length))fail('Pattern index out of bounds',indexToken);
+    return entry.elements[Number(index)];
   }
   scalarPatternArm(pattern) {
     if(pattern.values.some(v=>typeof v==='boolean')) {
@@ -2336,6 +2464,43 @@ class Parser {
     if(pattern.values.length)return {tag:'membership',value:pattern.values};
     fail('pattern set does not cover admitted int subject',this.peek());
   }
+  // Restricted typed range slice: exact signed i64, disjoint ordinary arms,
+  // no guards or mixed membership/type descriptors. Sort a detached list;
+  // never change the source order of emitted comparisons or arm bodies.
+  lowerNamedRangeMatch(subject,arms,slot,typed) {
+    if(!typed||arms.length>64)fail('named range match requires match<int> and at most 64 arms');
+    const ranges=[];let fallback=false;
+    for(const [i,arm] of arms.entries()){
+      if(arm.guardFalse||arm.resolvedTypeWildcard)fail('guarded/type pattern mixed with named ranges unsupported');
+      if(arm.tag==='wildcard'){if(i!==arms.length-1)fail('named range fallback must be final');fallback=true;continue;}
+      if(arm.tag!=='range'&&(arm.tag!=='integer'||typeof arm.value!=='string'))fail('named range match requires exact integer arms');
+      const [lo,hi]=arm.interval??[BigInt(arm.value),BigInt(arm.value)];
+      if(lo<MIN||hi>MAX||lo>hi)fail('unreachable empty named range arm');
+      ranges.push([lo,hi]);
+    }
+    const sorted=[...ranges].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+    let next=MIN,gap=null,previous=null;
+    for(const [lo,hi] of sorted){
+      if(previous!==null&&lo<=previous)fail('overlapping named range match at '+lo);
+      if(gap===null&&lo>next)gap=next;
+      next=hi+1n;previous=hi;
+    }
+    if(gap===null&&next<=MAX)gap=next;
+    if(!fallback&&gap!==null)fail('non-exhaustive named range match; uncovered value '+gap);
+    if(fallback&&gap===null)fail('unreachable wildcard after complete named range coverage');
+    const subjectRef=()=>({kind:'variable',name:slot});
+    const lit=n=>({kind:'int',value:n.toString()});
+    const cmp=(op,n)=>({kind:'compare',op,left:subjectRef(),right:lit(n)});
+    // All branch results are independently int-checked via typed locals.
+    const typedBody=(body,i)=>({kind:'local',name:slot+':result:'+i,localType:'int',init:body,body:{kind:'variable',name:slot+':result:'+i}});
+    let body=typedBody(arms.at(-1).body,arms.length-1);
+    for(let i=arms.length-2;i>=0;i--){
+      const a=arms[i],[lo,hi]=a.interval??[BigInt(a.value),BigInt(a.value)];
+      const condition=lo===hi?cmp('==',lo):{kind:'if',condition:cmp('>=',lo),yes:cmp('<=',hi),no:{kind:'bool',value:false}};
+      body={kind:'if',condition,yes:typedBody(a.body,i),no:body};
+    }
+    return {kind:'local',name:slot,localType:'int',init:subject,body};
+  }
   matchExpression(injectedSubject=null) {
     // A typed scalar match is a canonical source form, not a new
     // dynamically-dispatched container or unchecked JS pattern primitive.
@@ -2347,10 +2512,11 @@ class Parser {
     if(typed&&!hasOver)fail('typed scalar match requires over',this.peek());
     const braced=this.eat('{');
     const arms=[],seen=new Set();
-    let family=null,wildcard=false;
+    const intervalSlot='@pattern-range:'+this.i;
+    let family=null,wildcard=false,namedPatternSeen=false,namedProfileOverlap=false;
     const ended=()=>braced?this.peek().value==='}':this.peek().value==='end';
     while(!ended()&&this.peek().kind!=='eof') {
-      let tag=null, bind=null, value=null, resolvedTypeWildcard=false, guardFalse=false;
+      let tag=null, bind=null, value=null, interval=null, resolvedTypeWildcard=false, guardFalse=false;
       const canonicalDefault=this.eat('default');
       const legacyElse=!canonicalDefault&&this.eat('else');
       if(canonicalDefault||legacyElse) {
@@ -2362,14 +2528,25 @@ class Parser {
         const resolved=this.scalarPatternArm(this.patternDescriptor());
         tag=resolved.tag;value=resolved.value;resolvedTypeWildcard=tag==='wildcard';
       } else {
-        this.expect('on');
+        const prefixed=this.eat('on');
         const at=this.peek();
+        const bare=hasOver&&(this.patternConstants.has(at.value)||this.patternEnums.has(at.value)||['_','Some','None','Ok','Err'].includes(at.value));
+        if(!prefixed&&!bare)fail("expected 'on' or a closed direct Pattern arm",at);
+        if(!prefixed&&this.patternConstants.has(at.value)&&['Some','None','Ok','Err'].includes(at.value))
+          fail('ambiguous stored Pattern and ADT constructor name',at);
         if(this.eat('default'))
           fail("match fallback must use 'default ->' without 'on'",at);
-        if(this.patternConstants.has(at.value)){
+        if(this.patternEnums.has(at.value)){
+          if(prefixed||!hasOver||family==='adt')fail('named scalar pattern requires a bare qualified arm',at);
+          family='int';
+          namedPatternSeen=true;
+          const descriptor=this.namedPatternEnumRef();
+          if(descriptor.interval){tag='range';interval=descriptor.interval;}
+          else{const resolved=this.scalarPatternArm(descriptor);tag=resolved.tag;value=resolved.value;}
+        } else if(this.patternConstants.has(at.value)){
           if(family==='adt')fail('cannot mix scalar and ADT patterns',at);
           family='int';
-          const resolved=this.scalarPatternArm(this.patternRef(false));
+          const resolved=this.scalarPatternArm(prefixed?this.patternRef(false):this.directPatternRef());
           tag=resolved.tag;value=resolved.value;resolvedTypeWildcard=tag==='wildcard';
         } else if(this.eat('_')){
           if(family==='adt')fail('ADT match forbids wildcard');
@@ -2381,9 +2558,10 @@ class Parser {
             if(this.peek().value==='(')fail('None has no payload',this.peek());
           } else {
             this.expect('(');
-            if(tag==='Err'&&this.eat(')'))bind=null;
+            if(this.eat(')'))bind=null;
+            else if(this.eat('_')){this.expect(')');bind=null;}
             else {bind=this.name();this.expect(')');}
-            if(bind==='_'||['None','Some','Ok','Err'].includes(bind))
+            if(['None','Some','Ok','Err'].includes(bind))
               fail('unsupported ADT payload binding name',at);
           }
         } else {
@@ -2403,6 +2581,11 @@ class Parser {
       if(tag==='wildcard'&&(this.peek().value==='when'||this.peek().value==='as'))
         fail('match default/wildcard arm cannot have a guard or binding',this.peek());
       if(wildcard)fail('unreachable arm after wildcard',this.peek());
+      // The new enum profile follows ordinary disjointness, even when a
+      // legacy membership arm would otherwise discard overlapping values.
+      if(!guardFalse&&((resolvedTypeWildcard&&seen.size>0)||
+         (tag==='membership'&&value.some(item=>seen.has('int:'+item)))))
+        namedProfileOverlap=true;
       if(tag==='wildcard'&&!guardFalse)wildcard=true;
       if(guardFalse) {
         // No coverage contribution from the disabled type-test arm.
@@ -2412,7 +2595,7 @@ class Parser {
         value=value.filter(item=>!seen.has('int:'+item));
         if(!value.length)fail('unreachable membership arm');
         for(const item of value)seen.add('int:'+item);
-      } else {
+      } else if(tag!=='range') {
         const key=tag==='integer'?'int:'+value:tag;
         if(seen.has(key))fail('duplicate match pattern '+key);
         seen.add(key);
@@ -2471,7 +2654,7 @@ class Parser {
       const separated=this.eat(',');
       if(!block&&!separated&&!ended()&&!['on','in','is','default','else'].includes(this.peek().value))
         fail('expected match arm boundary',this.peek());
-      arms.push({tag,bind,value,body,...(guardFalse?{guardFalse:true}:{})});
+      arms.push({tag,bind,value,body,interval,resolvedTypeWildcard,...(guardFalse?{guardFalse:true}:{})});
       if(arms.length>256)fail('match arm limit');
     }
     this.expect(braced?'}':'end');
@@ -2486,6 +2669,8 @@ class Parser {
       return {kind:'adtMatch',adt:option?'option<int>':'result<int,int>',
         typed,subject,arms:arms.map(arm=>({tag:arm.tag,bind:arm.bind,body:arm.body}))};
     }
+    if(namedPatternSeen&&namedProfileOverlap)fail('overlapping ordinary named pattern enum match');
+    if(arms.some(a=>a.tag==='range'))return this.lowerNamedRangeMatch(subject,arms,intervalSlot,typed);
     const literals=arms.flatMap(arm=>arm.value===null?[]:Array.isArray(arm.value)?arm.value:[arm.value]);
     const boolDomain=literals.some(v=>typeof v==='boolean');
     if(boolDomain&&literals.some(v=>typeof v!=='boolean'))fail('mixed scalar match domains');
