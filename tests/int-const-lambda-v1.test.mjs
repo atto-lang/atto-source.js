@@ -339,3 +339,39 @@ test('grouped result clauses reject malformed, conflicting, or nonvoid-fallthrou
     assert.throws(() => compile(source), {code:'E_TYPE'}, source);
   }
 });
+
+test('postfix int lambda result contracts preserve direct-call ESM', async () => {
+  for (const n of [-41, -1, 0, 41, 99]) {
+    const baseline = local('|int x| : int -> x + 1;', 'return v(' + n + ');');
+    for (const head of [
+      '|int x| -> x + 1 as <int>;',
+      '|x: int| -> { return x + 1; } as <int>;'
+    ]) {
+      const source = local(head, 'return v(' + n + ');');
+      for (const variant of [source, source.replace('const fnc v', 'const v')]) {
+        assert.equal(compile(variant), compile(baseline), variant);
+        assert.equal(await guest(variant), BigInt(n + 1), variant);
+      }
+    }
+  }
+  assert.equal(await guest(local('|| -> 42 as <int>;', 'return v();')), 42n);
+  assert.equal(await guest(local('|| -> { return 42; } as <int>;', 'return v();')), 42n);
+});
+
+test('postfix result annotations do not authorize arbitrary expressions or casts', () => {
+  for (const head of [
+    '|int x| (: int) -> x as <int>;',
+    '|int x| -> <int> x as <int>;',
+    '|int x| -> x as <int> as <int>;',
+    '|int x| -> x as <bool>;',
+    '|int x| -> x as <int;',
+    '|int x| -> outside as <int>;',
+    '|int x| -> true as <int>;',
+    '|int x| -> { return; } as <int>;',
+    '|int x| -> { return x; } as <int> as <int>;'
+  ]) {
+    const source = local(head);
+    for (const variant of [source, source.replace('const fnc v', 'const v')])
+      assert.throws(() => compile(variant), /error:/, variant);
+  }
+});
