@@ -63,7 +63,14 @@ export function compileIntConstLambdaDirect(tokens) {
     } else {
       expect('const'); take('fnc'); functionName = name();
     }
-    expect('='); expect('|');
+    expect('=');
+    const wrappedResult = take('<');
+    const leadingResult = wrappedResult || (peek().kind === 'id' && tokens[i+1]?.value === '•');
+    if (leadingResult) {
+      if (!take('int')) fail('E_TYPE', 'leading result must be int in the closed scalar profile');
+      expect(wrappedResult ? '>' : '•');
+    }
+    expect('|');
     const params = [];
     if (!has('|')) {
       do {
@@ -92,7 +99,14 @@ export function compileIntConstLambdaDirect(tokens) {
     let declared = true;
     // Every explicit result spelling requires exactly int in this bounded
     // profile. Grouped clauses are recognized only after the pipe head.
-    if (has('(') && tokens[i+1]?.kind === 'sym' &&
+    if (leadingResult) {
+      if (has(':') || has('=>') || (has('(') && [':', '=>'].includes(tokens[i+1]?.value)))
+        fail('E_SYNTAX', 'duplicate lambda result annotation');
+      expect('->');
+      if (has('<') || (has('int') && tokens[i+1]?.value === '{') ||
+          (has('(') && tokens[i+1]?.value === 'int' && tokens[i+2]?.value === ')'))
+        fail('E_SYNTAX', 'duplicate lambda result annotation');
+    } else if (has('(') && tokens[i+1]?.kind === 'sym' &&
         [':', '=>'].includes(tokens[i+1].value)) {
       expect('(');
       if (!take(':')) expect('=>');
@@ -112,8 +126,8 @@ export function compileIntConstLambdaDirect(tokens) {
     }
     if (!block && take('{')) block = true;
     if (block) expect('return');
-    // Body is a single signed literal or an int parameter optionally plus a
-    // signed literal. No external reads, member access, arbitrary statements.
+    // The checked scalar body admits an int literal or parameter with at
+    // most one arithmetic operation and a literal right operand.
     let body;
     if (has('-') || peek().kind === 'int') {
       body = {kind:'literal',value:number()};
@@ -123,7 +137,8 @@ export function compileIntConstLambdaDirect(tokens) {
       const index = params.findIndex(p => p.name === identifier);
       if (index < 0) fail('E_CONST', 'closed const fnc cannot capture external names');
       if (params[index].type === 'bool') fail('E_TYPE', 'bool value cannot be returned as int');
-      body = {kind:'param',index,offset:take('+') ? number() : 0n};
+      const times = take('*');
+      body = {kind:'param',index,times,operand:times || take('+') ? number() : 0n};
     } else fail('E_SYNTAX', 'only a bounded scalar lambda body is lowered');
     if (block) { expect(';'); expect('}'); }
     if (take('as')) {
@@ -257,7 +272,7 @@ export function compileIntConstLambdaDirect(tokens) {
     : `if(typeof _p${k}!=="boolean")throw new TypeError("E_TYPE: bool argument");`);
   const expr = binding.body.kind === 'literal'
     ? `${binding.body.value}n`
-    : `_p${binding.body.index}+(${binding.body.offset}n)`;
+    : `_p${binding.body.index}${binding.body.times ? '*' : '+'}(${binding.body.operand}n)`;
   const checkedReturn = `const _result=${expr};if(_result<-(1n<<63n)||_result>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW: checked signed i64");return _result;`;
   const argText = args.map(arg => arg.type === 'int' ? `${arg.value}n` : String(arg.value)).join(',');
   return [

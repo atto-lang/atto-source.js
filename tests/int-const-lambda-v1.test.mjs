@@ -74,6 +74,42 @@ test('compiled scalar guest traps signed i64 overflow rather than wrapping', asy
   assert.throws(() => mod.main(), /E_OVERFLOW/);
 });
 
+test('leading result heads execute with the same checked ESM as the grouped spelling', async () => {
+  const source = (head, call) => `pub fnc main(): int { const f = ${head}; return f(${call}); }`;
+  for (const [params, body, args, result] of [
+    ['|int x|', 'x * 2', '21', 42n],
+    ['|x: int|', '{ return x * -3; }', '13', -39n],
+    ['||', '31', '', 31n],
+    ['|int x|', 'x + 2', '-9', -7n],
+  ]) {
+    const grouped = compile(source(`${params} (: int) -> ${body}`, args));
+    for (const prefix of ['<int>', 'int •']) {
+      const guestSource = source(`${prefix} ${params} -> ${body}`, args);
+      assert.equal(compile(guestSource), grouped);
+      assert.equal(await guest(guestSource), result);
+    }
+  }
+  const overflow = compile(source('<int> |int x| -> x * 2', '4611686018427387904'));
+  const mod = await import('data:text/javascript;charset=utf-8,' + encodeURIComponent(overflow));
+  assert.throws(() => mod.main(), /E_OVERFLOW/);
+});
+
+test('leading result bindings require pipes and a single result clause', async () => {
+  const source = head => `pub fnc main(): int { const f = ${head}; return f(21); }`;
+  for (const prefix of ['<int>', 'int •']) {
+    for (const suffix of ['(: int) -> x', '(=> int) -> x', ': int -> x', '=> int -> x',
+      '-> <int> x', '-> (int) x', '-> int { return x; }', '-> x as <int>']) {
+      assert.throws(() => compile(source(`${prefix} |int x| ${suffix}`)), /duplicate lambda result annotation/);
+    }
+    assert.throws(() => compile(source(`${prefix} x -> x`)));
+    assert.throws(() => compile(source(`${prefix} (|int x| -> x)`)));
+    assert.throws(() => compile(source(`${prefix} |int x| -> offset`)), {code:'E_CONST'});
+  }
+  assert.throws(() => compile(source('<bool> |int x| -> x')), {code:'E_TYPE'});
+  assert.throws(() => compile(source('bool • |int x| -> x')), {code:'E_TYPE'});
+  assert.equal(await guest('/* const f = int • |int x| -> x; */ pub fnc main(): int { return 40 + 2; }'), 42n);
+});
+
 test('legacy checked path and previously executable typed void lambdas remain distinct', async () => {
   const source = 'pub fnc main(): int { return 40 + 2; }';
   assert.doesNotThrow(() => compile(source));
