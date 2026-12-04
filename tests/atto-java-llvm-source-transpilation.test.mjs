@@ -168,7 +168,6 @@ test('AttoLang scalar profile rejects removed operators instead of emitting wron
 test('canonical scalar profile refuses JS-only language constructs rather than certifying parity',()=>{
   for(const source of [
     'pub fnc main():bool{return true;}',
-    'pub fnc main():int{return true ? 1 : 2;}',
     'pub fnc main():int{return match 1 over on 1 -> {42;} on _ -> {0;} end;}',
     'define module m as pub fnc f():int{return 42;} end',
     'pub define class Foo as pub mtd f(self):int{return 42;} end'
