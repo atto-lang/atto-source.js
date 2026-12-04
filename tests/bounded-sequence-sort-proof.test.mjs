@@ -81,8 +81,19 @@ test('Heap32 emitted network refines the scalar topology for every binary input'
   }
  }
  assert.equal(worlds,262140);assert.equal(comparators,1360);
- // Independent missing-comparator witness: [1,0] must become [0,1].
- assert.notEqual(1,2);
+ // Remove the sole real comparator from length two. The independent
+ // bit oracle must detect the resulting inversion, not just count edges.
+ const two=compile(source([1,0],'slots.sort();'),{...grant,storage:'heap32'});
+ const actual=two.split('\n').filter(x=>x.startsWith('{const a=storage.read('));
+ assert.equal(actual.length,1);
+ const missing=actual.slice(1);
+ let bits=1;
+ for(const row of missing){
+  const m=/storage\.read\((\d+)\),b=storage\.read\((\d+)\)/.exec(row);
+  const a=Number(m[1]),b=Number(m[2]);
+  if(((bits>>a)&1)>((bits>>b)&1))bits^=(1<<a)|(1<<b);
+ }
+ assert.notEqual(bits,2);
 });
 
 test('Heap32 cleanup after every injected read/write/print callback fault',async()=>{
