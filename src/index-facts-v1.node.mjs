@@ -35,7 +35,7 @@ function checkedIndexProjection(source,unit,{allowPublic=false,includeBody=false
     const types=fn.paramTypes??params.map(()=> 'int');
     if(fn.kind!=='fnc'||fn.module!==null||(!allowPublic&&fn.pub)||fn.throws?.length||
        !nameOK(name)||!params.every(nameOK)||new Set(params).size!==params.length||
-       (fn.returnType??'int')!=='int'||types.length!==params.length||types.some(t=>t!=='int'))
+       (fn.returnType??'int')!=='int'||types.length!==params.length||types.some(t=>t!=='int'&&!(cfg&&t==='bool')))
       throw Error('unsupported callable declaration');
     const id=name+'/'+params.length;
     if(ids.has(id))throw Error('ambiguous callable identity');
@@ -46,7 +46,7 @@ function checkedIndexProjection(source,unit,{allowPublic=false,includeBody=false
       gaps:body===null?['body-not-exported','spans-not-exported']:['body-profile-limited','spans-not-exported'],rejected:null});
     for(let i=0;i<params.length;i++){
       const p=params[i];
-      records.push({kind:'binding',id:id+'#'+p+'@0',fn:id,name:p,type:'int',
+      records.push({kind:'binding',id:id+'#'+p+'@0',fn:id,name:p,type:types[i],
         mutable:false,role:'param',param_index:i,line:0,col:0});
     }
     if(body!==null)records.push(...body);
