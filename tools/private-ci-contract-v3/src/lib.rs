@@ -7,6 +7,7 @@ use std::{collections::BTreeSet, fmt};
 
 #[path = "../../private-ci-admission-v3.rs"]
 pub mod admission;
+pub mod plan;
 
 const LIMIT: usize = 1024 * 1024;
 
