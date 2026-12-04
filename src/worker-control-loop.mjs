@@ -130,13 +130,16 @@ export function createWorkerControlLoop({
         // Quanta must not await a JS Promise while claiming an actor turn.
         // The compiler must snapshot a continuation and explicitly resume it.
         if (result != null && (typeof result === 'object' || typeof result === 'function')) {
-          const then = result.then;
-          if (typeof then === 'function') {
-            // Observe a real rejected Promise so the host does not leak an
-            // unhandled rejection; no settlement re-enters this turn.
-            void Promise.resolve(result).catch(() => {});
+          // Trusted built-ins and ordinary Promise species. Observe real
+          // Promise rejection without assimilating arbitrary thenables or
+          // consulting a possibly shadowed then/catch on a native Promise.
+          let native = false;
+          try {
+            Promise.prototype.then.call(result, undefined, () => {});
+            native = true;
+          } catch { /* not an ordinary native Promise */ }
+          if (native || typeof result.then === 'function')
             throw new TypeError('control-loop turns must be synchronous quanta');
-          }
         }
         completed++;
       } catch (error) {report(error);}
