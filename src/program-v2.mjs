@@ -3251,6 +3251,20 @@ function resolveProgram(parsed, indexLocals) {
            ['int','inferredInt'].includes(expr.localType) &&
            /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(expr.name))
           indexLocals.set(slot,Object.freeze({name:expr.name,mutable:false}));
+        // Retain only checked straight-line scalar let/set provenance.
+        // Each rebind is a new IR slot but denotes the same source binding.
+        // Never infer mutability from an arbitrary lowered local.
+        if(indexLocals && type==='int' && owner.kind==='fnc' && !owner.inlineTask &&
+           expr.lexicalLet===true && !taskMutable && !expr.writable && !expr.rebind &&
+           !expr.taskRebind && !expr.literalRebind && !expr.literalName && !expr.literalMutable &&
+           !expr.bindingTransfer && !expr.transferSet && expr.localType==='int' &&
+           /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(expr.name)){
+          if(!previous && !expr.scalarSet)
+            indexLocals.set(slot,Object.freeze({name:expr.name,mutable:true}));
+          else if(expr.scalarSet && previous && indexLocals.get(previous.slot)?.mutable===true &&
+                  indexLocals.get(previous.slot)?.name===expr.name)
+            indexLocals.set(slot,Object.freeze({name:expr.name,mutable:true,previousSlot:previous.slot}));
+        }
         return {kind:taskMutable?'taskMutableLocal':type==='option<bool>'?'optionBoolLocal':type==='trapBoolResult'?'trapBoolLocal':type==='option<int>'?'optionLocal':type==='result<int,int>'?'resultLocal':type==='trapOptionResult'?'trapOptionLocal':type==='trapResult'?'trapLocal':type==='float'?'floatLocal':type==='bool'?'boolLocal':type==='string'?'stringLocal':'local',slot,init,
           body:resolve(expr.body,owner,depth+1,[...bindings,{name:expr.name,slot,type,writable:expr.writable===true&&type==='string',taskMutable,lexicalLet:expr.lexicalLet===true&&type==='int',literalMutable:expr.literalMutable===true||expr.literalRebind===true}])};
       }

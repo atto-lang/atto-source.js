@@ -3,7 +3,7 @@
 export function projectBody(fn, functions, indexLocals=new Map()) {
   const id=fn.name+'/'+fn.params.length, rows=[];
   let visited=0;
-  const scope=new Map(),names=new Set(fn.params);
+  const scope=new Map(),names=new Set(fn.params),latest=new Map(),seenSlots=new Set();
   function append(record) {
     if(rows.length>=4096)throw Error('body budget');
     rows.push({...record,fn:id,line:0,col:0,guard:null});
@@ -53,15 +53,28 @@ export function projectBody(fn, functions, indexLocals=new Map()) {
   try {
     let e=fn.body;
     while(e?.kind==='local'){
-      if(++visited>4096||!Number.isSafeInteger(e.slot)||e.slot<0||scope.has(e.slot))throw Error('invalid local slot');
+      if(++visited>4096||!Number.isSafeInteger(e.slot)||e.slot<0||seenSlots.has(e.slot))throw Error('invalid local slot');
+      seenSlots.add(e.slot);
       const meta=indexLocals.get(e.slot);
-      if(!meta||meta.mutable!==false||!/^[A-Za-z_][A-Za-z0-9_]{0,127}(?![\s\S])/.test(meta.name)||names.has(meta.name))throw Error('unretained local identity');
+      if(!meta||typeof meta.mutable!=='boolean'||!/^[A-Za-z_][A-Za-z0-9_]{0,127}(?![\s\S])/.test(meta.name))throw Error('unretained local identity');
       const key=id+'#'+meta.name+'@0';
-      if(rows.length>=4096)throw Error('body budget');
-      rows.push({kind:'binding',id:key,fn:id,name:meta.name,type:'int',mutable:false,role:'local',param_index:null,line:0,col:0});
-      value(e.init,key); // previous scope only
-      append({kind:'ref',binding:key,access:'write'});
-      names.add(meta.name);scope.set(e.slot,key);
+      if(meta.previousSlot!==undefined){
+        if(meta.mutable!==true||latest.get(meta.name)!==meta.previousSlot||
+           scope.get(meta.previousSlot)!==key||
+           indexLocals.get(meta.previousSlot)?.mutable!==true)
+          throw Error('unproven mutable rebind');
+        value(e.init,key); // read the old version before publishing the write
+        append({kind:'ref',binding:key,access:'write'});
+        scope.delete(meta.previousSlot); // no stale capture admission
+      }else{
+        if(names.has(meta.name))throw Error('duplicate source binding');
+        if(rows.length>=4096)throw Error('body budget');
+        rows.push({kind:'binding',id:key,fn:id,name:meta.name,type:'int',mutable:meta.mutable,role:'local',param_index:null,line:0,col:0});
+        value(e.init,key); // previous scope only
+        append({kind:'ref',binding:key,access:'write'});
+        names.add(meta.name);
+      }
+      scope.set(e.slot,key);latest.set(meta.name,e.slot);
       e=e.body;
     }
     value(e,id+'#return');
