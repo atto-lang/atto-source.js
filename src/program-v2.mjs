@@ -1105,6 +1105,30 @@ class Parser {
         if(message.kind!=='localString')fail('E_STDOUT_LITERAL: bounded string literal required',message);
         this.i++;this.expect(')');this.expect(';');
         statements.push({kind:'stdoutDefer',message:message.literal});
+      } else if(this.peek().value==='stdio'&&this.tokens[this.i+1]?.value==='.'&&
+                ['print','println','log'].includes(this.tokens[this.i+2]?.value)&&this.tokens[this.i+3]?.value==='(') {
+        // Literal-only hosted profile: lower a complete immutable record into
+        // the existing capability-checked stdout IR; never evaluate source as JS.
+        const mode=this.tokens[this.i+2].value;
+        this.i+=4;
+        const parts=[];
+        if(!this.eat(')')){
+          do {
+            if(parts.length>=32)fail('E_STDOUT_ARITY: at most 32 arguments',this.peek());
+            const token=this.peek();
+            if(token.kind==='localString'){this.i++;parts.push(token.literal);}
+            else if(this.eat('true'))parts.push('true');
+            else if(this.eat('false'))parts.push('false');
+            else if(this.eat('-'))parts.push(this.integer(true));
+            else if(token.kind==='int')parts.push(this.integer());
+            else fail('E_STDOUT_LITERAL: string, bool or signed i64 literal required',token);
+          }while(this.eat(','));
+          this.expect(')');
+        }
+        this.expect(';');
+        const message=parts.join(mode==='log'?' ':'')+(mode==='print'?'':'\n');
+        if(!validLocalString(message))fail('E_STDOUT_RECORD_LIMIT: 256 UTF-8 bytes',this.peek());
+        statements.push({kind:'stdoutWrite',message});
       } else if(['stdio . out . write (','process . stdout . write (','stdio . stdout . write ('].includes(this.tokens.slice(this.i,this.i+6).map(t=>t.value).join(' '))) {
         this.i+=6;const message=this.peek();
         if(message.kind!=='localString')fail('E_STDOUT_LITERAL: bounded string literal required',message);
@@ -3558,7 +3582,7 @@ function emitProgram(program) {
       case 'taskDeferInt':return '(()=>{try{return '+emitExpr(expr.body,depth+1)+';}finally{_v'+expr.slot+'='+emitExpr(expr.value,depth+1)+';}})()';
       case 'taskSet':return '(()=>{_v'+expr.slot+'=_check('+emitExpr(expr.value,depth+1)+');return '+emitExpr(expr.body,depth+1)+';})()';
       case 'rootStdoutDefer':case 'taskDefer':return '(()=>{try{return '+emitExpr(expr.body,depth+1)+';}finally{_writeStdout(_stdout,'+JSON.stringify(expr.message)+');}})()';
-      case 'stdoutSeq':return '(()=>{_writeStdout(_stdout,'+JSON.stringify(expr.message)+');return '+emitExpr(expr.body,depth+1)+';})()';
+      case 'stdoutSeq':return expr.message===''?emitExpr(expr.body,depth+1):'(()=>{_writeStdout(_stdout,'+JSON.stringify(expr.message)+');return '+emitExpr(expr.body,depth+1)+';})()';
       case 'seqVoidCall':
         return '(()=>{'+emitExpr(expr.call,depth+1)+';return '+
           emitExpr(expr.value,depth+1)+';})()';
