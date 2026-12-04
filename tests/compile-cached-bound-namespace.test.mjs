@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {compileCachedBoundNamespace,boundNamespaceCompilerClosureSha256} from '../src/compile-cached-bound-namespace.node.mjs';
 import {PinnedScalarNamespaceEsmSession} from '../src/pinned-scalar-namespace-esm.node.mjs';
+import {scalarCompilerClosureSha256} from '../src/compile-cached-scalar-unit.node.mjs';
 import {makeLedgerRecord} from '../src/compiler-cache-envelope.node.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const scope='tenant/bound-namespace',master=Buffer.alloc(32,7),ledgerRecord=makeLedgerRecord(scope,1n,master),ledgerPin=Buffer.from(hash(ledgerRecord),'hex');
@@ -53,5 +54,27 @@ test('persistent bound namespace actual guest, independently pinned edits and re
   const manifestEdit=providerManifest.replace('["src/local.atto", "src/unit.atto"]','["src/unit.atto", "src/local.atto"]');
   const d=compileCachedBoundNamespace(options(root,edited,manifestEdit));assert.equal(d.emitted,1);assert.notEqual(d.key,c.key);assert.equal(d.code,c.code);
   console.log('BOUND_NAMESPACE_ESM|guest=42/43|local-edit-and-child-hit|zero-codegen|independent-pins|manifest-miss|clean-equivalent');
+ }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+test('namespace cache inherits scalar installation closure and rejects incomplete pins on cold and warm paths',()=>{
+ const root=mkdtempSync(join(tmpdir(),'atto-namespace-install-'));
+ try{
+   const opts=options(root),first=compileCachedBoundNamespace(opts),before=disk(root);
+   const read=name=>readFileSync(new URL('../src/'+name,import.meta.url));
+   const names=['compiler.mjs','scalar-ir.mjs','execution-domain-admission.mjs','http-actor-admission.mjs','string-literal-syntax.mjs','core-future-ownership.mjs','bang-keyword-separator.mjs','portable-unicode-identifier-v1.mjs','ir-data-snapshot.mjs','entry-metering-v1.mjs','compiler-cache-envelope.node.mjs','compiler-artifact-store.node.mjs','compile-cached-scalar-unit.node.mjs','void-lambda-v1.mjs','int-const-lambda-v1.mjs'].sort();
+   const entries=names.map(name=>[name,hash(read(name))]);
+   assert.equal(scalarCompilerClosureSha256(),hash(JSON.stringify(['atto-js-scalar-install-v2',entries])));
+   const extra=['pinned-scalar-namespace-esm.node.mjs','compile-cached-bound-namespace.node.mjs'].map(name=>[name,hash(read(name))]);
+   for(const missing of ['void-lambda-v1.mjs','int-const-lambda-v1.mjs']){
+     const incomplete=hash(JSON.stringify(['atto-js-scalar-install-v2',entries.filter(([name])=>name!==missing)]));
+     const pin=hash(JSON.stringify(['atto-js-bound-namespace-install-v1',incomplete,extra]));
+     for(const cold of [true,false]){
+       assert.throws(()=>compileCachedBoundNamespace({...opts,cold,expectedCompilerSha256:pin}),/E_CACHE_COMPILER/);
+       assert.deepEqual(disk(root),before);
+     }
+   }
+   const hit=compileCachedBoundNamespace(opts);
+   assert.equal(hit.key,first.key);assert.equal(hit.reused,1);
  }finally{rmSync(root,{recursive:true,force:true});}
 });
