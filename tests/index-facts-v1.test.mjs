@@ -21,7 +21,9 @@ test('actual scalar compiler: common declaration corpus and exact byte identity'
   assert.deepEqual(rows.filter(r=>r.kind==='binding').map(r=>[r.id,r.param_index,r.type]),[
     ['increment/1#input@0',0,'int'],['twice/1#input@0',0,'int']]);
   assert.ok(rows.filter(r=>r.kind==='function').every(r=>r.coverage==='partial'&&r.gaps.length&&r.line===0));
-  assert.ok(rows.every(r=>['function','binding'].includes(r.kind)));
+  assert.ok(rows.every(r=>['function','binding','ref','flow','call'].includes(r.kind)));
+  assert.ok(rows.find(r=>r.kind==='function'&&r.id==='main/0').gaps.includes('body-not-exported'));
+  assert.ok(rows.find(r=>r.kind==='function'&&r.id==='increment/1').gaps.includes('body-profile-limited'));
   assert.equal(indexFactsV1(source,'src/scalar_chain.atto'),text);
   assert.equal(compileAttoScalarV1(source),before);
 });
@@ -140,4 +142,92 @@ test('checked call graph CLI fails closed before publication',()=>{
       assert.notEqual(bad.status,0);assert.equal(bad.stdout,'');
     }
   }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('checked direct calls preserve argument order, repeated reads and return lineage',()=>{
+  const code='fnc subtract(int a, int b): int { return a - b; }\nfnc relay(int x, int y): int { return subtract(y, x + y + x); }\nfnc main(): int { return relay(3, 8); }\n';
+  const ordinary=compileAttoScalarV1(code);
+  const rows=indexFactsV1(code,'body.atto').trim().split('\n').map(JSON.parse);
+  const call=rows.find(r=>r.kind==='call'&&r.fn==='relay/2');
+  assert.equal(call.callee,'subtract/2');
+  assert.equal(call.certainty,'EXACT');
+  assert.deepEqual(call.args,[{reads:['relay/2#y@0'],direct:true},
+    {reads:['relay/2#x@0','relay/2#y@0'],direct:false}]);
+  assert.deepEqual(rows.filter(r=>r.kind==='flow'&&r.fn==='relay/2').map(r=>[r.dst,r.src,r.rel]),[
+    ['subtract/2#param0','relay/2#y@0','PASSED_AS'],
+    ['subtract/2#param1','relay/2#x@0','PASSED_DERIVED'],
+    ['subtract/2#param1','relay/2#y@0','PASSED_DERIVED'],
+    ['relay/2#return','subtract/2#return','RETURNED_FROM']]);
+  assert.equal(rows.filter(r=>r.kind==='ref'&&r.fn==='relay/2').length,4);
+  assert.equal(compileAttoScalarV1(code),ordinary);
+});
+test('unsupported nested call does not leak prior provisional reads',()=>{
+  const code='fnc f(int a,int b):int{return a-b;} fnc g(int x):int{return f(x,f(x,1));} fnc main():int{return g(4);}';
+  const rows=indexFactsV1(code,'body.atto').trim().split('\n').map(JSON.parse);
+  assert.ok(rows.find(r=>r.kind==='function'&&r.id==='g/1').gaps.includes('body-not-exported'));
+  assert.ok(rows.filter(r=>r.fn==='g/1').every(r=>r.kind==='binding'));
+});
+
+test('bounded independent scalar-body multiset oracle and negative mutations',()=>{
+  const path=fileURLToPath(new URL('./index-scalar-body-model.mjs',import.meta.url));
+  const run=spawnSync(process.execPath,[path],{encoding:'utf8',timeout:60000});
+  assert.equal(run.status,0,run.stderr);
+  const report=JSON.parse(run.stdout);
+  assert.deepEqual([report.bodies,report.calls,report.denials],[2703,900,90]);
+  assert.equal(Object.keys(report.mutations).length,5);
+  assert.ok(Object.values(report.mutations).every(n=>n>0));
+});
+
+test('retained immutable source locals: exact binding, read/write and return lineage',()=>{
+  const code='fnc main(): int { val int x = 10; val int y = x + x; return y; }';
+  const ordinary=compileAttoScalarV1(code);
+  const rows=indexFactsV1(code,'logical').trim().split('\n').map(JSON.parse);
+  const x='main/0#x@0',y='main/0#y@0';
+  assert.deepEqual(rows.filter(r=>r.kind==='binding').map(r=>[r.id,r.role,r.mutable,r.param_index]),[[x,'local',false,null],[y,'local',false,null]]);
+  assert.deepEqual(rows.filter(r=>r.kind==='ref').map(r=>[r.binding,r.access]),[[x,'write'],[x,'read'],[x,'read'],[y,'write'],[y,'read']]);
+  assert.deepEqual(rows.filter(r=>r.kind==='flow').map(r=>[r.dst,r.src,r.rel]),[[y,x,'DERIVED_FROM'],['main/0#return',y,'COPIED_FROM']]);
+  assert.equal(compileAttoScalarV1(code),ordinary);
+  assert.deepEqual(JSON.parse(indexCallGraphV1(code,'logical')).direct_calls,[]);
+});
+test('unsupported mutable or nested local initializer does not publish prefix',()=>{
+  const code='fnc f(int x):int{return x;} fnc main():int{val int x=1;val int y=f(f(x));return y;}';
+  const rows=indexFactsV1(code,'logical').trim().split('\n').map(JSON.parse);
+  assert.ok(rows.find(r=>r.kind==='function'&&r.id==='main/0').gaps.includes('body-not-exported'));
+  assert.ok(rows.filter(r=>r.fn==='main/0').length===0);
+});
+
+test('independent bounded lexical-slot model is mandatory',()=>{
+  const path=fileURLToPath(new URL('./index-local-body-model.mjs',import.meta.url));
+  const run=spawnSync(process.execPath,[path],{encoding:'utf8',timeout:60000});
+  assert.equal(run.status,0,run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout),{worlds:140608,accepted:21840,denied:118768,metadataDenials:7,duplicateReads:10488});
+});
+test('inferred immutable locals, call results, and unsupported mutable profile',()=>{
+  const cases=[
+    ['fnc main():int { val x = 3; return x; }',true],
+    ['fnc main():int { let int x = 3; return x; }',false],
+    ['fnc helper(int z):int{return z+1;} fnc main():int{val int x=3;val int y=helper(x);return y;}',true]
+  ];
+  for(const [code,accepted] of cases){
+    const ordinary=compileAttoScalarV1(code);
+    const rows=indexFactsV1(code,'logical').trim().split('\n').map(JSON.parse);
+    const body=rows.filter(r=>r.fn==='main/0');
+    assert.equal(body.length>0,accepted);
+    if(code.includes('helper')){
+      const returned=body.find(r=>r.rel==='RETURNED_FROM');
+      assert.deepEqual([returned.dst,returned.src],['main/0#y@0','helper/1#return']);
+      assert.deepEqual(JSON.parse(indexCallGraphV1(code,'logical')).direct_calls,[['main/0','helper/1']]);
+    }
+    assert.equal(compileAttoScalarV1(code),ordinary);
+  }
+});
+
+test('body sidecar refuses unproven argument ordering metadata atomically',async()=>{
+  const {projectBody}=await import('../src/index-scalar-body-v1.mjs');
+  const functions=[{name:'target',params:['a','b']},{name:'relay',params:['x','y']}];
+  const args=[{kind:'param',index:0},{kind:'param',index:1}];
+  for(const metadata of [{paramOrder:[1,0]},{argOrder:[1,0]},{paramOrder:[]},{argOrder:null}]){
+    const body={kind:'call',target:0,args,...metadata};
+    assert.equal(projectBody({...functions[1],body},functions),null);
+  }
 });
