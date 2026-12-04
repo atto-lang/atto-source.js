@@ -566,7 +566,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
           if(d>16)fail('ordinary loop branch depth');
           const local=[...outer];
           const localWritable=new Set(allowed);
-          let terminated=false;
+          let terminated=false,defers=0;
           const exits=items=>{const last=items.at(-1);return !!last&&(['return','break','continue'].includes(last.kind)||(last.kind==='branch'&&exits(last.yes)&&exits(last.no)));};
           return sequence(items,128,'ordinary loop steps').map(st=>{
             if(terminated)fail('unreachable ordinary loop step');
@@ -581,6 +581,13 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
             if(k.value==='loop'){
               record(st,['kind','condition','steps'],'nested ordinary loop');
               return {kind:'loop',condition:operand(st.condition,'bool',local,d),steps:steps(st.steps,local,d+1,localWritable)};
+            }
+            if(k.value==='loopStdoutDefer'){
+              record(st,['kind','message'],'ordinary loop literal cleanup');
+              if(++defers>8||allowStdout!==true||moduleNames.length||classHeaders.length||generatorHeaders.length||
+                 headers.some(f=>f.name==='stdio'||f.name==='process'||f.params.includes('stdio')||f.params.includes('process'))||!validLocalString(st.message))
+                fail('E_STDOUT_PROFILE: invalid loop cleanup capability');
+              return {kind:k.value,message:st.message};
             }
             if(k.value==='break'||k.value==='continue'){
               record(st,['kind'],'ordinary loop exit');

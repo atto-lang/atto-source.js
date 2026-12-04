@@ -1383,7 +1383,7 @@ class Parser {
   // arbitrary effect statements are admitted inside a loop.
   ordinaryLoopSteps(ends,depth=0){
     if(depth>16)fail('E_ORDINARY_LOOP_PROFILE: branch depth',this.peek());
-    const steps=[];
+    const steps=[];let defers=0;
     while(!ends.includes(this.peek().value)){
       if(this.peek().kind==='eof'||steps.length>=128||++this.statementNodes>MAX_TOKENS)
         fail('E_ORDINARY_LOOP_PROFILE: loop statement budget or delimiter',this.peek());
@@ -1397,6 +1397,13 @@ class Parser {
         const kind=this.tokens[this.i++].value;this.expect(';');
         steps.push({kind});
         if(!ends.includes(this.peek().value))fail('unreachable statement after loop exit',this.peek());
+      }else if(this.eat('defer')){
+        if(++defers>8||!['stdio . out . write (','process . stdout . write ('].includes(this.tokens.slice(this.i,this.i+6).map(t=>t.value).join(' ')))
+          fail('E_STDOUT_PROFILE: loop requires bounded literal stdout defer',this.peek());
+        this.i+=6;const message=this.peek();
+        if(message.kind!=='localString')fail('E_STDOUT_LITERAL: bounded string literal required',message);
+        this.i++;this.expect(')');this.expect(';');
+        steps.push({kind:'loopStdoutDefer',message:message.literal});
       }else if(this.eat('set')){
         const name=this.name();this.expect('=');const value=this.expression();this.expect(';');
         steps.push({kind:'set',name,value});
@@ -1526,7 +1533,7 @@ class Parser {
             if(++total>MAX_TOKENS)fail('expanded loop budget');
             if(st.kind==='branch'){add(st.condition);visit(st.yes,d+1);visit(st.no,d+1);}
             else if(st.kind==='loop'){add(st.condition);visit(st.steps,d+1);}
-            else if(!['break','continue'].includes(st.kind))add(st.init??st.value);
+            else if(!['break','continue','loopStdoutDefer'].includes(st.kind))add(st.init??st.value);
           }};
           add(expr.condition);visit(expr.steps,0);add(expr.body);break;
         }
@@ -3033,6 +3040,12 @@ function resolveProgram(parsed) {
             if(++nodeCount>MAX_TOKENS)fail('loop node budget');
             if(st.kind==='branch')return {kind:'branch',condition:operand(st.condition,sc,d),yes:steps(st.yes,sc,d+1),no:steps(st.no,sc,d+1)};
             if(st.kind==='loop')return {kind:'loop',condition:operand(st.condition,sc,d),steps:steps(st.steps,sc,d+1)};
+            if(st.kind==='loopStdoutDefer'){
+              if(owner.params.some(n=>n==='stdio'||n==='process')||sc.some(b=>b.name==='stdio'||b.name==='process')||
+                 functions.some(f=>f.name==='stdio'||f.name==='process')||modules.length||classes.length||generators.length)
+                fail('E_STDOUT_PROFILE: unshadowed literal loop cleanup required');
+              return {kind:st.kind,message:st.message};
+            }
             if(st.kind==='break'||st.kind==='continue')return {kind:st.kind};
             if(st.kind==='return')return {kind:'return',value:operand(st.value,sc,d)};
             if(st.kind==='set'){
@@ -3586,7 +3599,7 @@ function resolveProgram(parsed) {
 }
 function emitProgram(program) {
   const hosted=program.functions.some(f=>hasStdout(f.body));
-  function hasStdout(n){return !!n&&typeof n==='object'&&(['rootStdoutDefer','stdoutSeq','taskDefer'].includes(n.kind)||Object.values(n).some(hasStdout));}
+  function hasStdout(n){return !!n&&typeof n==='object'&&(['rootStdoutDefer','stdoutSeq','taskDefer','loopStdoutDefer'].includes(n.kind)||Object.values(n).some(hasStdout));}
   const hostArgs=args=>hosted?['_stdout',...args]:args;
   const out=[
     '// experimental Oreslang program-v2, provisional signed-64 integer model',
@@ -3626,8 +3639,20 @@ function emitProgram(program) {
       }
       case 'ordinaryLoop': {
         const e=(x,d)=>emitExpr(x,d+1);
-        const steps=(items,d)=>items.map(st=>{
+        const steps=(items,d)=>{
           if(d>MAX_DEPTH)fail('loop codegen depth');
+          let code='',cleanups=0;
+          for(const st of items){
+            // Wrap the remaining statements at the reached registration point.
+            // JS finally runs on fallthrough, nearest-loop exit, return or throw.
+            if(st.kind==='loopStdoutDefer'){code+='try{';cleanups++;continue;}
+            code+=step(st,d);
+          }
+          for(let i=items.length-1;i>=0;i--)if(items[i].kind==='loopStdoutDefer')
+            code+='}finally{_writeStdout(_stdout,'+JSON.stringify(items[i].message)+');}';
+          return code;
+        };
+        const step=(st,d)=>{
           if(st.kind==='branch')return 'if('+e(st.condition,d)+'){'+steps(st.yes,d+1)+'}else{'+steps(st.no,d+1)+'}';
           if(st.kind==='loop')return 'while('+e(st.condition,d)+'){'+steps(st.steps,d+1)+'}';
           if(st.kind==='break'||st.kind==='continue')return st.kind+';';
@@ -3635,7 +3660,7 @@ function emitProgram(program) {
           if(st.kind==='bind'||st.kind==='mutableBind')return (st.kind==='mutableBind'?'let ':'const ')+'_v'+st.slot+'='+e(st.init,d)+';';
           if(st.kind==='set')return '_v'+st.slot+'='+e(st.value,d)+';';
           fail('unknown ordinary loop step');
-        }).join('');
+        };
         return '(()=>{'+expr.states.map(st=>'let _v'+st.slot+'='+e(st.init,depth)+';').join('')+
           'while('+e(expr.condition,depth)+'){'+steps(expr.steps,depth+1)+'}return '+e(expr.body,depth)+';})()';
       }
@@ -3797,7 +3822,7 @@ function emitProgram(program) {
       case 'binary':case 'floatBin':case 'compare':case 'boolCompare':case 'stringCompare':case 'numericCompare':case 'symbolCompare':
         return usesSymbol(expr.left)||usesSymbol(expr.right);
       case 'ordinaryLoop': {
-        const visit=steps=>steps.some(st=>st.kind==='branch'?usesSymbol(st.condition)||visit(st.yes)||visit(st.no):st.kind==='loop'?usesSymbol(st.condition)||visit(st.steps):['break','continue'].includes(st.kind)?false:usesSymbol(st.init??st.value));
+        const visit=steps=>steps.some(st=>st.kind==='branch'?usesSymbol(st.condition)||visit(st.yes)||visit(st.no):st.kind==='loop'?usesSymbol(st.condition)||visit(st.steps):['break','continue','loopStdoutDefer'].includes(st.kind)?false:usesSymbol(st.init??st.value));
         return expr.states.some(st=>usesSymbol(st.init))||usesSymbol(expr.condition)||visit(expr.steps)||usesSymbol(expr.body);
       }
       case 'scalarWhileMany': {
@@ -3852,7 +3877,7 @@ function emitProgram(program) {
       case 'binary':case 'floatBin':case 'compare':case 'boolCompare':case 'stringCompare':case 'numericCompare':case 'symbolCompare':
         return usesPortableRuntime(expr.left)||usesPortableRuntime(expr.right);
       case 'ordinaryLoop': {
-        const visit=steps=>steps.some(st=>st.kind==='branch'?usesPortableRuntime(st.condition)||visit(st.yes)||visit(st.no):st.kind==='loop'?usesPortableRuntime(st.condition)||visit(st.steps):['break','continue'].includes(st.kind)?false:usesPortableRuntime(st.init??st.value));
+        const visit=steps=>steps.some(st=>st.kind==='branch'?usesPortableRuntime(st.condition)||visit(st.yes)||visit(st.no):st.kind==='loop'?usesPortableRuntime(st.condition)||visit(st.steps):['break','continue','loopStdoutDefer'].includes(st.kind)?false:usesPortableRuntime(st.init??st.value));
         return expr.states.some(st=>usesPortableRuntime(st.init))||usesPortableRuntime(expr.condition)||visit(expr.steps)||usesPortableRuntime(expr.body);
       }
       case 'scalarWhileMany': {
