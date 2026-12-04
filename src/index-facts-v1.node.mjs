@@ -139,6 +139,12 @@ export function indexCfgV1(source,unit){
     const edge=(b,args=[])=>({target:b.id,args:args.map(v=>v.id)});
     const params=f.params.map((_,i)=>emit('Argument',{integer:String(i)}));
     const needInt=v=>{if(v.type!=='int')throw Error('CFG integer operand');return v;};
+    // Deliberately restricted flat mutable integer loop lane. Locals are
+    // admitted only in functions containing this explicit checked IR node.
+    let cursor=f.body;
+    while(cursor.kind==='local')cursor=cursor.body;
+    const loopLane=cursor.kind==='ordinaryLoop';
+    const captures=new Map();
     function lower(e,depth=0){
       if(depth>=128)throw Error('CFG expression depth');
       switch(e.kind){
@@ -149,6 +155,53 @@ export function indexCfgV1(source,unit){
         case 'param':
           if(!Number.isSafeInteger(e.index)||e.index<0||e.index>=params.length)throw Error('CFG parameter reference');
           return params[e.index];
+        case 'capture':
+          if(!loopLane||!captures.has(e.slot))throw Error('CFG unbound capture');
+          return captures.get(e.slot);
+        case 'local':{
+          if(!loopLane||captures.has(e.slot))throw Error('unsupported CFG local');
+          const v=needInt(lower(e.init,depth+1));
+          captures.set(e.slot,v);
+          try{return lower(e.body,depth+1);}finally{captures.delete(e.slot);}
+        }
+        case 'ordinaryLoop':{
+          if(!loopLane||!Array.isArray(e.states)||e.states.length<1||e.states.length>64||
+             !e.steps.every(st=>['set','bind','mutableBind'].includes(st.kind)))
+            throw Error('unsupported CFG flat loop');
+          const outer=new Map(captures),slots=e.states.map(st=>st.slot);
+          if(new Set(slots).size!==slots.length||slots.some(slot=>captures.has(slot)))
+            throw Error('CFG loop slots');
+          const initial=e.states.map(st=>needInt(lower(st.init,depth+1)));
+          const from=current,header=block(),body=block(),exit=block();
+          const phi=()=>{
+            budget(1,0);const v={id:next++,type:'int'};header.params.push(v);return v;
+          };
+          slots.forEach(slot=>captures.set(slot,phi()));
+          const state=new Set(slots),locals=new Set();
+          budget(0,slots.length);term(from,{op:'jump',edge:edge(header,initial)});
+          current=header;const c=lower(e.condition,depth+1);
+          if(c.type!=='bool')throw Error('CFG loop condition');
+          const condEnd=current;
+          budget(0,1);term(condEnd,{op:'branch',condition:c.id,yes:edge(body),no:edge(exit)});
+          current=body;
+          for(const st of e.steps){
+            if(st.kind==='set'){
+              if(!state.has(st.slot))throw Error('unsupported CFG loop assignment');
+              captures.set(st.slot,needInt(lower(st.value,depth+1)));
+            }else{
+              if(captures.has(st.slot))throw Error('CFG duplicate loop local');
+              captures.set(st.slot,needInt(lower(st.init,depth+1)));locals.add(st.slot);
+            }
+          }
+          budget(0,slots.length);term(current,{op:'jump',edge:edge(header,slots.map(slot=>captures.get(slot)))});
+          // The exit sees the header's current values, not the last body's
+          // definitions (which do not dominate a zero-trip exit).
+          captures.clear();for(const [k,v] of outer)captures.set(k,v);
+          slots.forEach((slot,i)=>captures.set(slot,header.params[i]));
+          current=exit;const result=lower(e.body,depth+1);
+          captures.clear();for(const [k,v] of outer)captures.set(k,v);
+          return result;
+        }
         case 'neg':{
           const right=needInt(lower(e.inner,depth+1));
           const left=emit('ConstantI64',{integer:'0'});
