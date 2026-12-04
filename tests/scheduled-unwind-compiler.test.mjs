@@ -136,3 +136,51 @@ test('static cleanup captures remain invocation-local across interleaved owners'
   af.resolve(5n);a.step();assert.deepEqual(a.outcomes,[{kind:'returned',value:42n}]);
   assert.equal(a.loop.retireOwner('a',1),true);assert.equal(b.loop.retireOwner('a',1),true);
 });
+
+
+test('bounded emitted-handler refinement across capture-slot permutations',async()=>{
+  function* permutations(items){
+    if(items.length===0){yield [];return;}
+    for(let i=0;i<items.length;i++)
+      for(const rest of permutations(items.filter((_,j)=>j!==i)))yield [items[i],...rest];
+  }
+  let cases=0;
+  for(const order of permutations(['d0','d1','fallback','body'])){
+    for(const lexical of [['d0','d1'],['d1','d0']]){
+      const text='pub suspends fnc run('+order.map(n=>'take! Future<int> '+n).join(', ')+'): int { '+
+        lexical.map(n=>'defer await '+n+';').join(' ')+' recover |err, cursor| -> { return await fallback; }; return await body; }';
+      const emitted=compileScheduledUnwindV1(text);
+      assert.doesNotMatch(emitted,/=>/);
+      const guest=await compile(text);
+      for(const cause of ['return','raise','cancel']){
+        const h=harness();
+        const futures=Object.fromEntries(order.map(n=>[n,new SelectableI64Future()]));
+        const assertWaiter=expected=>{
+          for(const n of order)assert.equal(futures[n].pendingWaiters,n===expected?1:0, n+' '+order+' '+lexical+' '+cause);
+        };
+        assert.equal(guest.start(runtime,h.loop,'a',identity,order.map(n=>futures[n]),v=>h.outcomes.push(v)),true);
+        h.step();assertWaiter('body');
+        if(cause==='return')futures.body.resolve(23n);
+        else if(cause==='raise')futures.body.fail(Error('body'));
+        else futures.body.cancel();
+        for(const n of [...lexical].reverse()){
+          h.step();assertWaiter(n);assert.deepEqual(h.outcomes,[]);
+          assert.equal(h.loop.retireOwner('a',1),false);
+          futures[n].resolve(1n);
+        }
+        h.step();
+        if(cause==='raise'){
+          assertWaiter('fallback');assert.deepEqual(h.outcomes,[]);
+          futures.fallback.resolve(71n);h.step();
+          assert.equal(h.outcomes[0].kind,'recovered');assert.equal(h.outcomes[0].value,71n);
+        }else if(cause==='return')assert.deepEqual(h.outcomes,[{kind:'returned',value:23n}]);
+        else assert.equal(h.outcomes[0].failure_kind,'cancel');
+        assertWaiter(null);assert.equal(h.outcomes.length,1);
+        assert.equal(h.loop.retireOwner('a',1),true);
+        cases++;
+      }
+    }
+  }
+  assert.equal(cases,144);
+  console.log('STATIC_CLEANUP_REFINEMENT cases='+cases);
+});
