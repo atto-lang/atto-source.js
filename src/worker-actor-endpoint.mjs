@@ -4,6 +4,10 @@ import {copyOwnedValue,copyOwnedValueWithBytes} from './worker-actor-copy.mjs';
 // revokes the session and suppresses late replies; it does not preempt code.
 const PROTOCOL='ores.js.worker.v1';
 const MAX_CONFIGURED_PENDING_BYTES=256*1024*1024;
+// Capture before importing guest ESM; preserve the newer fuel and lifecycle fences.
+const nativePush=Array.prototype.push,nativeShift=Array.prototype.shift;
+const nativeFreeze=Object.freeze,nativeSafeInteger=Number.isSafeInteger;
+const nativeIsArray=Array.isArray,nativeApply=Reflect.apply,nativeDescriptor=Object.getOwnPropertyDescriptor;
 const errorText=e=>{
   try{return String(e?.message ?? e).slice(0,512);}
   catch{return 'uninspectable actor failure';}
@@ -22,7 +26,7 @@ export function installWorkerActorEndpoint({subscribe,post}) {
     terminal=true;
     // Release queued reservations immediately. The current executing turn
     // retains its loan until its finally block runs (no forced preemption).
-    for(const item of queue){inFlight--;inFlightBytes-=item.bytes;}
+    for(let i=0;i<queue.length;i++){inFlight--;inFlightBytes-=queue[i].bytes;}
     queue.length=0;
     try{reply({kind:'fatal',error:reason});}catch{/* transport already lost */}
   }
@@ -31,17 +35,21 @@ export function installWorkerActorEndpoint({subscribe,post}) {
     processing=true;
     try{
       while(!terminal&&queue.length){
-        const frame=queue.shift();
-        let completed=false,claimed=false,response;
-        const self=Object.freeze({
+        const frame=nativeApply(nativeShift,queue,[]);
+        let completed=false,claimed=false,responding=false,response;
+        const self=nativeFreeze({
           respond(value){
-            if(terminal||completed||claimed||!frame.reply)
+            if(terminal||completed||claimed||responding||!frame.reply)
               throw new Error('reply unavailable or already claimed');
-            response=copyOwnedValue(value);
-            claimed=true;
+            responding=true;
+            try{
+              const snapshot=copyOwnedValue(value);
+              if(terminal||completed||claimed)throw new Error('reply unavailable or already claimed');
+              response=snapshot;claimed=true;
+            }finally{responding=false;}
           },
           done(){
-            if(terminal||completed)throw new Error('delivery already completed');
+            if(terminal||completed||responding)throw new Error('delivery already completed or response in progress');
             completed=true;
           }
         });
@@ -51,18 +59,23 @@ export function installWorkerActorEndpoint({subscribe,post}) {
           if(!completed)throw new Error('actor handler must call self.done()');
           if(frame.reply&&!claimed)
             throw new Error('request completed without self.respond()');
-          reply({kind:'result',id:frame.id,ok:true,
-            value:frame.reply?response:null});
+          // A throwing transport may already have delivered this result.
+          // Revoke the session instead of attempting a second result.
+          try{reply({kind:'result',id:frame.id,ok:true,value:frame.reply?response:null});}
+          catch{fail('actor result transport failure');break;}
         }catch(error){
+          completed=true; // revoke self before error descriptor/formatting callbacks
           // A metered scalar module is permanently exhausted; revoke only its worker.
           // Do not invoke a guest error code getter when classifying termination.
           let fuelExhausted=false;
-          try{fuelExhausted=error!==null&&(typeof error==='object'||typeof error==='function')&&Object.getOwnPropertyDescriptor(error,'code')?.value==='ATTO_GUEST_FUEL_EXHAUSTED';}
+          try{fuelExhausted=error!==null&&(typeof error==='object'||typeof error==='function')&&nativeDescriptor(error,'code')?.value==='ATTO_GUEST_FUEL_EXHAUSTED';}
           catch{fail('invalid actor handler error');break;}
           if(fuelExhausted){fail('actor guest execution fuel exhausted');break;}
           if(!terminal){
-            try{reply({kind:'result',id:frame.id,ok:false,error:errorText(error)});}
-            catch{fail('actor result transport failure');}
+            try{
+              const reason=errorText(error);
+              if(!terminal)reply({kind:'result',id:frame.id,ok:false,error:reason});
+            }catch{fail('actor result transport failure');}
           }
         }finally{
           completed=true;
@@ -84,9 +97,10 @@ export function installWorkerActorEndpoint({subscribe,post}) {
     }
     const protocol=frame.protocol;
     if(terminal)return;
+    if(protocol!==PROTOCOL){fail('invalid actor frame');return;}
     const kind=frame.kind;
     if(terminal)return;
-    if(protocol!==PROTOCOL||!['init','deliver'].includes(kind)){
+    if(kind!=='init'&&kind!=='deliver'){
       fail('invalid actor frame');return;
     }
     if(kind==='init'){
@@ -105,10 +119,10 @@ export function installWorkerActorEndpoint({subscribe,post}) {
       if(typeof moduleUrl!=='string'||!moduleUrl||
          typeof exportName!=='string'||
          !/^[A-Za-z_][A-Za-z0-9_]*$/.test(exportName)||
-         !['handler','call'].includes(mode)||
-         !Number.isSafeInteger(pendingLimit)||
+         (mode!=='handler'&&mode!=='call')||
+         !nativeSafeInteger(pendingLimit)||
          pendingLimit<1||pendingLimit>65536||
-         !Number.isSafeInteger(pendingByteLimit)||
+         !nativeSafeInteger(pendingByteLimit)||
          pendingByteLimit<1||
          pendingByteLimit>MAX_CONFIGURED_PENDING_BYTES){
         fail('invalid actor module descriptor');return;
@@ -119,12 +133,12 @@ export function installWorkerActorEndpoint({subscribe,post}) {
         try{
           const module=await import(moduleUrl);
           if(terminal)return;
-          const fn=Object.getOwnPropertyDescriptor(module,exportName)?.value;
+          const fn=nativeDescriptor(module,exportName)?.value;
           if(typeof fn!=='function')throw new Error('actor entrypoint not found');
           receive=mode==='handler'?fn:(mail,self)=>{
-            if(!mail||!Array.isArray(mail.args)||mail.args.length>128)
+            if(!mail||!nativeIsArray(mail.args)||mail.args.length>128)
               throw new Error('invalid call arguments');
-            const result=fn(...mail.args);
+            const result=nativeApply(fn,undefined,mail.args);
             if(result&&typeof result.then==='function')
               throw new Error('async function ABI unsupported');
             self.respond(result);
@@ -142,7 +156,7 @@ export function installWorkerActorEndpoint({subscribe,post}) {
     if(!initialized){fail('invalid or premature delivery');return;}
     const id=frame.id;
     if(terminal)return;
-    if(!Number.isSafeInteger(id)||id<=lastId){fail('invalid or premature delivery');return;}
+    if(!nativeSafeInteger(id)||id<=lastId){fail('invalid or premature delivery');return;}
     const replyRequested=frame.reply;
     if(terminal)return;
     if(typeof replyRequested!=='boolean'){
@@ -164,7 +178,7 @@ export function installWorkerActorEndpoint({subscribe,post}) {
     lastId=id;
     inFlight++;
     inFlightBytes+=bytes;
-    queue.push({id,reply:replyRequested,value:snapshot,bytes});
+    nativeApply(nativePush,queue,[{id,reply:replyRequested,value:snapshot,bytes}]);
     void drain();
     } catch {fail('invalid actor frame');}
     finally {receivingFrame=false;}

@@ -6,6 +6,9 @@ on:
       - 'stdlib/policy/**'
       - 'tests/arena-policy-differential-v1.mjs'
       - 'tests/arena-quota-lifecycle-guest.test.mjs'
+      - 'tests/arena-policy-bounds.test.mjs'
+      - 'verification/formal/arena-policy-bounds.smt2'
+      - 'verification/formal/arena-mask-equivalence.smt2'
       - 'tests/fixtures/arena-quota-lifecycle-guest.atto'
       - 'tests/run-arena-policy-differential.sh'
       - 'pom.xml'
@@ -28,4 +31,9 @@ jobs:
       - run: |
           set -euo pipefail
           test "$(git hash-object tests/arena-policy-differential-v1.mjs)" = f98055af7bb9b8952664946d2b2a1f3a735dc283
-          node --test tests/arena-quota-lifecycle-guest.test.mjs
+          node --test tests/arena-quota-lifecycle-guest.test.mjs tests/arena-policy-bounds.test.mjs
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          test "$(z3 -T:30 verification/formal/arena-policy-bounds.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nunsat\nunsat\nsat')"
+          expected=$(for i in $(seq 1 63); do printf 'unsat\n'; done; printf 'sat\n')
+          test "$(z3 -T:30 verification/formal/arena-mask-equivalence.smt2)" = "$expected"
