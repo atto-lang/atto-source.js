@@ -2729,7 +2729,7 @@ class Parser {
       if(!arrow&&(canonicalDefault||this.peek().value!=='{'))
         fail("match expression arms require '->'",this.peek());
       const block=this.eat('{');
-      // Closed scalar arm region: explicit int val prefixes, then a
+      // Closed scalar arm region: explicitly typed fixed int prefixes, then a
       // single final return. Lower to existing checked local expression
       // nodes; a return here never targets the enclosing callable.
       // Preserve legacy single-expression and ADT arm forms.
@@ -2737,7 +2737,8 @@ class Parser {
       if(block&&family==='int'){
         let localCount=0,deferCount=0,writeCount=0;
         for(;;){
-          if(this.eat('val')){
+          if(this.eat('val')||this.eat('const')||
+             (this.peek().value==='int'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='=')){
             let name;
             if(this.eat('int'))name=this.name();
             else {name=this.name();this.expect(':');this.expect('int');}
