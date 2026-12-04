@@ -1,0 +1,29 @@
+name: Source-free Rust private CI admission migration
+on:
+  pull_request:
+    paths:
+      - 'tools/private-ci-admission-v3.rs'
+      - '.github/workflows/private-ci-admission-rust.yml'
+      - '.github/private-ci-approved-repositories.txt'
+      - '.github/CODEOWNERS'
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-free:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Native admission tests, no publisher or transfer
+        run: |
+          set -euo pipefail
+          rustc --edition=2021 -D warnings --test tools/private-ci-admission-v3.rs -o /tmp/private-ci-admission-debug
+          /tmp/private-ci-admission-debug
+          rustc --edition=2021 -D warnings --test -C opt-level=3 tools/private-ci-admission-v3.rs -o /tmp/private-ci-admission-release
+          /tmp/private-ci-admission-release
