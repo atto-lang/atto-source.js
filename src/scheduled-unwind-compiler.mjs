@@ -52,9 +52,9 @@ class Parser {
 // passes the backend runtime module namespace; browser and Node use same bytes.
 export function compileScheduledUnwindV1(source){
   const p=new Parser(source).parse();
-  const registrations=p.defers.map(slot=>'  _ctx.register_scheduled_defer(()=>_rt.deferFuture(_ctx,_f['+slot+']));');
-  if(p.recovery!==null)registrations.push('  _ctx.register_scheduled_recover(()=>_rt.recoverFuture(_ctx,_f['+p.recovery+']));');
-  const exit=p.body===null?'_ctx.return_frame_scheduled('+p.value+'n,_loop,_owner,_done)':'_ctx.run_body_scheduled(()=>_rt.awaitFuture(_ctx,_f['+p.body+']),_loop,_owner,_done)';
+  const registrations=p.defers.map(slot=>'  _ctx.register_scheduled_defer_slot(_rt.deferFuture,_f['+slot+']);');
+  if(p.recovery!==null)registrations.push('  _ctx.register_scheduled_recover_slot(_rt.recoverFuture,_f['+p.recovery+']);');
+  const exit=p.body===null?'_ctx.return_frame_scheduled('+p.value+'n,_loop,_owner,_done)':'_ctx.run_body_scheduled_slot(_rt.awaitFuture,_f['+p.body+'],_loop,_owner,_done)';
   return 'export function start(_rt,_loop,_owner,_identity,_futures,_done){\n'+
     '  const _claim=_rt.claimFutures(_futures,'+p.params+');\n  const _f=_claim.futures;\n  try {\n'+
     '  const _ctx=_rt.createContext(_identity);\n  _ctx.push_frame(1);\n'+registrations.join('\n')+'\n'+
