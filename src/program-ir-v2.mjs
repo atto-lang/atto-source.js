@@ -533,6 +533,65 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         }else exits={condition:operand(expr.condition,'bool'),result:operand(expr.result,'int')};
         return {kind:'closedRecur',states,...exits,updates:updates.map(e=>operand(e,'int'))};
       }
+      case 'ordinaryLoop': {
+        if(allowScalarWhile||taskDepth||owner>=headers.length||expected!=='int'||headers[owner].module!==null||headers[owner].kind!=='fnc'||(headers[owner].returnType??'int')!=='int')
+          fail('invalid ordinary scalar loop context');
+        record(expr,['kind','states','condition','steps','body'],'ordinary scalar loop');
+        const scope=[...active],writable=new Set(),sources=new Set();
+        const slot=id=>{
+          if(!Number.isSafeInteger(id)||Object.is(id,-0)||id<0||id>=LIMIT_NODES||captureSlots[owner].has(id)||active.includes(id))
+            fail('invalid or repeated ordinary loop slot');
+          captureSlots[owner].add(id);return id;
+        };
+        const states=sequence(expr.states,64,'ordinary loop states').map(st=>{
+          record(st,['slot','init'],'ordinary loop state');
+          const init=node(st.init,owner,depth+1,'int',active);
+          if(init.kind!=='capture'||sources.has(init.slot)||mutableTaskSlots[owner].has(init.slot))fail('ordinary loop state requires distinct scalar capture');
+          sources.add(init.slot);const id=slot(st.slot);scope.push(id);writable.add(id);return {slot:id,init};
+        });
+        // Only the checked scalar expression vocabulary, including direct
+        // typed calls, is admitted within loop steps and guards.
+        const scalar=e=>{
+          switch(e.kind){
+            case 'int':case 'bool':case 'capture':case 'boolCapture':case 'param':return e;
+            case 'neg':case 'not':scalar(e.inner);return e;
+            case 'binary':case 'compare':case 'boolCompare':scalar(e.left);scalar(e.right);return e;
+            case 'if':scalar(e.condition);scalar(e.yes);scalar(e.no);return e;
+            case 'call':for(const arg of e.args)scalar(arg);return e;
+            default:fail('ordinary loop operand outside checked scalar profile');
+          }
+        };
+        const operand=(e,t,sc,d)=>scalar(node(e,owner,depth+d+1,t,sc));
+        const steps=(items,outer,d)=>{
+          if(d>16)fail('ordinary loop branch depth');
+          const local=[...outer];
+          return sequence(items,128,'ordinary loop steps').map(st=>{
+            if(++nodes>LIMIT_NODES)fail('expression complexity exceeded');
+            const k=Object.getOwnPropertyDescriptor(st??{},'kind');
+            if(!k||!Object.hasOwn(k,'value'))fail('invalid ordinary loop step');
+            if(k.value==='branch'){
+              record(st,['kind','condition','yes','no'],'ordinary loop branch');
+              return {kind:'branch',condition:operand(st.condition,'bool',local,d),yes:steps(st.yes,local,d+1),no:steps(st.no,local,d+1)};
+            }
+            if(k.value==='return'){
+              record(st,['kind','value'],'ordinary loop return');
+              return {kind:'return',value:operand(st.value,'int',local,d)};
+            }
+            if(k.value==='set'){
+              record(st,['kind','slot','value'],'ordinary loop assignment');
+              if(!writable.has(st.slot)||!local.includes(st.slot))fail('assignment outside ordinary loop state');
+              return {kind:'set',slot:st.slot,value:operand(st.value,'int',local,d)};
+            }
+            if(k.value==='bind'){
+              record(st,['kind','slot','init'],'ordinary loop binding');
+              const init=operand(st.init,'int',local,d),id=slot(st.slot);local.push(id);
+              return {kind:'bind',slot:id,init};
+            }
+            fail('invalid ordinary loop step kind');
+          });
+        };
+        return {kind:'ordinaryLoop',states,condition:operand(expr.condition,'bool',scope,0),steps:steps(expr.steps,scope,0),body:node(expr.body,owner,depth+1,'int',scope)};
+      }
       case 'scalarWhileMany': {
         if(allowScalarWhile!==true||owner>=headers.length)fail('scalar loop requires strict source admission');
         record(expr,['kind','states','condition','steps','body'],'scalar loop');

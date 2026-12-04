@@ -1048,7 +1048,15 @@ class Parser {
       if(qualifier&&bindingTokens[1]?.kind==='id'&&bindingTokens[2]?.value===':'&&
           ['int','i64','i32','float','bool','string','Symbol'].includes(bindingTokens[3]?.value)&&bindingTokens[4]?.value===';')
         fail('E_MISSING_INITIALIZER: explicit initializer required',bindingTokens[4]);
-      if(['^?','return?','^?=','return?='].includes(this.peek().value)){
+      if(this.eat('while')){
+        if(depth!==0)fail('E_ORDINARY_LOOP_PROFILE: root loop required',this.peek());
+        const condition=this.expression();
+        const braced=this.eat('{');
+        if(!braced)this.expect('do');
+        const steps=this.ordinaryLoopSteps([braced?'}':'done']);
+        this.expect(braced?'}':'done');
+        statements.push({kind:'ordinaryLoop',condition,steps});
+      } else if(['^?','return?','^?=','return?='].includes(this.peek().value)){
         const marker=this.tokens[this.i++];
         let selectors=null;
         if(marker.value.endsWith('=')){
@@ -1371,6 +1379,39 @@ class Parser {
     for(let i=arms.length-1;i>=0;i--)fallback={kind:'if',condition:arms[i].condition,yes:arms[i].value,no:fallback};
     return {kind:'local',name:slot,localType:'int',init:subject,body:fallback};
   }
+  // Separate checked scalar statement profile; no task, borrow, cleanup or
+  // arbitrary effect statements are admitted inside a loop.
+  ordinaryLoopSteps(ends,depth=0){
+    if(depth>16)fail('E_ORDINARY_LOOP_PROFILE: branch depth',this.peek());
+    const steps=[];
+    while(!ends.includes(this.peek().value)){
+      if(this.peek().kind==='eof'||steps.length>=128||++this.statementNodes>MAX_TOKENS)
+        fail('E_ORDINARY_LOOP_PROFILE: loop statement budget or delimiter',this.peek());
+      if(this.eat('set')){
+        const name=this.name();this.expect('=');const value=this.expression();this.expect(';');
+        steps.push({kind:'set',name,value});
+      }else if(this.eat('const')||this.eat('val')){
+        this.eat('int');const name=this.name();this.expect('=');const init=this.expression();this.expect(';');
+        steps.push({kind:'bind',name,init});
+      }else if(this.eat('return')||this.eat('^')){
+        const value=this.expression();this.expect(';');steps.push({kind:'return',value});
+        if(!ends.includes(this.peek().value))fail('unreachable statement after loop return',this.peek());
+      }else if(this.eat('if')){
+        const condition=this.expression(),braced=this.eat('{');let yes,no=[];
+        if(braced){
+          yes=this.ordinaryLoopSteps(['}'],depth+1);this.expect('}');
+          if(this.eat('else')){this.expect('{');no=this.ordinaryLoopSteps(['}'],depth+1);this.expect('}');}
+        }else{
+          if(!this.eat('then'))this.expect('do');
+          yes=this.ordinaryLoopSteps(['else','fi'],depth+1);
+          if(this.eat('else'))no=this.ordinaryLoopSteps(['fi'],depth+1);
+          this.expect('fi');
+        }
+        steps.push({kind:'branch',condition,yes,no});
+      }else fail('E_ORDINARY_LOOP_PROFILE: unsupported loop statement',this.peek());
+    }
+    return steps;
+  }
   returnsOnAllPaths(stmts) {
     if(!stmts.length)return false;
     const last=stmts[stmts.length-1];
@@ -1391,6 +1432,10 @@ class Parser {
         result={kind:'conditionalReturn',subject:stmt.subject,selectors:stmt.selectors,fallback:result};
       }
       else if(stmt.kind==='tryCatch')result={kind:'tryCatch',name:stmt.name,body:this.lowerStatements(stmt.body,null),handler:this.lowerStatements(stmt.handler,null)};
+      else if(stmt.kind==='ordinaryLoop'){
+        if(result===null)fail('RETURN_EXPLICIT_REQUIRED: loop requires continuation');
+        result={kind:'ordinaryLoop',condition:stmt.condition,steps:stmt.steps,body:result};
+      }
       else if(stmt.kind==='scalarSet'){
         if(stmt.branchOnly||result===null)
           fail('E_SCALAR_SET_SCOPE: branch assignment requires a single-target scalar join');
@@ -1460,6 +1505,14 @@ class Parser {
           else{add(expr.condition);add(expr.result);}
           for(const update of expr.updates)add(update);break;
         case 'if':add(expr.condition);add(expr.yes);add(expr.no);break;
+        case 'ordinaryLoop': {
+          const visit=(steps,d)=>{if(d>16)fail('loop branch depth');for(const st of steps){
+            if(++total>MAX_TOKENS)fail('expanded loop budget');
+            if(st.kind==='branch'){add(st.condition);visit(st.yes,d+1);visit(st.no,d+1);}
+            else add(st.init??st.value);
+          }};
+          add(expr.condition);visit(expr.steps,0);add(expr.body);break;
+        }
         case 'conditionalReturn':add(expr.subject);add(expr.fallback);break;
         case 'seqVoidCall':add(expr.call);add(expr.value);break;
         case 'rootStdoutDefer':case 'stdoutSeq':case 'taskScope':case 'taskDefer':add(expr.body);break;
@@ -2809,7 +2862,7 @@ function resolveProgram(parsed) {
   let nodeCount=0,nextCaptureSlot=0;
   function resolvedType(expr,owner) {
     switch(expr.kind){
-      case 'closedNamedStage':case 'closedRecur':case 'int':case 'neg':case 'binary':case 'capture':case 'match':return 'int';
+      case 'ordinaryLoop':case 'closedNamedStage':case 'closedRecur':case 'int':case 'neg':case 'binary':case 'capture':case 'match':return 'int';
       case 'float':case 'floatNeg':case 'floatBin':case 'floatCapture':return 'float';
       case 'trap':return expr.operandType==='bool'||expr.operandType==='trapBoolResult'?'trapBoolResult':['option<int>','trapOptionResult'].includes(expr.operandType)?'trapOptionResult':'trapResult';
       case 'errorCapture':return 'error';
@@ -2939,6 +2992,41 @@ function resolveProgram(parsed) {
         if(resolvedType(input,owner)!=='int')fail('named stage input must be int');
         const body=validateNamedStageBody(expr.body,()=>{if(++nodeCount>MAX_TOKENS)fail('IR node budget exceeded');});
         return {kind:'closedNamedStage',input,body};
+      }
+      case 'ordinaryLoop':{
+        if(owner.kind!=='fnc'||owner.module!==null||owner.ownerKind==='method'||owner.inlineTask||(owner.returnType??'int')!=='int')
+          fail('E_ORDINARY_LOOP_PROFILE: root int fnc required');
+        const written=new Set();
+        const find=steps=>{for(const st of steps){if(st.kind==='set')written.add(st.name);else if(st.kind==='branch'){find(st.yes);find(st.no);}}};
+        find(expr.steps);
+        if(written.size>64)fail('loop state budget');
+        const scope=[...bindings],states=[],writable=new Set();
+        const slot=()=>{if(nextCaptureSlot>=MAX_TOKENS)fail('loop slot budget');return nextCaptureSlot++;};
+        for(const name of written){
+          const old=bindings.findLast(b=>b.name===name);
+          if(!old||old.type!=='int'||!old.lexicalLet||old.taskMutable)fail('E_ORDINARY_LOOP_PROFILE: mutable int let required');
+          const id=slot();states.push({slot:id,init:{kind:'capture',slot:old.slot}});
+          scope.push({name,type:'int',slot:id,lexicalLet:true});writable.add(id);
+        }
+        const operand=(e,sc,d)=>resolve(e,owner,depth+d+1,sc);
+        const steps=(items,outer,d)=>{
+          if(d>16)fail('loop branch depth');
+          const sc=[...outer];
+          return items.map(st=>{
+            if(++nodeCount>MAX_TOKENS)fail('loop node budget');
+            if(st.kind==='branch')return {kind:'branch',condition:operand(st.condition,sc,d),yes:steps(st.yes,sc,d+1),no:steps(st.no,sc,d+1)};
+            if(st.kind==='return')return {kind:'return',value:operand(st.value,sc,d)};
+            if(st.kind==='set'){
+              const target=sc.findLast(b=>b.name===st.name);
+              if(!target||!writable.has(target.slot))fail('E_ORDINARY_LOOP_PROFILE: assignment outside loop state');
+              return {kind:'set',slot:target.slot,value:operand(st.value,sc,d)};
+            }
+            if(st.kind!=='bind'||owner.params.includes(st.name)||sc.some(b=>b.name===st.name))fail('E_ORDINARY_LOOP_PROFILE: duplicate local');
+            const init=operand(st.init,sc,d),id=slot();sc.push({name:st.name,type:'int',slot:id});
+            return {kind:'bind',slot:id,init};
+          });
+        };
+        return {kind:'ordinaryLoop',states,condition:operand(expr.condition,scope,0),steps:steps(expr.steps,scope,0),body:operand(expr.body,scope,0)};
       }
       case 'closedRecur':{
         if(owner.ownerKind==='method')fail('state loop in method requires ownership lowering');
@@ -3517,6 +3605,19 @@ function emitProgram(program) {
           expr.states.map((s,i)=>'_v'+s.slot+'=_next'+i+';').join('')+
           '}})()';
       }
+      case 'ordinaryLoop': {
+        const e=(x,d)=>emitExpr(x,d+1);
+        const steps=(items,d)=>items.map(st=>{
+          if(d>MAX_DEPTH)fail('loop codegen depth');
+          if(st.kind==='branch')return 'if('+e(st.condition,d)+'){'+steps(st.yes,d+1)+'}else{'+steps(st.no,d+1)+'}';
+          if(st.kind==='return')return 'return '+e(st.value,d)+';';
+          if(st.kind==='bind')return 'const _v'+st.slot+'='+e(st.init,d)+';';
+          if(st.kind==='set')return '_v'+st.slot+'='+e(st.value,d)+';';
+          fail('unknown ordinary loop step');
+        }).join('');
+        return '(()=>{'+expr.states.map(st=>'let _v'+st.slot+'='+e(st.init,depth)+';').join('')+
+          'while('+e(expr.condition,depth)+'){'+steps(expr.steps,depth+1)+'}return '+e(expr.body,depth)+';})()';
+      }
       case 'scalarWhileMany': {
         const emitSteps=(steps,d)=>steps.map(step=>{
           if(d>MAX_DEPTH)fail('loop codegen depth exceeded');
@@ -3674,6 +3775,10 @@ function emitProgram(program) {
       case 'call':case 'namedCall':case 'intrinsic':return expr.args.some(usesSymbol);
       case 'binary':case 'floatBin':case 'compare':case 'boolCompare':case 'stringCompare':case 'numericCompare':case 'symbolCompare':
         return usesSymbol(expr.left)||usesSymbol(expr.right);
+      case 'ordinaryLoop': {
+        const visit=steps=>steps.some(st=>st.kind==='branch'?usesSymbol(st.condition)||visit(st.yes)||visit(st.no):usesSymbol(st.init??st.value));
+        return expr.states.some(st=>usesSymbol(st.init))||usesSymbol(expr.condition)||visit(expr.steps)||usesSymbol(expr.body);
+      }
       case 'scalarWhileMany': {
         const visit=steps=>steps.some(s=>s.kind==='loop'?usesSymbol(s.condition)||visit(s.steps):s.kind==='loopExit'?usesSymbol(s.condition):usesSymbol(s.init??s.value));
         return expr.states.some(s=>usesSymbol(s.init))||usesSymbol(expr.condition)||visit(expr.steps)||usesSymbol(expr.body);
@@ -3725,6 +3830,10 @@ function emitProgram(program) {
       case 'call':case 'namedCall':return expr.args.some(usesPortableRuntime);
       case 'binary':case 'floatBin':case 'compare':case 'boolCompare':case 'stringCompare':case 'numericCompare':case 'symbolCompare':
         return usesPortableRuntime(expr.left)||usesPortableRuntime(expr.right);
+      case 'ordinaryLoop': {
+        const visit=steps=>steps.some(st=>st.kind==='branch'?usesPortableRuntime(st.condition)||visit(st.yes)||visit(st.no):usesPortableRuntime(st.init??st.value));
+        return expr.states.some(st=>usesPortableRuntime(st.init))||usesPortableRuntime(expr.condition)||visit(expr.steps)||usesPortableRuntime(expr.body);
+      }
       case 'scalarWhileMany': {
         const visit=steps=>steps.some(s=>s.kind==='loop'?usesPortableRuntime(s.condition)||visit(s.steps):s.kind==='loopExit'?usesPortableRuntime(s.condition):usesPortableRuntime(s.init??s.value));
         return expr.states.some(s=>usesPortableRuntime(s.init))||usesPortableRuntime(expr.condition)||visit(expr.steps)||usesPortableRuntime(expr.body);
