@@ -107,8 +107,8 @@ export function indexCallGraphV1(source,unit){
 // Canonical CFG projection of the same checked program-v2 IR used by the
 // declaration exporter. Legacy scalar-v1 wrapping arithmetic is not used.
 export function indexCfgV1(source,unit){
-  if(!validIndexUnitPath(unit)||!unit.endsWith('.atto')||Buffer.byteLength(unit,'utf8')>1024)
-    throw Error('invalid restricted CFG logical unit');
+  if(!validIndexUnitPath(unit))
+    throw Error('invalid CFG logical unit');
   const {ir,records}=checkedIndexProjection(source,unit,{allowPublic:true});
   if(ir.functions.length>65||!ir.functions.some(f=>f.name==='main'&&f.params.length===0))
     throw Error('unsupported CFG function inventory');
