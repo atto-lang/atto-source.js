@@ -58,3 +58,21 @@ test('closed arm negative controls reject before ESM',()=>{
  }
  assert.equal(failures.length,0,failures.map(e=>e.stack).join('\n'));
 });
+
+test('fixed const and implicit int match locals preserve lexical and lazy evaluation',async()=>{
+ const wrap=(left,right,flag)=>'pub fnc main(): int { val int result = match '+flag+' over on true -> { '+left+' } on false -> { '+right+' } end; return result; }';
+ for(const [left,right,flag,expected] of [
+  ['val int local=7; return local;','const int local=9; return local;','true',7n],
+  ['val int local=7; return local;','const int local=9; return local;','false',9n],
+  ['int local=40; return local+2;','return 0;','true',42n],
+  ['const local: int=40; return local+2;','return 0;','true',42n],
+  ['const int local=42; return local;','const int local=9223372036854775807+1; return local;','true',42n]
+ ]) assert.equal((await load(wrap(left,right,flag))).main(),expected);
+ for(const [body,diagnostic] of [
+  ['const int local=false; return local;',/boolean value cannot be used as non-bool|expected int|int type|type mismatch/i],
+  ['const int local=1; val int local=2; return local;',/DUPLICATE|SHADOW/],
+  ['const local=7; return local;',/expected/],
+  ['const bool local=true; return local;',/expected/],
+  ['let int local=7; return local;',/expected|unsupported/]
+ ]) assert.throws(()=>compileProgramV2(wrap(body,'return 0;','true')),diagnostic,body);
+});
