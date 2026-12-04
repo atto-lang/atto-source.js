@@ -54,7 +54,7 @@ function checkLocalModel(projectBody){
   for(const bad of [new Map(),new Map([[13,metadata.get(13)]]),
     new Map([[13,{name:'p',mutable:false}],[47,metadata.get(47)]]),
     new Map([[13,metadata.get(13)],[47,{name:'x',mutable:false}]]),
-    new Map([[13,{name:'x',mutable:true}],[47,metadata.get(47)]]),
+    new Map([[13,{name:'x',mutable:true,previousSlot:99}],[47,metadata.get(47)]]),
     new Map([[13,{name:'$generated',mutable:false}],[47,metadata.get(47)]])]){
     require(projectBody(valid,owners,bad)===null,'unretained identity leaked');metadataDenials++;
   }
