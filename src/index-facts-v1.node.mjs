@@ -3,10 +3,10 @@
 import {createHash} from 'node:crypto';
 import {projectBody} from './index-scalar-body-v1.mjs';
 import {validIndexUnitPath} from './index-unit-path-v1.mjs';
-import {compileToAttoScalarIRV1,compileProgramIRV2,tokenizeCountedProfileSource} from './program-v2.mjs';
+import {compileToAttoScalarIRV1,compileToProgramIRV2,compileProgramIRV2,tokenizeCountedProfileSource} from './program-v2.mjs';
 
 const nameOK=s=>typeof s==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}(?![\s\S])/.test(s);
-function checkedIndexProjection(source,unit,{allowPublic=false,includeBody=false}={}){
+function checkedIndexProjection(source,unit,{allowPublic=false,includeBody=false,cfg=false}={}){
   if(!validIndexUnitPath(unit))throw Error('invalid logical unit');
   if(typeof source!=='string'||source.startsWith('\uFEFF')||source.includes('\0')||
      Buffer.byteLength(source,'utf8')>262144||Buffer.from(source,'utf8').toString('utf8')!==source)
@@ -17,7 +17,7 @@ function checkedIndexProjection(source,unit,{allowPublic=false,includeBody=false
   if(tokenizeCountedProfileSource(source).some(t=>forbidden.has(t.value)&&!(allowPublic&&t.value==='pub')))
     throw Error('unsupported declaration profile');
   const indexLocals=includeBody?new Map():undefined;
-  const ir=compileToAttoScalarIRV1(source,indexLocals?{indexLocals}:undefined);
+  const ir=cfg?compileToProgramIRV2(source):compileToAttoScalarIRV1(source,indexLocals?{indexLocals}:undefined);
   compileProgramIRV2(ir); // verify ordinary emission path, do not run the guest
   if(ir.sourceNamespace!==null||ir.modules.length||ir.classes?.length||
      ir.generators?.length||ir.fileExports?.length||!ir.functions.length||ir.functions.length>512)
@@ -109,7 +109,7 @@ export function indexCallGraphV1(source,unit){
 export function indexCfgV1(source,unit){
   if(!validIndexUnitPath(unit))
     throw Error('invalid CFG logical unit');
-  const {ir,records}=checkedIndexProjection(source,unit,{allowPublic:true});
+  const {ir,records}=checkedIndexProjection(source,unit,{allowPublic:true,cfg:true});
   if(ir.functions.length>65||!ir.functions.some(f=>f.name==='main'&&f.params.length===0))
     throw Error('unsupported CFG function inventory');
   const names=new Set();
