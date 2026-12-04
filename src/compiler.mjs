@@ -1623,6 +1623,25 @@ export class IncrementalSession {
     return {code:result.code,emitted:result.emitted,reused:result.reused};
   }
 }
+/** Trusted closed scalar exact-source revision cache, private to one
+ * compiler instance. Only an identical primitive source string can skip
+ * frontend/IR validation and relocation; cold mode always recompiles.
+ * Assumes an unchanged compiler module and trusted host environment.
+ * A failed build leaves the last successful source and artifact intact. */
+export class RevisionIncrementalSession {
+  #session=new SymbolicIncrementalSession();
+  #last;
+  build(source,{cold=false}={}){
+    if(typeof cold!=='boolean')throw new CompileError('invalid incremental options');
+    if(typeof source!=='string')throw new CompileError('invalid or oversized source');
+    const last=this.#last;
+    if(!cold&&last!==undefined&&source===last.source)
+      return {code:last.code,emitted:0,reused:last.templates,frontendRuns:0,relocationRuns:0,exactRevisionHit:true};
+    const result=this.#session.build(source,{cold});
+    this.#last={source,code:result.code,templates:result.emitted+result.reused};
+    return {...result,frontendRuns:1,relocationRuns:1,exactRevisionHit:false};
+  }
+}
 export function compile(source) {
   return compileIR(compileToIR(source));
 }
