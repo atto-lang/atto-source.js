@@ -2729,7 +2729,7 @@ class Parser {
       if(!arrow&&(canonicalDefault||this.peek().value!=='{'))
         fail("match expression arms require '->'",this.peek());
       const block=this.eat('{');
-      // Closed scalar arm region: explicit int val prefixes, then a
+      // Closed scalar arm region: explicitly typed fixed int prefixes, then a
       // single final return. Lower to existing checked local expression
       // nodes; a return here never targets the enclosing callable.
       // Preserve legacy single-expression and ADT arm forms.
@@ -2737,7 +2737,8 @@ class Parser {
       if(block&&family==='int'){
         let localCount=0,deferCount=0,writeCount=0;
         for(;;){
-          if(this.eat('val')){
+          if(this.eat('val')||this.eat('const')||
+             (this.peek().value==='int'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='=')){
             let name;
             if(this.eat('int'))name=this.name();
             else {name=this.name();this.expect(':');this.expect('int');}
@@ -3250,6 +3251,20 @@ function resolveProgram(parsed, indexLocals) {
            ['int','inferredInt'].includes(expr.localType) &&
            /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(expr.name))
           indexLocals.set(slot,Object.freeze({name:expr.name,mutable:false}));
+        // Retain only checked straight-line scalar let/set provenance.
+        // Each rebind is a new IR slot but denotes the same source binding.
+        // Never infer mutability from an arbitrary lowered local.
+        if(indexLocals && type==='int' && owner.kind==='fnc' && !owner.inlineTask &&
+           expr.lexicalLet===true && !taskMutable && !expr.writable && !expr.rebind &&
+           !expr.taskRebind && !expr.literalRebind && !expr.literalName && !expr.literalMutable &&
+           !expr.bindingTransfer && !expr.transferSet && expr.localType==='int' &&
+           /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(expr.name)){
+          if(!previous && !expr.scalarSet)
+            indexLocals.set(slot,Object.freeze({name:expr.name,mutable:true}));
+          else if(expr.scalarSet && previous && indexLocals.get(previous.slot)?.mutable===true &&
+                  indexLocals.get(previous.slot)?.name===expr.name)
+            indexLocals.set(slot,Object.freeze({name:expr.name,mutable:true,previousSlot:previous.slot}));
+        }
         return {kind:taskMutable?'taskMutableLocal':type==='option<bool>'?'optionBoolLocal':type==='trapBoolResult'?'trapBoolLocal':type==='option<int>'?'optionLocal':type==='result<int,int>'?'resultLocal':type==='trapOptionResult'?'trapOptionLocal':type==='trapResult'?'trapLocal':type==='float'?'floatLocal':type==='bool'?'boolLocal':type==='string'?'stringLocal':'local',slot,init,
           body:resolve(expr.body,owner,depth+1,[...bindings,{name:expr.name,slot,type,writable:expr.writable===true&&type==='string',taskMutable,lexicalLet:expr.lexicalLet===true&&type==='int',literalMutable:expr.literalMutable===true||expr.literalRebind===true}])};
       }
