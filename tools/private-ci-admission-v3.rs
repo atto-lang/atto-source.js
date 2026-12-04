@@ -226,12 +226,12 @@ mod tests {
     fn owner_rules_require_exact_carrier_order_and_all_source_boundaries() {
         let canonical = CARRIER_OWNERS.join("\n");
         assert_eq!(carrier_owners(canonical.as_bytes()), Ok(()));
-        for i in 0..3 {
+        for (i, &rule) in CARRIER_OWNERS.iter().enumerate() {
             let mut missing = CARRIER_OWNERS.to_vec();
             missing.remove(i);
             assert_eq!(carrier_owners(missing.join("\n").as_bytes()), Err(Denial::Owners));
             let mut extra = CARRIER_OWNERS.to_vec();
-            extra.insert(i, CARRIER_OWNERS[i]);
+            extra.insert(i, rule);
             assert_eq!(carrier_owners(extra.join("\n").as_bytes()), Err(Denial::Owners));
         }
         for i in 0..4 {
