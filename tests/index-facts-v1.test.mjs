@@ -21,7 +21,9 @@ test('actual scalar compiler: common declaration corpus and exact byte identity'
   assert.deepEqual(rows.filter(r=>r.kind==='binding').map(r=>[r.id,r.param_index,r.type]),[
     ['increment/1#input@0',0,'int'],['twice/1#input@0',0,'int']]);
   assert.ok(rows.filter(r=>r.kind==='function').every(r=>r.coverage==='partial'&&r.gaps.length&&r.line===0));
-  assert.ok(rows.every(r=>['function','binding'].includes(r.kind)));
+  assert.ok(rows.every(r=>['function','binding','ref','flow','call'].includes(r.kind)));
+  assert.ok(rows.find(r=>r.kind==='function'&&r.id==='main/0').gaps.includes('body-not-exported'));
+  assert.ok(rows.find(r=>r.kind==='function'&&r.id==='increment/1').gaps.includes('body-profile-limited'));
   assert.equal(indexFactsV1(source,'src/scalar_chain.atto'),text);
   assert.equal(compileAttoScalarV1(source),before);
 });
@@ -141,6 +143,7 @@ test('checked call graph CLI fails closed before publication',()=>{
     }
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
 test('checked direct calls preserve argument order, repeated reads and return lineage',()=>{
   const code='fnc subtract(int a, int b): int { return a - b; }\nfnc relay(int x, int y): int { return subtract(y, x + y + x); }\nfnc main(): int { return relay(3, 8); }\n';
   const ordinary=compileAttoScalarV1(code);
@@ -216,5 +219,15 @@ test('inferred immutable locals, call results, and unsupported mutable profile',
       assert.deepEqual(JSON.parse(indexCallGraphV1(code,'logical')).direct_calls,[['main/0','helper/1']]);
     }
     assert.equal(compileAttoScalarV1(code),ordinary);
+  }
+});
+
+test('body sidecar refuses unproven argument ordering metadata atomically',async()=>{
+  const {projectBody}=await import('../src/index-scalar-body-v1.mjs');
+  const functions=[{name:'target',params:['a','b']},{name:'relay',params:['x','y']}];
+  const args=[{kind:'param',index:0},{kind:'param',index:1}];
+  for(const metadata of [{paramOrder:[1,0]},{argOrder:[1,0]},{paramOrder:[]},{argOrder:null}]){
+    const body={kind:'call',target:0,args,...metadata};
+    assert.equal(projectBody({...functions[1],body},functions),null);
   }
 });

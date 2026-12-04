@@ -37,7 +37,7 @@ export function projectBody(fn, functions, indexLocals=new Map()) {
     if(e.kind==='call'){
       if(!Number.isInteger(e.target)||e.target<0||e.target>=functions.length)throw Error('target identity');
       const target=functions[e.target];
-      if(!Array.isArray(e.args)||e.args.length!==target.params.length)throw Error('argument inventory');
+      if(e.paramOrder!==undefined||e.argOrder!==undefined||!Array.isArray(e.args)||e.args.length!==target.params.length)throw Error('argument inventory');
       const callee=target.name+'/'+target.params.length;
       const args=e.args.map((arg,i)=>{
         const keys=reads(arg),isDirect=direct(arg);

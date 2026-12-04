@@ -1,0 +1,32 @@
+name: Exact Atto DSP ESM guest
+on:
+  pull_request:
+    paths:
+      - 'tests/vrtl-dsp/**'
+      - 'tests/vrtl-dsp.test.mjs'
+      - 'tests/vrtl-dsp-complete-guest.test.mjs'
+      - '.github/workflows/vrtl-dsp.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and fixture
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(git hash-object tests/vrtl-dsp/moving_average.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
+          test "$(git hash-object tests/vrtl-dsp/moving_average_const_set.atto)" = "82383c52ee509a95df805c33d498d3dc2f4b6a7c"
+          test "$(git hash-object tests/vrtl-dsp/complete_main.atto)" = 112a45fd94235f5bb98481e3259ed1320d777981
+          git rev-parse HEAD HEAD^{tree}
+          node --version
+      - name: Execute actual generated ESM and independent numeric oracle
+        run: node --test tests/vrtl-dsp.test.mjs tests/vrtl-dsp-complete-guest.test.mjs

@@ -2,3 +2,5 @@ Host-only bounded body projection on the merged canonical program-v2 checked sca
 
 
 Reconciliation retains the separate checked direct-call graph endpoint. Ordinary immutable root integer local metadata is captured in a host-side slot map during resolution, never in validated IR or generated guest code. Missing, shadowed or unsupported identities cause atomic body omission. Native tests pending.
+
+Current-main reconciliation: body metadata is opt-in only on indexFactsV1; the newer canonical CFG and direct-call graph routes retain their original projection and compiler-version behavior. Reordered/named-call metadata is explicitly denied by the positional body helper. No body completeness claim. Native Node tests are required on this combined head.
