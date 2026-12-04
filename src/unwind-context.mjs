@@ -517,6 +517,7 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
     return_frame_scheduled,
     run_body_scheduled(handler,scheduler,owner_key,on_done) {
       require_quantum(handler);
+      if (!frames.length) throw new Error('E_NO_ACTIVE_FRAME');
       return start_scheduled(run_body_steps(handler),scheduler,owner_key,on_done);
     },
     dispatch_failure_scheduled,
