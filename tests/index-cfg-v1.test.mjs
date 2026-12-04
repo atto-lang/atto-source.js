@@ -27,7 +27,7 @@ test('checked arithmetic opcode identity and unsupported forms',()=>{
   for(const source of ['fnc main(): int { return 5 % 2; }','fnc main(): int { return unknown(1); }',
     'fnc main(): int { const x = 4; return x; }'])
     assert.throws(()=>indexCfgV1(source,'main.atto'));
-  for(const unit of ['../main.atto','main.ores','src//main.atto'])assert.throws(()=>indexCfgV1(chain,unit));
+  for(const unit of ['../main.atto','src//main.atto'])assert.throws(()=>indexCfgV1(chain,unit));
 });
 
 test('canonical public main CFG matches actual checked ESM guest operations',async()=>{
@@ -147,4 +147,20 @@ test('CFG operation order and native ESM preserve the first checked error',async
     const ns=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileAttoScalarV1(source)));
     assert.throws(()=>ns.main(),diagnostic);
   }
+});
+
+test('CFG and declaration identity use the same lossless logical unit contract',()=>{
+  const before=compileAttoScalarV1(chain);
+  for(const unit of ['logical','main.ores','src/日本😀','src/a"b','src/é','src/e\u0301','x'.repeat(4096),'é'.repeat(600)]){
+    const cfg=JSON.parse(indexCfgV1(chain,unit));
+    const facts=JSON.parse(indexFactsV1(chain,unit).split('\n')[0]);
+    assert.equal(cfg.unit,unit);assert.equal(facts.unit,unit);
+    assert.equal(cfg.source_sha256,facts.source_sha256);
+    assert.equal(indexCfgV1(chain,unit),indexCfgV1(chain,unit));
+  }
+  for(const unit of ['','/a','a/','a//b','a/./b','a/../b','a:b','a\\b','a\u0085b','a\uD800b']){
+    assert.throws(()=>indexCfgV1(chain,unit));assert.throws(()=>indexFactsV1(chain,unit));
+  }
+  assert.throws(()=>indexCfgV1(chain,'x'.repeat(1048576)),/CFG output budget/);
+  assert.equal(compileAttoScalarV1(chain),before);
 });
