@@ -275,3 +275,10 @@ test('mutable provenance fails closed for stale slots and unsupported expression
   ])assert.equal(projectBody(fn(body),[],metadata),null);
   assert.equal(projectBody(fn(valid),[],new Map([[1,{name:'x',mutable:false}],[2,{name:'x',mutable:true,previousSlot:1}]])),null);
 });
+
+test('bounded mutable-local projector correspondence is mandatory',()=>{
+  const path=fileURLToPath(new URL('./index-mutable-body-model.mjs',import.meta.url));
+  const run=spawnSync(process.execPath,[path],{encoding:'utf8',timeout:60000});
+  assert.equal(run.status,0,run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout),{worlds:4681,rows:95796,negative:54168});
+});
