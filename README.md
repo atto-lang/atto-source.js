@@ -14,6 +14,10 @@ AttoLang (formerly Oreslang / ores-lang) uses `atto` as the canonical developer 
 - **Positive and negative guest execution evidence:** [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [atto-compilers-parity-testing](https://github.com/atto-lang/atto-compilers-parity-testing). Report `passed`, `failed`, `unsupported` or `not executed`, and pin exact compiler, source tree, target and toolchain.
 - **Portable shared sources and target constraints:** [atto-common-source](https://github.com/atto-lang/atto-common-source) and [atto-target-profiles](https://github.com/atto-lang/atto-target-profiles). Keep backend-specific gaps explicit, and do not infer guest parity from host tests or zero-step CI runs.
 
+### JavaScript compiler entry points (candidate)
+
+The package declares `attoc-js` as a backend-qualified AttoLang compiler alias for the same entry file as historical `oreslang-jsc`. This is not a separate compiler, does not change the existing option parser, and does not reserve the generic `attoc` command for this backend. Legacy usage diagnostics may still contain the historical executable spelling. Installation and executable parity require the alias regression suite; help/version remain unsupported in this entry point unless independently implemented.
+
 ## Scope
 
 This repository is the AttoLang ecosystem home for:
