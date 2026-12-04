@@ -1387,7 +1387,17 @@ class Parser {
     while(!ends.includes(this.peek().value)){
       if(this.peek().kind==='eof'||steps.length>=128||++this.statementNodes>MAX_TOKENS)
         fail('E_ORDINARY_LOOP_PROFILE: loop statement budget or delimiter',this.peek());
-      if(this.eat('set')){
+      if(this.eat('while')){
+        const condition=this.expression(),braced=this.eat('{');
+        if(!braced)this.expect('do');
+        const body=this.ordinaryLoopSteps([braced?'}':'done'],depth+1);
+        this.expect(braced?'}':'done');
+        steps.push({kind:'loop',condition,steps:body});
+      }else if(['break','continue'].includes(this.peek().value)){
+        const kind=this.tokens[this.i++].value;this.expect(';');
+        steps.push({kind});
+        if(!ends.includes(this.peek().value))fail('unreachable statement after loop exit',this.peek());
+      }else if(this.eat('set')){
         const name=this.name();this.expect('=');const value=this.expression();this.expect(';');
         steps.push({kind:'set',name,value});
       }else if(this.eat('const')||this.eat('val')){
@@ -1408,6 +1418,9 @@ class Parser {
           this.expect('fi');
         }
         steps.push({kind:'branch',condition,yes,no});
+        const exits=items=>{const last=items.at(-1);return !!last&&(['return','break','continue'].includes(last.kind)||(last.kind==='branch'&&exits(last.yes)&&exits(last.no)));};
+        if(exits(yes)&&exits(no)&&!ends.includes(this.peek().value))
+          fail('unreachable statement after terminating loop branch',this.peek());
       }else fail('E_ORDINARY_LOOP_PROFILE: unsupported loop statement',this.peek());
     }
     return steps;
@@ -1509,7 +1522,8 @@ class Parser {
           const visit=(steps,d)=>{if(d>16)fail('loop branch depth');for(const st of steps){
             if(++total>MAX_TOKENS)fail('expanded loop budget');
             if(st.kind==='branch'){add(st.condition);visit(st.yes,d+1);visit(st.no,d+1);}
-            else add(st.init??st.value);
+            else if(st.kind==='loop'){add(st.condition);visit(st.steps,d+1);}
+            else if(!['break','continue'].includes(st.kind))add(st.init??st.value);
           }};
           add(expr.condition);visit(expr.steps,0);add(expr.body);break;
         }
@@ -2997,7 +3011,7 @@ function resolveProgram(parsed) {
         if(owner.kind!=='fnc'||owner.module!==null||owner.ownerKind==='method'||owner.inlineTask||(owner.returnType??'int')!=='int')
           fail('E_ORDINARY_LOOP_PROFILE: root int fnc required');
         const written=new Set();
-        const find=steps=>{for(const st of steps){if(st.kind==='set')written.add(st.name);else if(st.kind==='branch'){find(st.yes);find(st.no);}}};
+        const find=steps=>{for(const st of steps){if(st.kind==='set')written.add(st.name);else if(st.kind==='branch'){find(st.yes);find(st.no);}else if(st.kind==='loop')find(st.steps);}};
         find(expr.steps);
         if(written.size>64)fail('loop state budget');
         const scope=[...bindings],states=[],writable=new Set();
@@ -3015,6 +3029,8 @@ function resolveProgram(parsed) {
           return items.map(st=>{
             if(++nodeCount>MAX_TOKENS)fail('loop node budget');
             if(st.kind==='branch')return {kind:'branch',condition:operand(st.condition,sc,d),yes:steps(st.yes,sc,d+1),no:steps(st.no,sc,d+1)};
+            if(st.kind==='loop')return {kind:'loop',condition:operand(st.condition,sc,d),steps:steps(st.steps,sc,d+1)};
+            if(st.kind==='break'||st.kind==='continue')return {kind:st.kind};
             if(st.kind==='return')return {kind:'return',value:operand(st.value,sc,d)};
             if(st.kind==='set'){
               const target=sc.findLast(b=>b.name===st.name);
@@ -3610,6 +3626,8 @@ function emitProgram(program) {
         const steps=(items,d)=>items.map(st=>{
           if(d>MAX_DEPTH)fail('loop codegen depth');
           if(st.kind==='branch')return 'if('+e(st.condition,d)+'){'+steps(st.yes,d+1)+'}else{'+steps(st.no,d+1)+'}';
+          if(st.kind==='loop')return 'while('+e(st.condition,d)+'){'+steps(st.steps,d+1)+'}';
+          if(st.kind==='break'||st.kind==='continue')return st.kind+';';
           if(st.kind==='return')return 'return '+e(st.value,d)+';';
           if(st.kind==='bind')return 'const _v'+st.slot+'='+e(st.init,d)+';';
           if(st.kind==='set')return '_v'+st.slot+'='+e(st.value,d)+';';
@@ -3776,7 +3794,7 @@ function emitProgram(program) {
       case 'binary':case 'floatBin':case 'compare':case 'boolCompare':case 'stringCompare':case 'numericCompare':case 'symbolCompare':
         return usesSymbol(expr.left)||usesSymbol(expr.right);
       case 'ordinaryLoop': {
-        const visit=steps=>steps.some(st=>st.kind==='branch'?usesSymbol(st.condition)||visit(st.yes)||visit(st.no):usesSymbol(st.init??st.value));
+        const visit=steps=>steps.some(st=>st.kind==='branch'?usesSymbol(st.condition)||visit(st.yes)||visit(st.no):st.kind==='loop'?usesSymbol(st.condition)||visit(st.steps):['break','continue'].includes(st.kind)?false:usesSymbol(st.init??st.value));
         return expr.states.some(st=>usesSymbol(st.init))||usesSymbol(expr.condition)||visit(expr.steps)||usesSymbol(expr.body);
       }
       case 'scalarWhileMany': {
@@ -3831,7 +3849,7 @@ function emitProgram(program) {
       case 'binary':case 'floatBin':case 'compare':case 'boolCompare':case 'stringCompare':case 'numericCompare':case 'symbolCompare':
         return usesPortableRuntime(expr.left)||usesPortableRuntime(expr.right);
       case 'ordinaryLoop': {
-        const visit=steps=>steps.some(st=>st.kind==='branch'?usesPortableRuntime(st.condition)||visit(st.yes)||visit(st.no):usesPortableRuntime(st.init??st.value));
+        const visit=steps=>steps.some(st=>st.kind==='branch'?usesPortableRuntime(st.condition)||visit(st.yes)||visit(st.no):st.kind==='loop'?usesPortableRuntime(st.condition)||visit(st.steps):['break','continue'].includes(st.kind)?false:usesPortableRuntime(st.init??st.value));
         return expr.states.some(st=>usesPortableRuntime(st.init))||usesPortableRuntime(expr.condition)||visit(expr.steps)||usesPortableRuntime(expr.body);
       }
       case 'scalarWhileMany': {

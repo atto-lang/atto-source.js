@@ -565,17 +565,29 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         const steps=(items,outer,d)=>{
           if(d>16)fail('ordinary loop branch depth');
           const local=[...outer];
+          let terminated=false;
+          const exits=items=>{const last=items.at(-1);return !!last&&(['return','break','continue'].includes(last.kind)||(last.kind==='branch'&&exits(last.yes)&&exits(last.no)));};
           return sequence(items,128,'ordinary loop steps').map(st=>{
+            if(terminated)fail('unreachable ordinary loop step');
             if(++nodes>LIMIT_NODES)fail('expression complexity exceeded');
             const k=Object.getOwnPropertyDescriptor(st??{},'kind');
             if(!k||!Object.hasOwn(k,'value'))fail('invalid ordinary loop step');
             if(k.value==='branch'){
               record(st,['kind','condition','yes','no'],'ordinary loop branch');
-              return {kind:'branch',condition:operand(st.condition,'bool',local,d),yes:steps(st.yes,local,d+1),no:steps(st.no,local,d+1)};
+              const branch={kind:'branch',condition:operand(st.condition,'bool',local,d),yes:steps(st.yes,local,d+1),no:steps(st.no,local,d+1)};
+              terminated=exits(branch.yes)&&exits(branch.no);return branch;
+            }
+            if(k.value==='loop'){
+              record(st,['kind','condition','steps'],'nested ordinary loop');
+              return {kind:'loop',condition:operand(st.condition,'bool',local,d),steps:steps(st.steps,local,d+1)};
+            }
+            if(k.value==='break'||k.value==='continue'){
+              record(st,['kind'],'ordinary loop exit');
+              terminated=true;return {kind:k.value};
             }
             if(k.value==='return'){
               record(st,['kind','value'],'ordinary loop return');
-              return {kind:'return',value:operand(st.value,'int',local,d)};
+              terminated=true;return {kind:'return',value:operand(st.value,'int',local,d)};
             }
             if(k.value==='set'){
               record(st,['kind','slot','value'],'ordinary loop assignment');

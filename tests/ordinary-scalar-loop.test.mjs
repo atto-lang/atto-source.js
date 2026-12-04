@@ -26,7 +26,7 @@ test('loop evaluates selected return and checked arithmetic only on reached path
  assert.throws(()=>x.main(1n),/overflow/i);
 });
 test('loop source denies nonmutable state, scope escape and unsupported statements',()=>{
- for(const body of ['const i=0; while i<n do set i=i+1; done return i;', 'while n>0 do set n=n-1; done return n;', 'let int i=0; while i<n do const v=i; set i=i+1; done return v;', 'let int i=0; while i<n do const v=i; set v=1; done return i;', 'let int i=0; while i do set i=1; done return i;', 'let int i=0; while i<n do return true; done return i;', 'while n>0 do defer stdio.out.write("x"); done return 0;', 'while n>0 do while n>1 do return 1; done done return 0;'])
+ for(const body of ['const i=0; while i<n do set i=i+1; done return i;', 'while n>0 do set n=n-1; done return n;', 'let int i=0; while i<n do const v=i; set i=i+1; done return v;', 'let int i=0; while i<n do const v=i; set v=1; done return i;', 'let int i=0; while i do set i=1; done return i;', 'let int i=0; while i<n do return true; done return i;', 'while n>0 do defer stdio.out.write("x"); done return 0;', 'while n>0 do while n do return 1; done done return 0;'])
    assert.throws(()=>compileProgramV2(source(body)),body);
 });
 test('ordinary loop IR rejects forged slot, type and unsupported step',()=>{
@@ -36,4 +36,41 @@ test('ordinary loop IR rejects forged slot, type and unsupported step',()=>{
  for(const mutate of [x=>{x.steps[1].slot=x.steps[0].slot;},x=>{x.condition={kind:'int',value:'1'};},x=>{x.steps[0].kind='loopExit';},x=>{x.states[0].slot=x.states[0].init.slot;},x=>{x.body={kind:'capture',slot:x.steps[0].slot};}]){
   const copy=JSON.parse(JSON.stringify(ir));mutate(find(copy));assert.throws(()=>compileProgramIRV2(copy));
  }
+});
+
+test('nested scalar loop and nearest-loop exits refine independent bounded oracle',async()=>{
+ const src='pub fnc main(int n,int m,int stop,int skip,int end): int { let int i=0; let int j=0; let int total=0; while i<n do set j=0; while j<m { set j=j+1; if j eq skip then continue; fi if j eq end then break; fi if i+j eq stop then return 1000+total; fi set total=total+i*10+j; } set i=i+1; done return total; }';
+ const f=await guest(src);let cases=0, early=0;
+ for(let n=0n;n<=5n;n++)for(let m=0n;m<=5n;m++)for(let stop=-1n;stop<=10n;stop++)for(let skip=0n;skip<=5n;skip++)for(let end=0n;end<=5n;end++){
+  let total=0n,returned=false;
+  outer:for(let i=0n;i<n;i++)for(let j=1n;j<=m;j++){
+   if(j===skip)continue;
+   if(j===end)break;
+   if(i+j===stop){total+=1000n;returned=true;break outer;}
+   total+=i*10n+j;
+  }
+  assert.equal(f.main(n,m,stop,skip,end),total);cases++;if(returned)early++;
+ }
+ assert.equal(cases,15552);assert.ok(early>0);
+ console.log('ORDINARY_NESTED_LOOP_DIFFERENTIAL cases='+cases+' early='+early);
+});
+test('nested loop shares outer state and confines local captures; exits are terminal',async()=>{
+ const m=await guest(source('let int i=0; let int j=0; while i<n do const v=i; set j=0; while j<2 do const w=v+j; if w eq 3 then return 99; fi set j=j+1; done set i=i+1; done return i;'));
+ assert.equal(m.main(0n),0n);assert.equal(m.main(2n),2n);assert.equal(m.main(3n),99n);
+ for(const body of [
+  'let int i=0; while i<n do while i<n do const v=i; break; done return v; done return i;',
+  'let int i=0; while i<n do break; set i=i+1; done return i;',
+  'let int i=0; while i<n do if i eq 0 then break; else continue; fi set i=i+1; done return i;',
+  'break; return 0;','continue; return 0;'
+ ])assert.throws(()=>compileProgramV2(source(body)),body);
+});
+test('nested ordinary loop IR rejects out-of-scope captures and dead or embellished exits',()=>{
+ const ir=compileToProgramIRV2(source('let int i=0; while i<n do while i<n do const v=i; set i=v+1; break; done set i=i+1; done return i;'));
+ const find=x=>{if(x?.kind==='ordinaryLoop')return x;if(x&&typeof x==='object')for(const v of Object.values(x)){const z=find(v);if(z)return z;}};
+ for(const mutate of [
+  x=>{x.steps[1].value={kind:'capture',slot:x.steps[0].steps[0].slot};},
+  x=>{x.steps[0].steps.push({kind:'set',slot:x.states[0].slot,value:{kind:'int',value:'0'}});},
+  x=>{x.steps[0].steps.at(-1).label='outer';},
+  x=>{x.steps[0].condition={kind:'int',value:'0'};}
+ ]){const copy=JSON.parse(JSON.stringify(ir));mutate(find(copy));assert.throws(()=>compileProgramIRV2(copy));}
 });
