@@ -100,3 +100,20 @@ test('nested mutable local scope and definite initialization controls',()=>{
   const copy=JSON.parse(JSON.stringify(ir));mutate(find(copy));assert.throws(()=>compileProgramIRV2(copy));
  }
 });
+
+test('sibling local slots are independent and initialization is per iteration',async()=>{
+ const m=await guest(source('let int i=0; let int sum=0; while i<n do if i<3 then let int v=i; set v=v+10; set sum=sum+v; else let int v=i; set v=v+20; set sum=sum+v; fi let int v=i; set v=v+1; set sum=sum+v; set i=i+1; done return sum;'));
+ for(let n=0n;n<=64n;n++){
+  let expected=0n;for(let i=0n;i<n;i++)expected+=(i<3n?10n:20n)+2n*i+1n;
+  assert.equal(m.main(n),expected);
+ }
+ const ir=compileToProgramIRV2(source('let int i=0; while i<n do if i eq 0 then let int v=1; set i=v; else let int v=2; set i=v; fi done return i;'));
+ const find=x=>{if(x?.kind==='ordinaryLoop')return x;if(x&&typeof x==='object')for(const v of Object.values(x)){const z=find(v);if(z)return z;}};
+ for(const mutate of [
+  x=>{const b=x.steps[0];b.no[1].value={kind:'capture',slot:b.yes[0].slot};},
+  x=>{const b=x.steps[0];b.no[0].slot=b.yes[0].slot;},
+  x=>{const b=x.steps[0];b.no[1].slot=b.yes[0].slot;},
+  x=>{const b=x.steps[0];b.no[0].init={kind:'capture',slot:b.yes[0].slot};}
+ ]){const copy=JSON.parse(JSON.stringify(ir));mutate(find(copy));assert.throws(()=>compileProgramIRV2(copy));}
+ console.log('ORDINARY_LEXICAL_SCOPE_DIFFERENTIAL cases=65 malformed_ir=4');
+});
