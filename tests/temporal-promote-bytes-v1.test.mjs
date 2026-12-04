@@ -44,3 +44,46 @@ test('slot exhaustion, foreign token, zero size, snapshot isolation',()=>{
   assert.throws(()=>h.promote_bytes(source),/E_TEMPORAL_SOURCE/);
   other.stop();h.stop();
 });
+
+// Test-only fault after the destination copy but before ticket publication.
+// This exercises source preservation, not recoverable engine OOM or scrubbing
+// of abandoned temporary buffers. Restore the intrinsic before inspecting state.
+test('post-copy fault preserves opaque source and clean retry identity',()=>{
+  let cases=0,failures=0;
+  const original=Uint8Array.prototype.set;
+  const marker=new Error('injected post-copy failure');
+  for(let v=0;v<64;v++){
+    const h=new Heap(2,32,2,3), control=new Heap(2,32,2,3);
+    const a=h.allocate(4), ca=control.allocate(4);
+    h.with_loan(a,'write',w=>w.write(0,91));
+    control.with_loan(ca,'write',w=>w.write(0,91));
+    const pin=h.acquire(a,'read'), before=h.stats();
+    const bytes=new Uint8Array(8).fill(v), source=make_promotion_source(bytes);
+    const cleanSource=make_promotion_source(bytes);
+    for(let i=0;i<2;i++){
+      let injected=false;
+      Uint8Array.prototype.set=function(...args){
+        original.apply(this,args);injected=true;throw marker;
+      };
+      try{assert.throws(()=>h.promote_bytes(source),e=>e===marker);}
+      finally{Uint8Array.prototype.set=original;}
+      assert.equal(injected,true);failures++;
+      assert.deepEqual(h.stats(),before);
+      assert.deepEqual(promotion_source_bytes(source),bytes);
+      assert.equal(h.read(pin,0),91);
+    }
+    const b=h.promote_bytes(source), cb=control.promote_bytes(cleanSource);
+    assert.equal(b.word,cb.word);
+    assert.throws(()=>promotion_source_bytes(source),/E_TEMPORAL_SOURCE/);
+    h.with_loan(b,'read',r=>{for(let i=0;i<8;i++)assert.equal(r.read(i),v);});
+    h.stop();assert.equal(h.read(pin,0),91);h.release(pin);control.stop();
+    assert.deepEqual(h.stats(),{phase:'retired',slots:0,draining:0,bytes:0,loans:0});cases++;
+  }
+  assert.equal(cases,64);assert.equal(failures,128);
+  console.log('TEMPORAL_PROMOTION_POST_COPY_PASS cases='+cases+' failures='+failures);
+});
+test('shared and detached backing cannot become opaque source',()=>{
+  assert.throws(()=>make_promotion_source(new Uint8Array(new SharedArrayBuffer(4))),/E_TEMPORAL_SOURCE/);
+  const bytes=new Uint8Array([42]);structuredClone(bytes.buffer,{transfer:[bytes.buffer]});
+  assert.throws(()=>make_promotion_source(bytes),/E_TEMPORAL_SOURCE/);
+});
