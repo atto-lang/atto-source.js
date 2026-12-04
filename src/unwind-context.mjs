@@ -282,14 +282,20 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
     if (frames.some(f => [...f.defers,...f.recovers].some(c => c?.suspends)))
       throw new Error('E_SUSPENDING_UNWIND_REQUIRES_ASYNC_ENTRY');
   }
+  // Trusted host built-ins and ordinary Promise species only. Observe native
+  // Promise rejection without consulting a possibly shadowed then/catch or
+  // invoking arbitrary thenables. Cross-realm native Promises also match.
+  function forbidden_thenable(value) {
+    if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return false;
+    try {
+      Promise.prototype.then.call(value, undefined, () => {});
+      return true;
+    } catch { /* not an ordinary native Promise; inspect then without calling it */ }
+    return typeof value.then === 'function';
+  }
   function invoke_sync(action) {
     const result = action.handler(...action.args);
-    if (result && typeof result.then === 'function') {
-      // A mistakenly returned native Promise must not trigger an unhandled
-      // rejection. No success or suspension support is inferred from it.
-      if (result instanceof Promise) result.catch(()=>{});
-      throw new TypeError(action.diagnostic);
-    }
+    if (forbidden_thenable(result)) throw new TypeError(action.diagnostic);
     return result;
   }
   function run_sync(steps) {
@@ -371,10 +377,7 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
         tag==='[object AsyncGeneratorFunction]') throw new TypeError('E_SYNC_QUANTUM_REQUIRED');
   }
   function reject_thenable(value) {
-    if (value && typeof value.then==='function') {
-      if (value instanceof Promise) value.catch(()=>{});
-      throw new TypeError('E_SCHEDULED_PROMISE_FORBIDDEN');
-    }
+    if (forbidden_thenable(value)) throw new TypeError('E_SCHEDULED_PROMISE_FORBIDDEN');
   }
   // arm is a trusted reactor registration callback; it may publish completion
   // synchronously, but never runs guest code. resume is a generated quantum.
