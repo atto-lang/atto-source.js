@@ -45,22 +45,15 @@ export function compileBoundedSequenceV1(source,{allowStdio=false,storage='scala
  if(allowStdio!==true)throw Object.assign(new Error('explicit stdout grant required'),{code:'E_PERMISSION'});
  if(storage!=='scalar'&&storage!=='heap32')throw BAD();
  const {selected,cells,ops}=parse(source);
- if(storage==='heap32'){
-  // Natural sort is qualified only for scalar cells; fail closed rather than
-  // silently lowering a sort operation as an indexed read in the storage ABI.
-  if(ops.some(op=>op.sort!==undefined))throw BAD();
-  return emitHeap32(selected,cells,ops);
- }
+ if(storage==='heap32')return emitHeap32(selected,cells,ops);
  const lines=['export function sequence_run(index,print) {',
  'if(typeof index!=="bigint" || index < -9223372036854775808n || index > 9223372036854775807n || typeof print!=="function") throw new TypeError("host ABI");'];
  cells.forEach((v,i)=>lines.push('let c'+i+'='+literal(v)+';'));
  ops.forEach(({i,value,sort},k)=>{
   if(sort!==undefined){
-   // Fixed adjacent compare-exchanges; no array, host sort, or subtraction.
    const cmp=sort==='asc'?'>':'<';
-   for(let pass=1;pass<cells.length;pass++)for(let j=0;j<cells.length-pass;j++){
+   for(let pass=1;pass<cells.length;pass++)for(let j=0;j<cells.length-pass;j++)
     lines.push('if(c'+j+cmp+'c'+(j+1)+'){const tmp=c'+j+';c'+j+'=c'+(j+1)+';c'+(j+1)+'=tmp;}');
-   }
    return;
   }
   lines.push('const i'+k+'='+(i===null?'index':literal(i))+';');
@@ -81,7 +74,14 @@ function emitHeap32(selected,cells,ops){
  'if(!storage.acquire('+cells.length+'))return 12;',
  'try {'];
  cells.forEach((v,i)=>lines.push('storage.write('+i+','+literal(v)+');'));
- ops.forEach(({i,value},k)=>{
+ ops.forEach(({i,value,sort},k)=>{
+  if(sort!==undefined){
+   const cmp=sort==='asc'?'>':'<';
+   // Trusted synchronous adapter; read each slot once and release even on failure.
+   for(let pass=1;pass<cells.length;pass++)for(let j=0;j<cells.length-pass;j++)
+    lines.push('{const a=storage.read('+j+'),b=storage.read('+(j+1)+');if(a'+cmp+'b){storage.write('+j+',b);storage.write('+(j+1)+',a);}}');
+   return;
+  }
   lines.push('const i'+k+'='+(i===null?'index':literal(i))+';');
   lines.push('if(i'+k+'<0n || i'+k+'>='+cells.length+'n)return 10;');
   lines.push('switch(i'+k+'){');
