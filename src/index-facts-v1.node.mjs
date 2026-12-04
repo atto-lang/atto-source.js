@@ -113,52 +113,87 @@ export function indexCfgV1(source,unit){
   if(ir.functions.length>65||!ir.functions.some(f=>f.name==='main'&&f.params.length===0))
     throw Error('unsupported CFG function inventory');
   const names=new Set();
-  let definitions=0,uses=0;
+  let definitions=0,uses=0,totalBlocks=0;
   for(const f of ir.functions){
     if(names.has(f.name)||f.params.length>16)throw Error('unsupported CFG signature');
     names.add(f.name);
   }
   const functions=ir.functions.map(f=>{
-    const ops=[];
-    const emit=(op,extra={},n=0)=>{
-      if(++definitions>4096||(uses+=n)>16384)throw Error('CFG document budget');
-      const id=ops.length;
-      ops.push({id,type:'int',op,...extra});
-      return id;
+    const blocks=[];let next=0;
+    const block=()=>{
+      if(++totalBlocks>128)throw Error('CFG block budget');
+      const b={id:blocks.length?'b'+blocks.length:'entry',params:[],ops:[],term:null};
+      blocks.push(b);return b;
     };
+    let current=block();
+    const budget=(d,u)=>{
+      definitions+=d;uses+=u;
+      if(definitions>4096||uses>16384)throw Error('CFG document budget');
+    };
+    const emit=(op,extra={},n=0,type='int')=>{
+      budget(1,n);
+      const v={id:next++,type};
+      current.ops.push({...v,op,...extra});return v;
+    };
+    const term=(b,t)=>{if(b.term)throw Error('duplicate CFG terminator');b.term=t;};
+    const edge=(b,args=[])=>({target:b.id,args:args.map(v=>v.id)});
     const params=f.params.map((_,i)=>emit('Argument',{integer:String(i)}));
+    const needInt=v=>{if(v.type!=='int')throw Error('CFG integer operand');return v;};
     function lower(e,depth=0){
       if(depth>=128)throw Error('CFG expression depth');
       switch(e.kind){
         case 'int':return emit('ConstantI64',{integer:e.value});
+        case 'bool':
+          if(typeof e.value!=='boolean')throw Error('CFG boolean encoding');
+          return emit('ConstantBool',{boolean:e.value},0,'bool');
         case 'param':
           if(!Number.isSafeInteger(e.index)||e.index<0||e.index>=params.length)throw Error('CFG parameter reference');
           return params[e.index];
         case 'neg':{
-          const right=lower(e.inner,depth+1);
+          const right=needInt(lower(e.inner,depth+1));
           const left=emit('ConstantI64',{integer:'0'});
-          return emit('CheckedSubtract',{left,right},2);
+          return emit('CheckedSubtract',{left:left.id,right:right.id},2);
         }
-        case 'binary':{
-          const opcode=new Map([['+','CheckedAdd'],['-','CheckedSubtract'],['*','CheckedMultiply'],['/','CheckedDivide']]).get(e.op);
+        case 'binary':case 'compare':{
+          const arithmetic=e.kind==='binary';
+          const opcode=(arithmetic?new Map([['+','CheckedAdd'],['-','CheckedSubtract'],['*','CheckedMultiply'],['/','CheckedDivide']]):
+            new Map([['==','EqualI64'],['!=','NotEqualI64'],['<','LessThanI64'],['<=','LessThanOrEqualI64'],['>','GreaterThanI64'],['>=','GreaterThanOrEqualI64']])).get(e.op);
           if(!opcode)throw Error('unsupported CFG binary operator');
-          const left=lower(e.left,depth+1),right=lower(e.right,depth+1);
-          return emit(opcode,{left,right},2);
+          const left=needInt(lower(e.left,depth+1)),right=needInt(lower(e.right,depth+1));
+          return emit(opcode,{left:left.id,right:right.id},2,arithmetic?'int':'bool');
+        }
+        case 'not':{
+          const v=lower(e.inner,depth+1);
+          if(v.type!=='bool')throw Error('CFG not operand');
+          return emit('BoolNot',{left:v.id},1,'bool');
+        }
+        case 'if':{
+          const cond=lower(e.condition,depth+1);
+          if(cond.type!=='bool')throw Error('CFG condition type');
+          const from=current,yes=block(),no=block();
+          budget(0,1);term(from,{op:'branch',condition:cond.id,yes:edge(yes),no:edge(no)});
+          current=yes;const a=lower(e.yes,depth+1),y=current;
+          current=no;const b=lower(e.no,depth+1),n=current;
+          if(a.type!==b.type)throw Error('CFG join type');
+          const join=block();budget(1,2);
+          term(y,{op:'jump',edge:edge(join,[a])});
+          term(n,{op:'jump',edge:edge(join,[b])});
+          const v={id:next++,type:a.type};join.params.push(v);current=join;
+          return v;
         }
         case 'call':{
           const target=ir.functions[e.target];
           if(!target||e.args.length!==target.params.length||e.paramOrder||e.argOrder)
             throw Error('unsupported CFG call');
-          const args=e.args.map(a=>lower(a,depth+1));
+          const args=e.args.map(a=>needInt(lower(a,depth+1)).id);
           return emit('Call',{target:target.name,args},args.length);
         }
         default:throw Error('unsupported CFG expression: '+e.kind);
       }
     }
-    const value=lower(f.body);
-    if(++uses>16384)throw Error('CFG use budget');
-    return {name:f.name,ret:'int',entry:'entry',params:params.map(()=> 'int'),
-      blocks:[{id:'entry',params:[],ops,term:{op:'return',value}}]};
+    const value=needInt(lower(f.body));
+    budget(0,1);term(current,{op:'return',value:value.id});
+    return {name:f.name,ret:'int',entry:'entry',params:params.map(()=> 'int'),blocks};
   });
   const output=JSON.stringify({schema:'atto-index-scalar-cfg-v1',producer:'atto-source.js',
     unit,source_sha256:records[0].source_sha256,scope:'normal-flow-scalar-ssa',functions})+'\n';
