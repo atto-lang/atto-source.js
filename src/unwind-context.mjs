@@ -194,7 +194,15 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
               throw NEXT;
             },
           }));
-          const error_view = Object.freeze({message:pending.error.message, is_raise:pending.kind==='raise'});
+          let error_view;
+          try {
+            error_view = Object.freeze({message:pending.error.message, is_raise:pending.kind==='raise'});
+          } catch (host_error) {
+            // A host fault during recovery preparation must not bypass the
+            // remaining cleanup inventory or strand the scheduler lease.
+            merge_failure(pending,'host-fatal',host_error instanceof Error ? host_error : new Error('E_HOST_RECOVER_VIEW_FAILED'));
+            break;
+          }
           enter_callback(true);
           try {
             const result = yield { ...handler, args:[error_view,cursor], diagnostic:'E_ASYNC_RECOVER_UNSUPPORTED' };
