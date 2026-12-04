@@ -1,0 +1,43 @@
+name: Actual scheduled cleanup cancellation
+on:
+  pull_request:
+    paths:
+      - 'tests/scheduled-cleanup-cancellation-refinement.test.mjs'
+      - 'src/**'
+      - '.github/workflows/actual-cleanup-cancellation.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tests/scheduled-cleanup-cancellation-refinement.test.mjs'
+      - 'src/**'
+      - '.github/workflows/actual-cleanup-cancellation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual runtime against directed oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/scheduled-cleanup-cancellation-refinement.test.mjs)" = 32c0e37fab5279581a26dd596b0a77a89c19ad1c
+          node --version
+          timeout 60s node --test tests/scheduled-cleanup-cancellation-refinement.test.mjs | tee "$RUNNER_TEMP/cleanup-cancellation.log"
+          grep -Fx '# tests 1' "$RUNNER_TEMP/cleanup-cancellation.log"
+          grep -Fx '# pass 1' "$RUNNER_TEMP/cleanup-cancellation.log"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/cleanup-cancellation.log"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/cleanup-cancellation.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          echo 'ACTUAL_CLEANUP_CANCELLATION_PASS'
