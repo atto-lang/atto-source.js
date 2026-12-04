@@ -1400,6 +1400,9 @@ class Parser {
       }else if(this.eat('set')){
         const name=this.name();this.expect('=');const value=this.expression();this.expect(';');
         steps.push({kind:'set',name,value});
+      }else if(this.eat('let')){
+        this.expect('int');const name=this.name();this.expect('=');const init=this.expression();this.expect(';');
+        steps.push({kind:'mutableBind',name,init});
       }else if(this.eat('const')||this.eat('val')){
         this.eat('int');const name=this.name();this.expect('=');const init=this.expression();this.expect(';');
         steps.push({kind:'bind',name,init});
@@ -3011,7 +3014,7 @@ function resolveProgram(parsed) {
         if(owner.kind!=='fnc'||owner.module!==null||owner.ownerKind==='method'||owner.inlineTask||(owner.returnType??'int')!=='int')
           fail('E_ORDINARY_LOOP_PROFILE: root int fnc required');
         const written=new Set();
-        const find=steps=>{for(const st of steps){if(st.kind==='set')written.add(st.name);else if(st.kind==='branch'){find(st.yes);find(st.no);}else if(st.kind==='loop')find(st.steps);}};
+        const find=(steps,outer=new Set())=>{const local=new Set(outer);for(const st of steps){if(st.kind==='set'&&!local.has(st.name))written.add(st.name);else if(st.kind==='bind'||st.kind==='mutableBind')local.add(st.name);else if(st.kind==='branch'){find(st.yes,local);find(st.no,local);}else if(st.kind==='loop')find(st.steps,local);}};
         find(expr.steps);
         if(written.size>64)fail('loop state budget');
         const scope=[...bindings],states=[],writable=new Set();
@@ -3034,12 +3037,12 @@ function resolveProgram(parsed) {
             if(st.kind==='return')return {kind:'return',value:operand(st.value,sc,d)};
             if(st.kind==='set'){
               const target=sc.findLast(b=>b.name===st.name);
-              if(!target||!writable.has(target.slot))fail('E_ORDINARY_LOOP_PROFILE: assignment outside loop state');
+              if(!target||!(writable.has(target.slot)||target.loopMutable===true))fail('E_ORDINARY_LOOP_PROFILE: assignment outside loop state');
               return {kind:'set',slot:target.slot,value:operand(st.value,sc,d)};
             }
-            if(st.kind!=='bind'||owner.params.includes(st.name)||sc.some(b=>b.name===st.name))fail('E_ORDINARY_LOOP_PROFILE: duplicate local');
-            const init=operand(st.init,sc,d),id=slot();sc.push({name:st.name,type:'int',slot:id});
-            return {kind:'bind',slot:id,init};
+            if(!['bind','mutableBind'].includes(st.kind)||owner.params.includes(st.name)||sc.some(b=>b.name===st.name))fail('E_ORDINARY_LOOP_PROFILE: duplicate local');
+            const init=operand(st.init,sc,d),id=slot();sc.push({name:st.name,type:'int',slot:id,loopMutable:st.kind==='mutableBind'});
+            return {kind:st.kind,slot:id,init};
           });
         };
         return {kind:'ordinaryLoop',states,condition:operand(expr.condition,scope,0),steps:steps(expr.steps,scope,0),body:operand(expr.body,scope,0)};
@@ -3629,7 +3632,7 @@ function emitProgram(program) {
           if(st.kind==='loop')return 'while('+e(st.condition,d)+'){'+steps(st.steps,d+1)+'}';
           if(st.kind==='break'||st.kind==='continue')return st.kind+';';
           if(st.kind==='return')return 'return '+e(st.value,d)+';';
-          if(st.kind==='bind')return 'const _v'+st.slot+'='+e(st.init,d)+';';
+          if(st.kind==='bind'||st.kind==='mutableBind')return (st.kind==='mutableBind'?'let ':'const ')+'_v'+st.slot+'='+e(st.init,d)+';';
           if(st.kind==='set')return '_v'+st.slot+'='+e(st.value,d)+';';
           fail('unknown ordinary loop step');
         }).join('');

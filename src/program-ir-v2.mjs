@@ -562,9 +562,10 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
           }
         };
         const operand=(e,t,sc,d)=>scalar(node(e,owner,depth+d+1,t,sc));
-        const steps=(items,outer,d)=>{
+        const steps=(items,outer,d,allowed=writable)=>{
           if(d>16)fail('ordinary loop branch depth');
           const local=[...outer];
+          const localWritable=new Set(allowed);
           let terminated=false;
           const exits=items=>{const last=items.at(-1);return !!last&&(['return','break','continue'].includes(last.kind)||(last.kind==='branch'&&exits(last.yes)&&exits(last.no)));};
           return sequence(items,128,'ordinary loop steps').map(st=>{
@@ -574,12 +575,12 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
             if(!k||!Object.hasOwn(k,'value'))fail('invalid ordinary loop step');
             if(k.value==='branch'){
               record(st,['kind','condition','yes','no'],'ordinary loop branch');
-              const branch={kind:'branch',condition:operand(st.condition,'bool',local,d),yes:steps(st.yes,local,d+1),no:steps(st.no,local,d+1)};
+              const branch={kind:'branch',condition:operand(st.condition,'bool',local,d),yes:steps(st.yes,local,d+1,localWritable),no:steps(st.no,local,d+1,localWritable)};
               terminated=exits(branch.yes)&&exits(branch.no);return branch;
             }
             if(k.value==='loop'){
               record(st,['kind','condition','steps'],'nested ordinary loop');
-              return {kind:'loop',condition:operand(st.condition,'bool',local,d),steps:steps(st.steps,local,d+1)};
+              return {kind:'loop',condition:operand(st.condition,'bool',local,d),steps:steps(st.steps,local,d+1,localWritable)};
             }
             if(k.value==='break'||k.value==='continue'){
               record(st,['kind'],'ordinary loop exit');
@@ -591,13 +592,14 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
             }
             if(k.value==='set'){
               record(st,['kind','slot','value'],'ordinary loop assignment');
-              if(!writable.has(st.slot)||!local.includes(st.slot))fail('assignment outside ordinary loop state');
+              if(!localWritable.has(st.slot)||!local.includes(st.slot))fail('assignment outside ordinary loop state');
               return {kind:'set',slot:st.slot,value:operand(st.value,'int',local,d)};
             }
-            if(k.value==='bind'){
+            if(k.value==='bind'||k.value==='mutableBind'){
               record(st,['kind','slot','init'],'ordinary loop binding');
               const init=operand(st.init,'int',local,d),id=slot(st.slot);local.push(id);
-              return {kind:'bind',slot:id,init};
+              if(k.value==='mutableBind')localWritable.add(id);
+              return {kind:k.value,slot:id,init};
             }
             fail('invalid ordinary loop step kind');
           });

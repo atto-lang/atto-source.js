@@ -74,3 +74,29 @@ test('nested ordinary loop IR rejects out-of-scope captures and dead or embellis
   x=>{x.steps[0].condition={kind:'int',value:'0'};}
  ]){const copy=JSON.parse(JSON.stringify(ir));mutate(find(copy));assert.throws(()=>compileProgramIRV2(copy));}
 });
+
+test('nested mutable scalar locals reinitialize on each iteration and remain lexically scoped',async()=>{
+ const m=await guest('pub fnc main(int n,int m,int stop): int { let int i=0; let int total=0; while i<n do let int j=0; let int acc=i; while j<m do set j=j+1; if j eq 2 then continue; fi if i+j eq stop then return 10000+total+acc; fi set acc=acc+j; done set total=total+acc; set i=i+1; done return total; }');
+ let cases=0;
+ for(let n=0n;n<=8n;n++)for(let k=0n;k<=8n;k++)for(let stop=-1n;stop<=16n;stop++){
+  let total=0n,result;
+  outer:for(let i=0n;i<n;i++){let acc=i;for(let j=1n;j<=k;j++){if(j===2n)continue;if(i+j===stop){result=10000n+total+acc;break outer;}acc+=j;}total+=acc;}
+  assert.equal(m.main(n,k,stop),result??total);cases++;
+ }
+ assert.equal(cases,1458);console.log('ORDINARY_MUTABLE_LOCAL_DIFFERENTIAL cases='+cases);
+});
+test('nested mutable local scope and definite initialization controls',()=>{
+ for(const body of [
+ 'let int i=0; while i<n do let int j=j+1; break; done return i;',
+ 'let int i=0; while i<n do let int j=0; break; done return j;',
+ 'let int i=0; while i<n do if i eq 0 then let int j=0; fi set j=1; break; done return i;',
+ 'let int i=0; while i<n do let int i=0; break; done return i;',
+ 'let int i=0; while i<n do let bool j=true; break; done return i;',
+ 'let int i=0; while i<n do let int j; break; done return i;'
+ ])assert.throws(()=>compileProgramV2(source(body)),body);
+ const ir=compileToProgramIRV2(source('let int i=0; while i<n do let int j=0; set j=j+1; set i=i+j; done return i;'));
+ const find=x=>{if(x?.kind==='ordinaryLoop')return x;if(x&&typeof x==='object')for(const v of Object.values(x)){const z=find(v);if(z)return z;}};
+ for(const mutate of [x=>{x.steps[0].kind='bind';},x=>{x.steps[0].init={kind:'capture',slot:x.steps[0].slot};},x=>{x.body={kind:'capture',slot:x.steps[0].slot};}]){
+  const copy=JSON.parse(JSON.stringify(ir));mutate(find(copy));assert.throws(()=>compileProgramIRV2(copy));
+ }
+});
