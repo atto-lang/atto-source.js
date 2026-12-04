@@ -93,3 +93,46 @@ test('real Node Worker executes compiler-emitted ESM with pending futures',async
     assert.deepEqual(frames.map(f=>f.kind),['guest-parked','guest-before-second','guest-after-second','guest-first-parked','guest-after-first','guest-done','guest-retired']);
   }finally{await worker.terminate();}
 });
+
+
+test('compiled defer and recover use static handlers and explicit capture values',async()=>{
+  const input='pub suspends fnc run(take! Future<int> clean, take! Future<int> fallback, take! Future<int> body): int { defer await clean; recover |err, cursor| -> { return await fallback; }; return await body; }';
+  const esm=compileScheduledUnwindV1(input);
+  assert.doesNotMatch(esm,/=>|\bfunction\s*\(/);
+  assert.match(esm,/register_scheduled_defer_slot\(_rt\.deferFuture,_f\[0\]\)/);
+  assert.match(esm,/register_scheduled_recover_slot\(_rt\.recoverFuture,_f\[1\]\)/);
+  assert.match(esm,/run_body_scheduled_slot\(_rt\.awaitFuture,_f\[2\]/);
+  const guest=await compile(input);
+  for(const mode of ['return','raise','cancel']){
+    const h=harness(), clean=new SelectableI64Future(), fallback=new SelectableI64Future(), body=new SelectableI64Future();
+    assert.equal(guest.start(runtime,h.loop,'a',identity,[clean,fallback,body],v=>h.outcomes.push(v)),true);
+    h.step();assert.equal(body.pendingWaiters,1);
+    if(mode==='return')body.resolve(23n);
+    else if(mode==='raise')body.fail(Error('body'));
+    else body.cancel();
+    h.step();assert.equal(clean.pendingWaiters,1);assert.equal(fallback.pendingWaiters,0);
+    assert.equal(h.loop.retireOwner('a',1),false);
+    clean.resolve(9n);h.step();
+    if(mode==='raise'){
+      assert.equal(fallback.pendingWaiters,1);
+      assert.deepEqual(h.outcomes,[]);
+      fallback.resolve(71n);h.step();
+      assert.equal(h.outcomes[0].kind,'recovered');assert.equal(h.outcomes[0].value,71n);
+    }else if(mode==='return')assert.deepEqual(h.outcomes,[{kind:'returned',value:23n}]);
+    else assert.equal(h.outcomes[0].failure_kind,'cancel');
+    assert.equal(fallback.pendingWaiters,0);assert.equal(h.loop.retireOwner('a',1),true);
+  }
+});
+
+test('static cleanup captures remain invocation-local across interleaved owners',async()=>{
+  const guest=await compile(source),a=harness(),b=harness();
+  const af=new SelectableI64Future(),as=new SelectableI64Future(),bf=new SelectableI64Future(),bs=new SelectableI64Future();
+  assert.equal(guest.start(runtime,a.loop,'a',identity,[af,as],v=>a.outcomes.push(v)),true);
+  assert.equal(guest.start(runtime,b.loop,'a',{...identity,actor_id:2},[bf,bs],v=>b.outcomes.push(v)),true);
+  a.step();b.step();assert.equal(as.pendingWaiters,1);assert.equal(bs.pendingWaiters,1);
+  bs.resolve(2n);b.step();assert.equal(bf.pendingWaiters,1);assert.equal(af.pendingWaiters,0);
+  bf.resolve(3n);b.step();assert.deepEqual(b.outcomes,[{kind:'returned',value:42n}]);assert.deepEqual(a.outcomes,[]);
+  as.resolve(4n);a.step();assert.equal(af.pendingWaiters,1);
+  af.resolve(5n);a.step();assert.deepEqual(a.outcomes,[{kind:'returned',value:42n}]);
+  assert.equal(a.loop.retireOwner('a',1),true);assert.equal(b.loop.retireOwner('a',1),true);
+});
