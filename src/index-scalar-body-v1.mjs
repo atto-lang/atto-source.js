@@ -55,7 +55,7 @@ export function projectBody(fn, functions, indexLocals=new Map()) {
     while(e?.kind==='local'){
       if(++visited>4096||!Number.isSafeInteger(e.slot)||e.slot<0||scope.has(e.slot))throw Error('invalid local slot');
       const meta=indexLocals.get(e.slot);
-      if(!meta||meta.mutable!==false||!/^([A-Za-z_][A-Za-z0-9_]{0,127})$/.test(meta.name)||names.has(meta.name))throw Error('unretained local identity');
+      if(!meta||meta.mutable!==false||!/^[A-Za-z_][A-Za-z0-9_]{0,127}(?![\s\S])/.test(meta.name)||names.has(meta.name))throw Error('unretained local identity');
       const key=id+'#'+meta.name+'@0';
       if(rows.length>=4096)throw Error('body budget');
       rows.push({kind:'binding',id:key,fn:id,name:meta.name,type:'int',mutable:false,role:'local',param_index:null,line:0,col:0});
