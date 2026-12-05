@@ -38,3 +38,21 @@ test('absolute wait does not shift deadline even when sampled late',async()=>{
  assert.equal([...h.pending.values()][0].ms,0);h.fire(100n);await p;
  assert.equal(h.host.pending,0);
 });
+
+test('clock regression between physical wake and periodic publication fails closed',async()=>{
+ const h=harness(5n),i=h.host.phase_locked_interval(10n);
+ const p=i.next();
+ h.fire(45n);h.set(35n);
+ await assert.rejects(p,/ClockWentBackwards/);
+ assert.equal(i.last_index,0n);
+ assert.equal(h.host.pending,0);
+ const next=i.next();await assert.rejects(next,/ClockWentBackwards/);
+ h.set(45n);const retry=i.next();h.fire(45n);
+ assert.deepEqual(await retry,{index:4n,skipped:3n,release_ns:45n});
+});
+test('cancellation after physical receipt but before publication wins',async()=>{
+ const h=harness(),c=new AbortController(),i=h.host.phase_locked_interval(10n,{signal:c.signal});
+ const p=i.next();h.fire(20n);c.abort();
+ await assert.rejects(p,/IntervalClosed/);
+ assert.equal(i.last_index,0n);assert.equal(h.host.pending,0);
+});

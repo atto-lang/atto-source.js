@@ -80,11 +80,15 @@ export class StdTimeRuntime {
   phase_locked_interval(period,{signal}={}) {
     return create_phase_locked_interval({
       period, signal, sample:()=>this.monotonic_now(),
-      wait_until:(deadline)=>this.sleep_until_ns(deadline,{signal}),
+      wait_until:(deadline,minimum)=>{
+        const start=this.monotonic_now();
+        if(start<minimum)fail('ClockWentBackwards');
+        return this.#wait_until(deadline,start,signal,true);
+      },
       next_release:phase_locked_next
     });
   }
-  #wait_until(deadline,start,signal) {
+  #wait_until(deadline,start,signal,with_receipt=false) {
     if(signal!==undefined &&
        (typeof AbortSignal!=='function'||!(signal instanceof AbortSignal)))
       fail('InvalidAbortSignal');
@@ -92,7 +96,7 @@ export class StdTimeRuntime {
     this.#pending++;
     let last=start,timer=null,settled=false,armed=null;
     return new Promise((resolve,reject)=>{
-      const finish=error=>{
+      const finish=(error,receipt)=>{
         if(settled)return;
         settled=true;
         armed=null;
@@ -102,7 +106,7 @@ export class StdTimeRuntime {
         }
         signal?.removeEventListener('abort',onAbort);
         this.#pending--;
-        if(error)reject(error);else resolve();
+        if(error)reject(error);else resolve(with_receipt?receipt:undefined);
       };
       const onAbort=()=>finish(new StdTimeError('TimerCancelled'));
       const arm=ms=>{
@@ -125,7 +129,7 @@ export class StdTimeRuntime {
             if(settled)return;
             if(now<last){finish(new StdTimeError('ClockWentBackwards'));return;}
             last=now;
-            if(now>=deadline){finish();return;}
+            if(now>=deadline){finish(undefined,now);return;}
             arm(nextWait(now));
           },ms);
           returned=true;
