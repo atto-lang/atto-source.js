@@ -35,7 +35,7 @@ function checkedIndexProjection(source,unit,{allowPublic=false,includeBody=false
     const types=fn.paramTypes??params.map(()=> 'int');
     if(fn.kind!=='fnc'||fn.module!==null||(!allowPublic&&fn.pub)||fn.throws?.length||
        !nameOK(name)||!params.every(nameOK)||new Set(params).size!==params.length||
-       (fn.returnType??'int')!=='int'||types.length!==params.length||types.some(t=>t!=='int'))
+       (fn.returnType??'int')!=='int'||types.length!==params.length||types.some(t=>t!=='int'&&!(cfg&&t==='bool')))
       throw Error('unsupported callable declaration');
     const id=name+'/'+params.length;
     if(ids.has(id))throw Error('ambiguous callable identity');
@@ -46,7 +46,7 @@ function checkedIndexProjection(source,unit,{allowPublic=false,includeBody=false
       gaps:body===null?['body-not-exported','spans-not-exported']:['body-profile-limited','spans-not-exported'],rejected:null});
     for(let i=0;i<params.length;i++){
       const p=params[i];
-      records.push({kind:'binding',id:id+'#'+p+'@0',fn:id,name:p,type:'int',
+      records.push({kind:'binding',id:id+'#'+p+'@0',fn:id,name:p,type:types[i],
         mutable:false,role:'param',param_index:i,line:0,col:0});
     }
     if(body!==null)records.push(...body);
@@ -137,7 +137,8 @@ export function indexCfgV1(source,unit){
     };
     const term=(b,t)=>{if(b.term)throw Error('duplicate CFG terminator');b.term=t;};
     const edge=(b,args=[])=>({target:b.id,args:args.map(v=>v.id)});
-    const params=f.params.map((_,i)=>emit('Argument',{integer:String(i)}));
+    const parameterTypes=f.paramTypes??f.params.map(()=> 'int');
+    const params=f.params.map((_,i)=>emit('Argument',{integer:String(i)},0,parameterTypes[i]));
     const needInt=v=>{if(v.type!=='int')throw Error('CFG integer operand');return v;};
     // Deliberately restricted flat mutable integer loop lane. Locals are
     // admitted only in functions containing this explicit checked IR node.
@@ -238,7 +239,12 @@ export function indexCfgV1(source,unit){
           const target=ir.functions[e.target];
           if(!target||e.args.length!==target.params.length||e.paramOrder||e.argOrder)
             throw Error('unsupported CFG call');
-          const args=e.args.map(a=>needInt(lower(a,depth+1)).id);
+          const types=target.paramTypes??target.params.map(()=> 'int');
+          const args=e.args.map((a,i)=>{
+            const v=lower(a,depth+1);
+            if(v.type!==types[i])throw Error('CFG call operand type');
+            return v.id;
+          });
           return emit('Call',{target:target.name,args},args.length);
         }
         default:throw Error('unsupported CFG expression: '+e.kind);
@@ -246,7 +252,7 @@ export function indexCfgV1(source,unit){
     }
     const value=needInt(lower(f.body));
     budget(0,1);term(current,{op:'return',value:value.id});
-    return {name:f.name,ret:'int',entry:'entry',params:params.map(()=> 'int'),blocks};
+    return {name:f.name,ret:'int',entry:'entry',params:parameterTypes,blocks};
   });
   const output=JSON.stringify({schema:'atto-index-scalar-cfg-v1',producer:'atto-source.js',
     unit,source_sha256:records[0].source_sha256,scope:'normal-flow-scalar-ssa',functions})+'\n';
