@@ -75,27 +75,34 @@ export class StdTimeRuntime {
     if(this.#pending>=this.#limit)fail('TimerCapacityExceeded');
     const deadline=start+delay;
     this.#pending++;
-    let last=start,timer=null,settled=false;
+    let last=start,timer=null,settled=false,armed=null;
     return new Promise((resolve,reject)=>{
       const finish=error=>{
         if(settled)return;
         settled=true;
-        if(timer!==null) {const current=timer;timer=null;this.#cancel(current);}
+        armed=null;
+        if(timer!==null) {
+          const current=timer;timer=null;
+          try { this.#cancel(current); } catch(e) { error??=e; }
+        }
         signal?.removeEventListener('abort',onAbort);
         this.#pending--;
         if(error)reject(error);else resolve();
       };
       const onAbort=()=>finish(new StdTimeError('TimerCancelled'));
       const arm=ms=>{
+        // Each physical registration has a fresh one-shot identity.
+        const ticket={};armed=ticket;
         let returned=false;
         try {
           const handle=this.#schedule(()=>{
+            if(settled||armed!==ticket)return;
             if(!returned) {
               finish(new StdTimeError('SynchronousTimerCallback'));
               return;
             }
+            armed=null;
             timer=null;
-            if(settled)return;
             let now;
             try { now=this.monotonic_now(); }
             catch(e){finish(e);return;}
