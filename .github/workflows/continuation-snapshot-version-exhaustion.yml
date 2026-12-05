@@ -1,10 +1,9 @@
-name: Finite continuation snapshot version exhaustion
+name: Formal continuation snapshot version exhaustion
 on:
   pull_request:
-    paths: ['formal/ContinuationSnapshotArbitration.smt2', 'formal/ContinuationSnapshotVersionExhaustion.smt2', '.github/workflows/continuation-snapshot-version-exhaustion.yml']
+    paths: ['formal/ContinuationSnapshotVersionExhaustion.smt2', '.github/workflows/continuation-snapshot-version-exhaustion.yml']
   push:
-    branches: [main]
-    paths: ['formal/ContinuationSnapshotArbitration.smt2', 'formal/ContinuationSnapshotVersionExhaustion.smt2', '.github/workflows/continuation-snapshot-version-exhaustion.yml']
+    paths: ['formal/ContinuationSnapshotVersionExhaustion.smt2', '.github/workflows/continuation-snapshot-version-exhaustion.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,57 +17,40 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Install solver
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends z3
-          z3 --version
-      - name: Exact finite version proof and mutations
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Prove bounded version exhaustion and cleanup
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
-          base=formal/ContinuationSnapshotArbitration.smt2
-          overlay=formal/ContinuationSnapshotVersionExhaustion.smt2
-          test "$(git hash-object "$base")" = e71eef068d09745ceb6c828c3b98da5d61b2cecf
-          test "$(git hash-object "$overlay")" = 3edba573fdd209f834bf8018c97b36b885cf776b
-          scratch=$(mktemp -d "$RUNNER_TEMP/finite-snapshot.XXXXXX")
+          z3 --version
+          model=formal/ContinuationSnapshotVersionExhaustion.smt2
+          test "$(git hash-object "$model")" = 705dd1b1f2d9df083060de2d4d8860b143022972
+          scratch=$(mktemp -d "$RUNNER_TEMP/snapshot-version.XXXXXX")
           trap 'rm -rf -- "$scratch"' EXIT
-          shape() {
-            awk '$0 !~ /^(sat|unsat)$/ {bad=1} END {exit (bad || NR != 32)}' "$1"
+          verify() {
+            local name="$1" source="$2" expected="$3"
+            timeout 60s z3 -smt2 "$source" > "$scratch/$name.out" 2> "$scratch/$name.err"
+            test ! -s "$scratch/$name.err"
+            printf '%s\n' $expected > "$scratch/$name.expected"
+            test "$(wc -l < "$scratch/$name.expected")" -eq 17
+            diff -u "$scratch/$name.expected" "$scratch/$name.out"
+            echo "$name: $(tr '\n' ' ' < "$scratch/$name.out")"
           }
-          solve() {
-            timeout 60s z3 -smt2 "$1" > "$2" 2> "$2.err"
-            test ! -s "$2.err"
-            shape "$2"
+          mutate() {
+            local name="$1" before="$2" after="$3" expected="$4"
+            test "$(grep -Fo -- "$before" "$model" | wc -l)" -eq 1
+            sed "s|$before|$after|" "$model" > "$scratch/$name.smt2"
+            ! cmp -s "$model" "$scratch/$name.smt2"
+            verify "$name" "$scratch/$name.smt2" "$expected"
           }
-          cat "$base" "$overlay" > "$scratch/model"
-          {
-            for i in $(seq 1 10); do echo unsat; done
-            for i in $(seq 1 4); do echo sat; done
-            for i in $(seq 1 14); do echo unsat; done
-            for i in $(seq 1 4); do echo sat; done
-          } > "$scratch/expected"
-          solve "$scratch/model" "$scratch/base.out"
-          diff -u "$scratch/expected" "$scratch/base.out"
-          mutation() {
-            local name="$1" old="$2" new="$3" query="$4"
-            test "$(grep -Fo -- "$old" "$overlay" | wc -l)" -eq 1
-            sed "s|$old|$new|" "$overlay" > "$scratch/$name.overlay"
-            ! cmp -s "$overlay" "$scratch/$name.overlay"
-            cat "$base" "$scratch/$name.overlay" > "$scratch/$name.smt2"
-            solve "$scratch/$name.smt2" "$scratch/$name.out"
-            diff -u <(head -n 16 "$scratch/expected") <(head -n 16 "$scratch/$name.out")
-            test "$(sed -n "${query}p" "$scratch/expected")" = unsat
-            test "$(sed -n "${query}p" "$scratch/$name.out")" = sat
-            echo "FINITE_SNAPSHOT_MUTANT_DETECTED $name query=$query"
-          }
-          mutation admit_exhausted '(or (and (distinct op 0) (distinct op 1)) (< ver ceiling))' 'true' 21
-          mutation old_exhausted '(< f-v2 ceiling) (= (ite chooseA f-a2 f-b2) 0)' 'true (= (ite chooseA f-a2 f-b2) 0)' 22
-          mutation fresh_exhausted '(and (< f-v2 ceiling) (may-admit f-a2 f-b2 f-closed2 chooseA))' '(may-admit f-a2 f-b2 f-closed2 chooseA)' 23
-          mutation wrap '(ite (and f-enabled (< ver ceiling)) (+ ver 1) ver)' '(ite f-enabled (ite (< ver ceiling) (+ ver 1) 0) ver)' 18
-          mutation block_drain '(or (and (distinct op 0) (distinct op 1)) (< ver ceiling))' '(< ver ceiling)' 27
+          verify baseline "$model" 'unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat'
+          mutate no_exhaustion '(not c) (< v limit)' '(not c) true' 'unsat unsat sat sat sat unsat sat sat unsat unsat unsat unsat sat sat sat sat sat'
+          mutate wrap '(ite (< v limit) (+ v 1) v)' '(ite (< v limit) (+ v 1) 0)' 'unsat sat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat'
+          mutate no_version '(= v2 ver) (= (ite chooseA a2 b2) 0)' 'true (= (ite chooseA a2 b2) 0)' 'unsat unsat unsat sat sat unsat sat sat unsat unsat unsat unsat sat sat sat sat sat'
+          mutate cleanup_blocked '      (and (= op 2) (= a 1))' '      (and (= op 2) (= a 1) (< ver limit))' 'unsat unsat unsat unsat unsat unsat unsat unsat sat unsat unsat unsat sat unsat sat sat sat'
+          echo 'SNAPSHOT_VERSION_EXHAUSTION_PASS obligations=12 controls=5 mutations=4 transcripts=85'
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          echo 'FINITE_SNAPSHOT_PASS queries=32 unsat=24 sat=8 mutations=5 ABSTRACT_ONLY'
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
