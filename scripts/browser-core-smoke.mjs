@@ -34,22 +34,27 @@ const chrome=spawn(process.env.CHROME_BIN||'google-chrome',[
   '--headless=new','--no-sandbox','--disable-dev-shm-usage','--no-first-run',
   '--disable-background-networking','--remote-debugging-port=0',
   '--user-data-dir='+profile,'about:blank'
-],{stdio:'ignore'});
-let exited=false,launchError=null,socket;
+],{stdio:['ignore','ignore','pipe']});
+let exited=false,launchError=null,exitStatus=null,socket;
+let stderrTail='';
+chrome.stderr.setEncoding('utf8');
+chrome.stderr.on('data',chunk=>{stderrTail=(stderrTail+chunk).slice(-8192);});
 chrome.once('error',e=>{launchError=e;exited=true;});
-chrome.once('exit',()=>{exited=true;});
+chrome.once('exit',(code,signal)=>{exitStatus={code,signal};exited=true;});
+const startupError=message=>new Error(message+'; launch='+String(launchError)+'; exit='+JSON.stringify(exitStatus)+'; stderr tail='+stderrTail);
 try {
   let port;
-  for(let tries=0;tries<90;tries++){
-    if(exited)throw new Error('browser process unavailable: '+launchError);
+  const startupDeadline=performance.now()+30000;
+  while(performance.now()<startupDeadline){
+    if(exited)throw startupError('browser process unavailable');
     try {
       const data=await readFile(join(profile,'DevToolsActivePort'),'utf8');
-      port=Number(data.split('\n')[0]);
-      if(Number.isInteger(port)&&port>0)break;
+      const candidate=Number(data.split('\n')[0]);
+      if(Number.isInteger(candidate)&&candidate>=1&&candidate<=65535){port=candidate;break;}
     }catch{}
     await sleep(100);
   }
-  if(!port)throw new Error('browser startup timed out');
+  if(!port)throw startupError('browser startup timed out after 30 seconds');
   const tabs=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();
   const tab=tabs.find(t=>t.type==='page');
   if(!tab?.webSocketDebuggerUrl)throw new Error('no Chrome debugging page');
