@@ -22,6 +22,7 @@ test('negative-result accessor failure rejects released request instead of orpha
   const worker=new Stub(),actor=actorFor(worker);
   worker.emit('message',{protocol:PROTOCOL,kind:'ready'});await actor.ready;
   const first=actor.request({payload:'x'.repeat(15)});
+  await Promise.resolve();
   assert.ok(actor.pendingBytes>0);
   assert.doesNotThrow(()=>worker.emit('message',poisonedFrame(1)));
   assert.deepEqual(await settles(first),{kind:'reject',message:'invalid actor frame'});
@@ -33,6 +34,7 @@ test('negative-result accessor failure revokes all outstanding credits and termi
   const worker=new Stub(),actor=actorFor(worker);
   worker.emit('message',{protocol:PROTOCOL,kind:'ready'});await actor.ready;
   const first=actor.request({payload:'x'}),second=actor.tell({payload:'y'});
+  await Promise.resolve();
   assert.equal(actor.pending,2);
   worker.emit('message',poisonedFrame(1));
   assert.deepEqual(await Promise.all([settles(first),settles(second)]),[
@@ -54,6 +56,7 @@ test('browser-style Worker malformed negative receipt also rejects',async()=>{
   const worker=new BrowserStub(),actor=actorFor(worker);
   worker.frame({protocol:PROTOCOL,kind:'ready'});await actor.ready;
   const pending=actor.request({msg:42});
+  await Promise.resolve();
   worker.frame(poisonedFrame(1));
   assert.deepEqual(await settles(pending),{kind:'reject',message:'invalid actor frame'});
   assert.equal(actor.pending,0);assert.equal(actor.pendingBytes,0);
@@ -64,6 +67,7 @@ test('normal negative delivery only settles its own receipt, subsequent success 
   const worker=new Stub(),actor=actorFor(worker);
   worker.emit('message',{protocol:PROTOCOL,kind:'ready'});await actor.ready;
   const first=actor.request({msg:1}),second=actor.request({msg:2});
+  await Promise.resolve();
   worker.emit('message',{protocol:PROTOCOL,kind:'result',id:1,ok:false,error:'guest failed'});
   assert.deepEqual(await settles(first),{kind:'reject',message:'actor delivery failed: guest failed'});
   assert.equal(actor.pending,1);
@@ -77,6 +81,7 @@ for(const negative of [false,true]) {
     const worker=new Stub(),actor=actorFor(worker);
     worker.emit('message',{protocol:PROTOCOL,kind:'ready'});await actor.ready;
     const first=actor.request({request:1}),second=actor.request({request:2});
+    await Promise.resolve();
     let idReads=0;
     const frame={protocol:PROTOCOL,kind:'result',ok:!negative};
     if(negative)frame.error='denied';else frame.value=42;

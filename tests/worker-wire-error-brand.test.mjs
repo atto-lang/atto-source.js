@@ -2,17 +2,27 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {copyOwnedValue,copyOwnedValueWithBytes} from '../src/worker-actor-copy.mjs';
 
-function rejectedBeforeClone(value, pattern) {
-  const original=globalThis.structuredClone;
-  let calls=0;
-  globalThis.structuredClone=x=>{calls++;return original(x);};
-  try {
-    assert.throws(()=>copyOwnedValue(value),pattern);
-    assert.equal(calls,0,'untrusted payload must never reach structuredClone');
-  } finally {
-    globalThis.structuredClone=original;
-  }
+// The production module captures its native clone at import. Observe that
+// boundary using a separate module instance initialized with a counting wrapper.
+let observedClones=0;
+const originalClone=globalThis.structuredClone;
+let observedCopy;
+try {
+  globalThis.structuredClone=value=>{observedClones++;return originalClone(value);};
+  ({copyOwnedValue:observedCopy}=await import('../src/worker-actor-copy.mjs?observe-clone'));
+} finally {
+  globalThis.structuredClone=originalClone;
 }
+function rejectedBeforeClone(value, pattern) {
+  const before=observedClones;
+  assert.throws(()=>observedCopy(value),pattern);
+  assert.equal(observedClones,before,'untrusted payload must never reach captured clone');
+}
+test('clone observer is attached to the actual captured intrinsic',()=>{
+  const before=observedClones;
+  assert.deepEqual(observedCopy({ok:1}),{ok:1});
+  assert.equal(observedClones,before+1);
+});
 test('native Errors cannot be disguised as plain records with Object.setPrototypeOf',()=>{
   for(const error of [
     new Error('sensitive'),
@@ -81,37 +91,35 @@ test('inherited Symbol.toStringTag cannot disguise native Error without invoking
   // Remove the lazy stack own-property: prior validator then cloned before reject.
   delete disguised.stack;
   const previous=Object.getOwnPropertyDescriptor(Object.prototype,Symbol.toStringTag);
-  let getterCalls=0,clones=0;
-  const original=globalThis.structuredClone;
+  let getterCalls=0;
+  const before=observedClones;
   try {
     Object.defineProperty(Object.prototype,Symbol.toStringTag,{
       configurable:true,
       get(){getterCalls++;return 'Object';}
     });
-    globalThis.structuredClone=(value)=>{clones++;return original(value);};
     assert.throws(
-      ()=>copyOwnedValue(disguised),
+      ()=>observedCopy(disguised),
       /unsupported actor wire inherited symbol tag/
     );
     assert.equal(getterCalls,0);
-    assert.equal(clones,0);
+    assert.equal(observedClones,before);
     assert.throws(
-      ()=>copyOwnedValue({ok:1}),
+      ()=>observedCopy({ok:1}),
       /unsupported actor wire inherited symbol tag/
     );
     assert.equal(getterCalls,0);
-    assert.equal(clones,0);
+    assert.equal(observedClones,before);
     const nullRecord=Object.create(null);nullRecord.ok=1;
     // structuredClone normalizes null-prototype records into ordinary ones.
     // Post-clone validation must also fail closed while global tags are polluted.
     assert.throws(
-      ()=>copyOwnedValue(nullRecord),
+      ()=>observedCopy(nullRecord),
       /unsupported actor wire inherited symbol tag/
     );
     assert.equal(getterCalls,0);
-    assert.equal(clones,1);
+    assert.equal(observedClones,before+1);
   } finally {
-    globalThis.structuredClone=original;
     if(previous)Object.defineProperty(Object.prototype,Symbol.toStringTag,previous);
     else delete Object.prototype[Symbol.toStringTag];
   }

@@ -208,3 +208,281 @@ test('small cloneables remain supported after prototype changes',()=>{
   assert.equal(copyOwnedValue(backing).byteLength,16);
   assert.equal(copyOwnedValue(boxed).valueOf(),'hello');
 });
+
+test('guest replacement of structuredClone and Object.freeze cannot forge a copy receipt',()=>{
+  const clone=globalThis.structuredClone,freeze=Object.freeze;
+  let intercepted=0;
+  try{
+    globalThis.structuredClone=value=>{intercepted++;return value;};
+    Object.freeze=value=>value&&typeof value==='object'&&'bytes' in value?
+      {value:value.value,bytes:0}:value;
+    const source={payload:{answer:42}};
+    const receipt=copyOwnedValueWithBytes(source);
+    assert.notStrictEqual(receipt.value,source,'owned snapshot must not alias caller data');
+    assert.ok(receipt.bytes>0,'guest must not erase byte reservations');
+    assert.equal(Object.isFrozen(receipt),true,'guest must not replace frozen receipt');
+    source.payload.answer=99;
+    assert.equal(receipt.value.payload.answer,42);
+    assert.equal(intercepted,0,'guest replacement must not run');
+  }finally{
+    globalThis.structuredClone=clone;
+    Object.freeze=freeze;
+  }
+});
+
+test('guest Map/Set iterator next replacement cannot conceal oversized backing storage',()=>{
+  const oversized=new ArrayBuffer(9*MiB);
+  const cases=[
+    [Object.getPrototypeOf(new Map().entries()),new Map([['hidden',oversized]])],
+    [Object.getPrototypeOf(new Set().values()),new Set([oversized])]
+  ];
+  for(const [prototype,value] of cases){
+    const original=Object.getOwnPropertyDescriptor(prototype,'next');
+    assert.ok(original?.configurable);
+    Object.defineProperty(prototype,'next',{...original,value(){return {done:true};}});
+    try{
+      assert.throws(()=>copyOwnedValue(value),/byte budget exceeded/,
+        'native iterator must enumerate hidden oversized payload');
+    }finally{Object.defineProperty(prototype,'next',original);}
+  }
+});
+
+test('guest Object.hasOwn replacement cannot admit accessor-backed payloads',()=>{
+  const original=Object.hasOwn;
+  let invoked=0;
+  try{
+    Object.hasOwn=()=>true;
+    const value={get payload(){invoked++;return {answer:42};}};
+    assert.throws(()=>copyOwnedValue(value),/accessors forbidden/);
+    assert.equal(invoked,0,'copy validation must never invoke guest getters');
+  }finally{Object.hasOwn=original;}
+});
+
+test('guest Math.max replacement cannot hide resizable ArrayBuffer capacity',()=>{
+  const buffer=new ArrayBuffer(0,{maxByteLength:9*MiB});
+  assert.equal(buffer.resizable,true,'Node 22 resizable buffer prerequisite');
+  const original=Math.max;
+  let calls=0,thrown;
+  try{
+    Math.max=()=>{calls++;return 0;};
+    try{copyOwnedValueWithBytes(buffer);}catch(error){thrown=error;}
+  }finally{Math.max=original;}
+  assert.match(String(thrown),/byte budget exceeded/,
+    'admission must charge the maximum growth capacity');
+  assert.equal(calls,0,'guest arithmetic override must not execute');
+});
+
+test('guest Math.ceil replacement cannot erase BigInt copy reservations',()=>{
+  const original=Math.ceil;
+  let calls=0,receipt;
+  try{
+    Math.ceil=()=>{calls++;return 0;};
+    receipt=copyOwnedValueWithBytes(2n**256n);
+  }finally{Math.ceil=original;}
+  assert.ok(receipt.bytes>=33,'257-bit BigInt must reserve at least 33 bytes');
+  assert.equal(calls,0,'guest arithmetic override must not execute');
+});
+
+test('guest Number.isSafeInteger replacement cannot deny valid copy admission',()=>{
+  const original=Number.isSafeInteger;
+  let calls=0,receipt;
+  try{
+    Number.isSafeInteger=()=>{calls++;return false;};
+    receipt=copyOwnedValueWithBytes('safe');
+  }finally{Number.isSafeInteger=original;}
+  assert.equal(receipt.bytes,8);
+  assert.equal(calls,0,'guest integer override must not execute');
+});
+
+test('guest WeakSet.prototype.has cannot erase oversized object byte charges',()=>{
+  const original=WeakSet.prototype.has;
+  let poisonedCalls=0;
+  try{
+    WeakSet.prototype.has=function(){poisonedCalls++;return true;};
+    assert.throws(()=>copyOwnedValueWithBytes(new ArrayBuffer(9*MiB)),
+      /byte budget exceeded/);
+    assert.equal(poisonedCalls,0,'copy validation must use captured WeakSet.has');
+  }finally{WeakSet.prototype.has=original;}
+});
+
+test('guest WeakSet constructor replacement cannot forge zero-byte receipts',()=>{
+  const OriginalWeakSet=globalThis.WeakSet;
+  let constructed=0;
+  try{
+    globalThis.WeakSet=class {
+      constructor(){constructed++;}
+      has(){return true;}
+      add(){return this;}
+    };
+    const original={payload:new Uint8Array(64)};
+    const receipt=copyOwnedValueWithBytes(original);
+    assert.notStrictEqual(receipt.value,original);
+    assert.equal(receipt.bytes,78,'payload key UTF-16 plus owned backing bytes');
+    assert.equal(constructed,0,'guest replacement must never be instantiated');
+  }finally{globalThis.WeakSet=OriginalWeakSet;}
+});
+
+test('guest WeakSet.prototype.add cannot break cyclic ownership receipts',()=>{
+  const original=WeakSet.prototype.add;
+  let poisonedCalls=0;
+  try{
+    WeakSet.prototype.add=function(){poisonedCalls++;return this;};
+    const source={answer:42};
+    source.self=source;
+    const receipt=copyOwnedValueWithBytes(source);
+    assert.equal(receipt.value.self,receipt.value);
+    assert.ok(receipt.bytes>0);
+    assert.equal(poisonedCalls,0,'copy validation must use captured WeakSet.add');
+  }finally{WeakSet.prototype.add=original;}
+});
+
+test('guest ArrayBuffer.isView replacement cannot intercept copy admission',()=>{
+  const original=ArrayBuffer.isView;
+  let intercepted=0;
+  try{
+    ArrayBuffer.isView=()=>{intercepted++;throw new Error('guest isView override called');};
+    assert.equal(copyOwnedValueWithBytes(new DataView(new ArrayBuffer(16))).bytes,16);
+    const disguised=new DataView(new ArrayBuffer(9*MiB));
+    Object.setPrototypeOf(disguised,Object.prototype);
+    assert.throws(()=>copyOwnedValueWithBytes(disguised),/byte budget exceeded/);
+    assert.equal(intercepted,0,'guest view predicate must never execute');
+  }finally{ArrayBuffer.isView=original;}
+});
+
+test('guest Array.isArray replacement cannot hide sparse arrays or intercept admission',()=>{
+  const original=Array.isArray;
+  let intercepted=0;
+  try{
+    Array.isArray=()=>{intercepted++;throw new Error('guest isArray override called');};
+    const cloned=copyOwnedValue([1,2,3]);
+    assert.equal(cloned.length,3);
+    assert.equal(cloned[0],1);
+    const sparse=new Array(8193);
+    Object.setPrototypeOf(sparse,Object.prototype);
+    assert.throws(()=>copyOwnedValueWithBytes(sparse),/complexity exceeded/);
+    assert.equal(intercepted,0,'guest array predicate must never execute');
+  }finally{Array.isArray=original;}
+});
+
+test('guest Array iterator cannot skip own-key admission of oversized payload',()=>{
+  const original=Array.prototype[Symbol.iterator];
+  let poisonedCalls=0,thrown;
+  try{
+    Array.prototype[Symbol.iterator]=function*(){poisonedCalls++;};
+    try{copyOwnedValueWithBytes({payload:new ArrayBuffer(9*MiB)});}
+    catch(error){thrown=error;}
+  }finally{Array.prototype[Symbol.iterator]=original;}
+  assert.match(String(thrown),/byte budget exceeded/,
+    'an overridden Array iterator must not hide own payload fields');
+  assert.equal(poisonedCalls,0,'own-key admission must use indexed iteration');
+});
+
+test('guest Array iterator cannot suppress forbidden accessor detection',()=>{
+  const original=Array.prototype[Symbol.iterator];
+  let getterCalls=0,poisonedCalls=0,thrown;
+  const hostile=Object.defineProperty({},'payload',{
+    enumerable:true,get(){getterCalls++;return 42;}
+  });
+  try{
+    Array.prototype[Symbol.iterator]=function*(){poisonedCalls++;};
+    try{copyOwnedValueWithBytes(hostile);}
+    catch(error){thrown=error;}
+  }finally{Array.prototype[Symbol.iterator]=original;}
+  assert.match(String(thrown),/accessors forbidden/,
+    'own-key iteration must still inspect accessor descriptors');
+  assert.equal(getterCalls,0,'admission must not evaluate hostile getters');
+  assert.equal(poisonedCalls,0,'guest Array iterator must not execute');
+});
+
+
+test('guest TypeError rebinding cannot deny native record slot admission',()=>{
+  const NativeTypeError=globalThis.TypeError;
+  let receipt;
+  try {
+    globalThis.TypeError=class GuestTypeError extends Error {};
+    receipt=copyOwnedValueWithBytes({answer:42});
+  } finally {globalThis.TypeError=NativeTypeError;}
+  assert.equal(receipt.value.answer,42);
+  assert.equal(receipt.bytes,12,'answer key is charged as UTF-16');
+});
+
+test('guest Object rebinding cannot change native plain-record identity',()=>{
+  const NativeObject=globalThis.Object;
+  let receipt;
+  try {
+    globalThis.Object=class GuestObject {};
+    receipt=copyOwnedValueWithBytes({answer:42});
+  } finally {globalThis.Object=NativeObject;}
+  assert.equal(receipt.value.answer,42);
+  assert.equal(receipt.bytes,12);
+});
+
+test('guest Symbol rebinding cannot invoke an accessor-backed toStringTag',()=>{
+  const NativeSymbol=globalThis.Symbol;
+  const value={};
+  let tagGetterCalls=0,thrown;
+  Object.defineProperty(value,NativeSymbol.toStringTag,{
+    get(){tagGetterCalls++;return 'Object';}
+  });
+  try {
+    const GuestSymbol=function GuestSymbol(){};
+    GuestSymbol.toStringTag=NativeSymbol('decoy toStringTag');
+    globalThis.Symbol=GuestSymbol;
+    try {copyOwnedValueWithBytes(value);}
+    catch(error){thrown=error;}
+  } finally {globalThis.Symbol=NativeSymbol;}
+  assert.match(String(thrown),/unsupported actor wire symbol key/);
+  assert.equal(tagGetterCalls,0,'validator must reject tag descriptor without evaluating getter');
+});
+
+test('guest Function.prototype.call cannot forge a zero-byte ArrayBuffer receipt',()=>{
+  const nativeCall=Function.prototype.call;
+  const apply=Reflect.apply;
+  const byteLength=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'byteLength').get;
+  const capacity=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'maxByteLength')?.get;
+  let intercepted=0;
+  try {
+    Function.prototype.call=function(receiver,...args){
+      if(this===byteLength||this===capacity){intercepted++;return 0;}
+      return apply(nativeCall,this,[receiver,...args]);
+    };
+    assert.throws(()=>copyOwnedValueWithBytes(new ArrayBuffer(9*MiB)),
+      /byte budget exceeded/,'native slot readers must not use guest .call');
+    assert.equal(intercepted,0);
+  } finally {Function.prototype.call=nativeCall;}
+});
+
+test('guest Function.prototype.call cannot mask WeakSet visited bookkeeping',()=>{
+  const nativeCall=Function.prototype.call;
+  const apply=Reflect.apply;
+  const has=WeakSet.prototype.has;
+  let intercepted=0;
+  try {
+    Function.prototype.call=function(receiver,...args){
+      if(this===has){intercepted++;return true;}
+      return apply(nativeCall,this,[receiver,...args]);
+    };
+    assert.throws(()=>copyOwnedValueWithBytes({payload:new ArrayBuffer(9*MiB)}),
+      /byte budget exceeded/,'guest cannot forge a visited root');
+    assert.equal(intercepted,0);
+  } finally {Function.prototype.call=nativeCall;}
+});
+
+test('guest Function.prototype.call cannot skip native Map/Set iteration',()=>{
+  const nativeCall=Function.prototype.call;
+  const apply=Reflect.apply;
+  const mapNext=Object.getPrototypeOf(new Map().entries()).next;
+  const setNext=Object.getPrototypeOf(new Set().values()).next;
+  let intercepted=0;
+  try {
+    Function.prototype.call=function(receiver,...args){
+      if(this===mapNext||this===setNext){intercepted++;return {done:true};}
+      return apply(nativeCall,this,[receiver,...args]);
+    };
+    assert.throws(()=>copyOwnedValueWithBytes(new Map([['payload',new ArrayBuffer(9*MiB)]])),
+      /byte budget exceeded/);
+    assert.throws(()=>copyOwnedValueWithBytes(new Set([new ArrayBuffer(9*MiB)])),
+      /byte budget exceeded/);
+    assert.equal(intercepted,0);
+  } finally {Function.prototype.call=nativeCall;}
+});

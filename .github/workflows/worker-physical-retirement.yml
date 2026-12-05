@@ -1,0 +1,41 @@
+name: Worker physical owner retirement
+on:
+  pull_request:
+    paths:
+      - 'src/worker-control-loop.mjs'
+      - 'src/worker-completion-capability-v1.mjs'
+      - 'tests/worker-completion-capability-v1.test.mjs'
+      - 'verification/formal/worker-completion-cleanup.smt2'
+      - 'src/select-continuation-fence.mjs'
+      - 'tests/worker-control-loop.test.mjs'
+      - 'verification/formal/worker-physical-retirement.smt2'
+      - 'verification/formal/worker-owner-seal.smt2'
+      - '.github/workflows/worker-physical-retirement.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Exact head and scheduler tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD^{tree}
+          node --test tests/worker-completion-capability-v1.test.mjs tests/worker-control-loop.test.mjs tests/worker-control-loop-admission.test.mjs tests/select-continuation-physical-retirement.test.mjs
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          test "$(z3 -T:30 verification/formal/worker-physical-retirement.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
+          test "$(z3 -T:30 verification/formal/worker-owner-seal.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
+          test "$(z3 -T:30 verification/formal/worker-completion-cleanup.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"

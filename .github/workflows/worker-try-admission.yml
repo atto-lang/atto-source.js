@@ -3,7 +3,21 @@ on:
   pull_request:
     paths:
       - 'src/worker-actor-client.mjs'
+      - 'src/worker-actor-endpoint.mjs'
+      - 'tests/worker-response-fence-current.test.mjs'
+      - 'verification/formal/worker-response-fence.smt2'
+      - 'verification/formal/worker-private-ready.smt2'
+      - 'verification/formal/worker-delivery-phase.smt2'
+      - 'verification/formal/worker-post-lookup.smt2'
+      - 'tests/worker-frame-getter-failure.test.mjs'
+      - 'tests/worker-frame-single-read-regressions.test.mjs'
+      - 'tests/worker-malformed-error.test.mjs'
+      - 'tests/worker-negative-result-getter.test.mjs'
       - 'tests/worker-try-admission.test.mjs'
+      - 'tests/worker-intrinsic-ledger-current.test.mjs'
+      - 'src/worker-actor-copy.mjs'
+      - 'tests/worker-copy-budget.test.mjs'
+      - 'verification/formal/worker-receipt-rollback.smt2'
       - 'tests/worker-mailbox-invariants.test.mjs'
       - 'tests/worker-mailbox-bytes.test.mjs'
       - '.github/workflows/worker-try-admission.yml'
@@ -30,7 +44,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git rev-parse 'HEAD^{tree}'
-          git hash-object src/worker-actor-client.mjs tests/worker-try-admission.test.mjs
+          git hash-object src/worker-actor-client.mjs src/worker-actor-endpoint.mjs src/worker-actor-copy.mjs tests/worker-try-admission.test.mjs tests/worker-intrinsic-ledger-current.test.mjs tests/worker-response-fence-current.test.mjs verification/formal/worker-private-ready.smt2 verification/formal/worker-delivery-phase.smt2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
@@ -39,4 +53,23 @@ jobs:
           set -euo pipefail
           node --test tests/worker-try-admission.test.mjs \
             tests/worker-mailbox-invariants.test.mjs \
-            tests/worker-mailbox-bytes.test.mjs
+            tests/worker-mailbox-bytes.test.mjs \
+            tests/worker-intrinsic-ledger-current.test.mjs \
+            tests/worker-copy-budget.test.mjs \
+            tests/worker-response-fence-current.test.mjs \
+            tests/worker-frame-getter-failure.test.mjs \
+            tests/worker-frame-single-read-regressions.test.mjs \
+            tests/worker-malformed-error.test.mjs \
+            tests/worker-negative-result-getter.test.mjs
+
+      - name: Verify receipt rollback arithmetic
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          test "$(z3 -T:30 verification/formal/worker-receipt-rollback.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat')"
+          test "$(z3 -T:30 verification/formal/worker-response-fence.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
+          test "$(z3 -T:30 verification/formal/worker-private-ready.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat\nsat')"
+          test "$(z3 -T:30 verification/formal/worker-delivery-phase.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
+          test "$(z3 -T:30 verification/formal/worker-post-lookup.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat\nsat')"

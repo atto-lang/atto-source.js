@@ -80,6 +80,21 @@ export class ControlPlaneArena32 {
     this.#view.setBigInt64(offset,value,true);
   }
   readI64(handle,field){return this.#view.getBigInt64(this.#scalarOffset(handle,field),true);}
+  // Host-only unsigned limbs; validate both before writing either. This
+  // is a synchronous pair operation on private linear storage, not a
+  // shared-memory atomic primitive or a compiler-certified typed field.
+  writeI128(handle,low,high){
+    const base=this.#validate(handle)*RECORD;
+    const max=(1n<<64n)-1n;
+    if(typeof low!=="bigint"||typeof high!=="bigint"||
+       low<0n||low>max||high<0n||high>max)throw RangeError("i128 limbs");
+    this.#view.setBigUint64(base,low,true);
+    this.#view.setBigUint64(base+8,high,true);
+  }
+  readI128(handle){
+    const base=this.#validate(handle)*RECORD;
+    return {low:this.#view.getBigUint64(base,true),high:this.#view.getBigUint64(base+8,true)};
+  }
   writeRef32(parent,child){
     const slot=this.#validate(parent);
     if(child!==0n)this.#validate(child);

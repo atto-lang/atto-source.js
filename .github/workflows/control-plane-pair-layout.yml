@@ -1,0 +1,35 @@
+name: Control plane paired scalar layout host reference
+on:
+  pull_request:
+    paths:
+      - 'verification/control-plane-arena-v1/control-plane-arena32.mjs'
+      - 'verification/control-plane-arena-v1/pair-probe.mjs'
+      - 'verification/formal/control-plane-pair-layout.smt2'
+      - '.github/workflows/control-plane-pair-layout.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Exact-head host-only tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD^{tree}
+          git hash-object verification/control-plane-arena-v1/control-plane-arena32.mjs verification/control-plane-arena-v1/pair-probe.mjs verification/formal/control-plane-pair-layout.smt2
+          node verification/control-plane-arena-v1/pair-probe.mjs
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          test "$(z3 -T:30 verification/formal/control-plane-pair-layout.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat')"

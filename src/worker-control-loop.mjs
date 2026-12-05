@@ -22,7 +22,8 @@ export function createWorkerControlLoop({
   const ownerFences = new Map();
   let retainedOwners = 0;
   // A synchronous quantum is itself physical ownership, even without a parked lease.
-  let runningOwner = null, retiringOwner = null;
+  let runningOwner = null;
+  const retiringOwners = new Set();
   // One coalesced scheduling hint per active owner. This is trusted host-only
   // authority, not a guest-exposed TaskId or forced native-thread preemption.
   const cooperatePending = new Map();
@@ -30,7 +31,7 @@ export function createWorkerControlLoop({
   let nextTicket = 1, scheduled = false, executing = false, closed = false;
   let completed = 0, dropped = 0, errors = 0;
   let cooperateRequests = 0, cooperateDeferrals = 0, cooperateCoalesced = 0;
-  const active = (owner, epoch) => owners.get(owner) === epoch && retiringOwner !== owner;
+  const active = (owner, epoch) => !closed && owners.get(owner) === epoch && !retiringOwners.has(owner);
   // An async function would continue executing off-scheduler after its first await.
   // Symbol.toStringTag can be forged on function objects, so checking only
   // Object.prototype.toString is insufficient even in the trusted host lane.
@@ -59,10 +60,19 @@ export function createWorkerControlLoop({
     try {onTurnError(error);} catch { /* Error observers cannot break the loop. */ }
   }
 
+  // Fault shutdown revokes logical admission immediately, but physical
+  // owner identities survive until both execution and retained leases end.
+  function releaseRetiredOwner(owner) {
+    if((closed || retiringOwners.has(owner)) && runningOwner!==owner && !ownerFences.has(owner)) {
+      owners.delete(owner);
+      retiringOwners.delete(owner);
+    }
+  }
   function failClosed(error) {
     if (closed) return;
     closed = true;
-    owners.clear(); epochs.clear(); waiting.clear(); cooperatePending.clear(); ready.length = 0;
+    for(const owner of owners.keys())releaseRetiredOwner(owner);
+    epochs.clear(); waiting.clear(); cooperatePending.clear(); ready.length = 0;
     control.length = 0; settled.length = 0;
     report(error);
   }
@@ -144,12 +154,9 @@ export function createWorkerControlLoop({
         completed++;
       } catch (error) {report(error);}
     } finally {
+      const finishedOwner=runningOwner;
       runningOwner = null;
-      if (retiringOwner !== null) {
-        const owner = retiringOwner;
-        retiringOwner = null;
-        if (!closed) retireNow(owner, owners.get(owner));
-      }
+      if(finishedOwner!==null)releaseRetiredOwner(finishedOwner);
       executing = false;
       promoteSettled();
       schedule();
@@ -166,9 +173,10 @@ export function createWorkerControlLoop({
     return !closed;
   }
 
-  function retireNow(owner, epoch) {
-    if (owners.get(owner) !== epoch || !owners.has(owner) || ownerFences.has(owner)) return false;
-    owners.delete(owner);
+  function sealOwner(owner, epoch) {
+    // Logical revocation is independent of physical pins. Purge queued work
+    // before any host scheduling callback can observe the new state.
+    retiringOwners.add(owner);
     cooperatePending.delete(owner);
     for (const [id, entry] of waiting) {
       if (entry.owner === owner && entry.epoch === epoch) {
@@ -184,8 +192,8 @@ export function createWorkerControlLoop({
         }
       }
     }
-    // Retirement refunds ready capacity immediately, not after stale turns run.
-    // Pending active guard cleanup is NOT certified by this host-only queue.
+    // Retire identity only after the last physical pin returns.
+    releaseRetiredOwner(owner);
     promoteSettled();
     schedule();
     return true;
@@ -220,7 +228,10 @@ export function createWorkerControlLoop({
         held=false;
         lease.close();
         retainedOwners--;
-        if (fence.executing===0) ownerFences.delete(owner);
+        if (fence.executing===0) {
+          ownerFences.delete(owner);
+          releaseRetiredOwner(owner);
+        }
         return true;
       }});
     },
@@ -288,23 +299,23 @@ export function createWorkerControlLoop({
       return true;
     },
     retireOwner(owner, epoch) {
-      if (!active(owner, epoch) || runningOwner === owner) return false;
-      return retireNow(owner, epoch);
+      if (!active(owner, epoch) || runningOwner === owner || ownerFences.has(owner)) return false;
+      return sealOwner(owner, epoch);
     },
     // Terminal task epilogues may seal their own owner now, but may not
     // reclaim its scheduler identity until the physical quantum returns.
     requestRetireOwner(owner, epoch) {
-      if (!active(owner, epoch) || ownerFences.has(owner)) return false;
-      if (runningOwner !== owner) return retireNow(owner, epoch);
-      retiringOwner = owner;
-      return true;
+      if (!active(owner, epoch)) return false;
+      return sealOwner(owner, epoch);
     },
     close() {
       if (executing || retainedOwners!==0) return false;
       if (closed) return;
       closed = true;
-      owners.clear(); epochs.clear(); waiting.clear(); cooperatePending.clear(); ready.length = 0; control.length = 0; settled.length = 0;
+      owners.clear(); retiringOwners.clear(); epochs.clear(); waiting.clear(); cooperatePending.clear(); ready.length = 0; control.length = 0; settled.length = 0;
     },
+    // Host-side retirement predicate; not proof of native arena reclamation.
+    get retirementReady() {return closed && !executing && retainedOwners===0 && owners.size===0;},
     get stats() {
       return Object.freeze({closed, owners: owners.size, suspended: waiting.size,
         ready: ready.length, control: control.length, settled: settled.length, completed, dropped, errors,

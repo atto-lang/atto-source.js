@@ -93,3 +93,44 @@ test('real Node Worker sends a one-use completion over a dedicated MessagePort',
   assert.equal(auth.stats.accepted,1);
   assert.equal(auth.stats.rejected,1);
 });
+
+test('throwing detach preserves logical closure and pinned generation retirement',()=>{
+ const {loop}=makeLoop();const auth=createWorkerCompletionCapabilitiesV1({loop,owner:'a',epoch:1});
+ const grant=auth.reserve(()=>{throw Error('stale');});const pin=loop.retainOwner('a',1);
+ let handler;let reads=0;
+ auth.bindPort({addEventListener(k,f){handler=f;},start(){},removeEventListener(){throw Error('detach failed');}});
+ assert.throws(()=>auth.close(),/detach failed/);
+ assert.equal(auth.stats.closed,true);assert.equal(auth.stats.pending,0);assert.equal(loop.stats.suspended,0);
+ assert.equal(loop.admitData('a',1,()=>{}),false);assert.equal(loop.stats.owners,1);
+ handler({get data(){reads++;return completeFrame(grant);}});assert.equal(reads,0);
+ assert.equal(auth.close(),false);assert.equal(loop.attachOwner('a',2),false);
+ pin.close();assert.equal(loop.attachOwner('a',2),true);
+});
+test('failed port registration or start rolls back binding and fences stale listeners',()=>{
+ for(const phase of ['add','start']){
+  const {loop}=makeLoop();const auth=createWorkerCompletionCapabilitiesV1({loop,owner:'a',epoch:1});
+  let stale,removed=0,reads=0;
+  assert.throws(()=>auth.bindPort({
+   addEventListener(k,f){stale=f;if(phase==='add')throw Error('bind failed');},
+   removeEventListener(){removed++;},start(){if(phase==='start')throw Error('bind failed');}
+  }),/bind failed/);
+  assert.equal(removed,1);
+  stale({get data(){reads++;return null;}});assert.equal(reads,0);
+  auth.bindPort({addEventListener(){},removeEventListener(){},start(){}});
+  assert.equal(auth.close(),true);
+ }
+});
+test('reentrant close during port start never reports a live binding',()=>{
+ const {loop}=makeLoop();const auth=createWorkerCompletionCapabilitiesV1({loop,owner:'a',epoch:1});
+ let stale,reads=0;
+ assert.throws(()=>auth.bindPort({addEventListener(k,f){stale=f;},removeEventListener(){},start(){auth.close();}}),/PORT_REVOKED/);
+ stale({get data(){reads++;return null;}});assert.equal(reads,0);
+ assert.equal(auth.stats.closed,true);assert.equal(loop.stats.owners,0);
+});
+test('reentrant reserve validation cannot exceed the capability quota',()=>{
+ const {loop}=makeLoop();const auth=createWorkerCompletionCapabilitiesV1({loop,owner:'a',epoch:1,maxPending:1});
+ let inner,once=false;
+ const resume=new Proxy(()=>{},{get(t,k,r){if(k===Symbol.toStringTag&&!once){once=true;inner=auth.reserve(()=>{});}return Reflect.get(t,k,r);}});
+ assert.equal(auth.reserve(resume),null);assert.equal(inner.ticket,1);
+ assert.equal(auth.stats.pending,1);assert.equal(loop.stats.suspended,1);auth.close();
+});

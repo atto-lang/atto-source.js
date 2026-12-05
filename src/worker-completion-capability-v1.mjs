@@ -46,13 +46,19 @@ export function createWorkerCompletionCapabilitiesV1({loop,owner,epoch,maxPendin
 
   const active=new Map(),byGrant=new WeakMap();
   let nextTicket=1,closed=false,accepted=0,rejected=0;
-  let boundPort=null,boundHandler=null;
+  let binding=null;
   function reserve(resume) {
     if(closed||active.size>=maxPending||!Number.isSafeInteger(nextTicket))return null;
     // The scheduler itself validates that this is a synchronous-turn callback.
     const token=secureToken();
+    if(closed||active.size>=maxPending||!Number.isSafeInteger(nextTicket))return null;
     const pending=loop.beginSuspension(owner,epoch,resume);
     if(!pending)return null;
+    // Callback validation may reenter the trusted host. Never publish a
+    // grant after logical closure or quota exhaustion.
+    if(closed||active.size>=maxPending||!Number.isSafeInteger(nextTicket)){
+      loop.cancel(pending);return null;
+    }
     const id=nextTicket++;
     const grant=Object.freeze({type:WORKER_COMPLETION_V1,owner,epoch,ticket:id,capability:token});
     const record={pending,token,grant};
@@ -100,27 +106,42 @@ export function createWorkerCompletionCapabilitiesV1({loop,owner,epoch,maxPendin
     return loop.cancel(record.pending);
   }
   function bindPort(port) {
-    if(closed||boundPort||typeof port?.addEventListener!=='function'||
-       typeof port?.removeEventListener!=='function'||typeof port?.start!=='function')
+    if(closed||binding)throw new TypeError('E_COMPLETION_PORT');
+    const add=port?.addEventListener,remove=port?.removeEventListener,start=port?.start;
+    if(closed||binding||typeof add!=='function'||typeof remove!=='function'||typeof start!=='function')
       throw new TypeError('E_COMPLETION_PORT');
-    boundHandler=event=>{complete(event.data);};
-    boundPort=port;
-    port.addEventListener('message',boundHandler);
-    port.start();
+    const record={port,remove,handler:null};
+    record.handler=event=>{
+      if(closed||binding!==record)return;
+      try{complete(event.data);}catch{rejected++;}
+    };
+    binding=record;
+    try{
+      Reflect.apply(add,port,['message',record.handler]);
+      if(closed||binding!==record)throw new Error('E_COMPLETION_PORT_REVOKED');
+      Reflect.apply(start,port,[]);
+      if(closed||binding!==record)throw new Error('E_COMPLETION_PORT_REVOKED');
+    }catch(error){
+      if(binding===record)binding=null;
+      try{Reflect.apply(remove,port,['message',record.handler]);}catch{}
+      throw error;
+    }
   }
   function close() {
     if(closed)return false;
     closed=true;
-    if(boundPort) {
-      boundPort.removeEventListener('message',boundHandler);
-      boundPort=null;boundHandler=null;
-    }
-    for(const record of active.values()) {
-      loop.cancel(record.pending);
-      byGrant.delete(record.grant);
-    }
+    const port=binding;binding=null;
+    const pending=[...active.values()];
     active.clear();
-    loop.requestRetireOwner(owner,epoch);
+    for(const record of pending)byGrant.delete(record.grant);
+    // Seal before any external detach/cancel hook. Even if cleanup fails,
+    // every remaining cleanup action must be attempted.
+    let failed=false,firstError;
+    const attempt=fn=>{try{fn();}catch(error){if(!failed){failed=true;firstError=error;}}};
+    attempt(()=>loop.requestRetireOwner(owner,epoch));
+    for(const record of pending)attempt(()=>loop.cancel(record.pending));
+    if(port)attempt(()=>Reflect.apply(port.remove,port.port,['message',port.handler]));
+    if(failed)throw firstError;
     return true;
   }
   return Object.freeze({
