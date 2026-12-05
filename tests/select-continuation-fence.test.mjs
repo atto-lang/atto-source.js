@@ -218,3 +218,35 @@ test('terminal close is local to its owning fence',()=>{
   assert.equal(sibling.closed,false);
   assert.equal(sibling.tryConsume(ticket),true);
 });
+
+test('same-domain peer dispatch progresses while one execution is retained', {timeout:5000}, async()=>{
+  const fence=new SelectContinuationFence({maxTickets:2});
+  const stalled=fence.register();
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  const invocation=fence.tryInvoke(stalled,async()=>{await gate;throw Error('cancelled callback');});
+  // Attach rejection handler before releasing the barrier.
+  const terminal=assert.rejects(invocation,/cancelled callback/);
+  try {
+    assert.equal(fence.executing,1);
+    for(let i=0;i<64;i++){
+      const peer=fence.register();
+      assert.throws(()=>fence.register(),/capacity/);
+      let ran=0;
+      assert.equal(await fence.tryInvoke(peer,async()=>{await Promise.resolve();ran++;}),true);
+      assert.equal(ran,1);
+      assert.equal(fence.executing,1);
+      assert.equal(fence.pendingTickets,0);
+      assert.equal(fence.advance(1),false);
+      assert.equal(await fence.tryInvoke(stalled,()=>{throw Error('replay');}),false);
+    }
+    assert.equal(fence.close(),true);
+    assert.equal(fence.retirementReady,false);
+  } finally {
+    release();
+    await terminal;
+  }
+  assert.equal(fence.executing,0);
+  assert.equal(fence.pendingTickets,0);
+  assert.equal(fence.retirementReady,true);
+});
