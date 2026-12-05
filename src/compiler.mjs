@@ -1571,16 +1571,16 @@ export function compileScalarConsumer(source,providerEntries){
 /** One previous validated scalar module. No persisted cache or skipped type checking. */
 export class IncrementalSession {
   #memo=new Map();
-  build(source,{cold=false,metered=false}={}){
-    if(typeof cold!=='boolean'||typeof metered!=='boolean')throw new CompileError('invalid incremental options');
-    const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,metered);
+  build(source,{cold=false,metered=false,stable=false}={}){
+    if(typeof cold!=='boolean'||typeof metered!=='boolean'||typeof stable!=='boolean')throw new CompileError('invalid incremental options');
+    const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,metered,0,stable);
     this.#memo=result.next;
     return {code:result.code,emitted:result.emitted,reused:result.reused};
   }
-  buildConsumer(source,providerEntries,{cold=false}={}){
-    if(typeof cold!=='boolean')throw new CompileError('invalid incremental options');
+  buildConsumer(source,providerEntries,{cold=false,stable=false}={}){
+    if(typeof cold!=='boolean'||typeof stable!=='boolean')throw new CompileError('invalid incremental options');
     const p=prepareScalarConsumer(source,providerEntries);
-    const result=emitValidated(p.ir,cold?new Map():this.#memo,false,p.externalCount);
+    const result=emitValidated(p.ir,cold?new Map():this.#memo,false,p.externalCount,stable);
     this.#memo=result.next;
     return Object.freeze({moduleSource:result.code,publicInterface:p.publicInterface,
       emitted:result.emitted,reused:result.reused});

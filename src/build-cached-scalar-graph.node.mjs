@@ -62,13 +62,13 @@ export function buildCachedScalarGraph({root,source,providers,owner,unit,expecte
 // ordered ABI, compiler or target change fences the persistent generation.
 // Never publish before manifest and public ABI admission succeeds.
 export function buildCachedScalarGraphFragments({root,source,providers,owner,unit,expectedCompilerSha256,
- scope,ledgerRecord,ledgerPin,master,cold=false}={}){
- if(typeof cold!=='boolean')throw Error('E_CACHE_INPUT: invalid cold flag');
+ scope,ledgerRecord,ledgerPin,master,cold=false,stable=false}={}){
+ if(typeof cold!=='boolean'||typeof stable!=='boolean')throw Error('E_CACHE_INPUT: invalid fragment options');
  providers=snapshotIRData(providers,()=>{throw Error('E_CACHE_GRAPH: invalid provider metadata');},{maxNodes:100000,maxDepth:8,requireEnumerableArrayElements:true});
  const plan=planScalarGraph({source,providers});
  const p=prepareScalarConsumer(source,scalarGraphExternalEntries(plan));
  const {code,...result}=persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,
-   cold,metered:false,ir:p.ir,externalCount:p.externalCount,graphPlan:plan,
+   cold,metered:false,stable,ir:p.ir,externalCount:p.externalCount,graphPlan:plan,
    finalize:moduleSource=>checkedArtifact(assembleScalarGraph(source,plan,{moduleSource,publicInterface:p.publicInterface}),source,plan)});
  return Object.freeze(result);
 }
