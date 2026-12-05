@@ -47,3 +47,21 @@ test('persistent stable closed and consumer generations relocate current slots',
 test('stable mode rejects nonboolean options and retains legacy defaults',()=>{
  const s=new IncrementalSession();assert.throws(()=>s.build(a,{stable:'yes'}));s.build(a);const r=s.build(b);assert.deepEqual([r.emitted,r.reused],[2,1]);assert.equal(r.code,compile(b));
 });
+
+// Independent exhaustive four-declaration reorder/edit/rollback differential gate.
+test('every four-declaration order pair preserves stable fragments and guest outcomes',async()=>{
+ const defs={a:'fnc a():int{return 10;}',b:'fnc b():int{return 20;}',c:'fnc c():int{return a()+b();}',main:'pub fnc main():int{return c();}'};
+ function* perms(a){if(!a.length){yield [];return;}for(let i=0;i<a.length;i++)for(const p of perms(a.filter((_,j)=>i!==j)))yield [a[i],...p];}
+ const orders=[...perms(Object.keys(defs))];
+ const src=(order,d)=>order.map(x=>d[x]).join(' ');
+ const execute=async code=>(await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'))).main();
+ let transitions=0,edits=0,checks=0;
+ for(const a of orders)for(const b of orders){const s=new IncrementalSession();s.build(src(a,defs),{stable:true});
+ const reorder=s.build(src(b,defs),{stable:true});assert.equal(reorder.code,compile(src(b,defs)));assert.equal(await execute(reorder.code),30n);assert.deepEqual([reorder.emitted,reorder.reused],[0,4]);transitions++;checks++;
+ for(const [d,expected] of [[{...defs,a:'fnc a():int{return 11;}'},31n],[{...defs,c:'fnc c():int{return b()+b();}'},40n],[defs,30n]]){const text=src(b,d),out=s.build(text,{stable:true});assert.equal(out.code,compile(text));assert.equal(await execute(out.code),expected);edits++;checks++;}
+ assert.throws(()=>s.build(src(b,{...defs,c:'fnc c():int{return absent();}'}),{stable:true}));
+ const recovered=s.build(src(b,defs),{stable:true});assert.deepEqual([recovered.emitted,recovered.reused],[0,4]);assert.equal(recovered.code,compile(src(b,defs)));checks++;}
+ console.log(JSON.stringify({transitions,edits,checks,scope:'actual JS guest, stable scalar subset only'}));
+ 
+ assert.deepEqual({transitions,edits,checks},{transitions:576,edits:1728,checks:2880});
+});
