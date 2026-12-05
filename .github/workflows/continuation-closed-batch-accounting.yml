@@ -44,8 +44,9 @@ jobs:
           cat formal/ContinuationPinProtocol.smt2 formal/ContinuationClosedBatch.smt2 > "$prefix"
           cat "$prefix" "$proof" > "$model"
           {
+            kind=sat
             for count in 10 5 5 16 4 2 10 4 8 3; do
-              if [[ ${kind:-sat} == sat ]]; then kind=unsat; else kind=sat; fi
+              if [[ $kind == sat ]]; then kind=unsat; else kind=sat; fi
               for ((i=0;i<count;i++)); do echo "$kind"; done
             done
           } > "$RUNNER_TEMP/accounting.expected"
