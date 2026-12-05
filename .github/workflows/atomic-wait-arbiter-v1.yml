@@ -1,0 +1,24 @@
+name: Atomic wait owner-lane arbitration
+on:
+  pull_request:
+    paths:
+      - 'src/atomic-wait-arbiter-v1.mjs'
+      - 'src/checked-atomic-i64-cell-v1.mjs'
+      - 'src/worker-control-loop.mjs'
+      - 'src/select-continuation-fence.mjs'
+      - 'tests/atomic-wait-arbiter-v1.test.mjs'
+      - '.github/workflows/atomic-wait-arbiter-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          timeout 60s node --test tests/atomic-wait-arbiter-v1.test.mjs tests/checked-atomic-i64-cell-v1.test.mjs
+          timeout 60s node --jitless --test tests/atomic-wait-arbiter-v1.test.mjs tests/checked-atomic-i64-cell-v1.test.mjs
