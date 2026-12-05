@@ -1548,10 +1548,23 @@ export function compileIR(input) {
 export function compileIRUntrusted(input) {
   return emitValidated(input,new Map(),true).code;
 }
-function emitValidated(input,prior,metered=false) {
+function emitValidated(input,prior,metered=false,relocatable=false) {
   const ir = validateScalarIR(input);
   const next=new Map();let emitted=0,reused=0;
   const fns = ir.functions;
+  let occurrence=0;
+  // Explicit preorder of validated expressions; independent of object key order.
+  function templateShape(e,slots){
+    switch(e.kind){
+      case 'int':return ['int',e.value];
+      case 'param':return ['param',e.index];
+      case 'neg':return ['neg',templateShape(e.inner,slots)];
+      case 'binary':return ['binary',e.op,templateShape(e.left,slots),templateShape(e.right,slots)];
+      case 'entryProjection':return ['entryProjection',e.field,templateShape(e.first,slots),templateShape(e.second,slots)];
+      case 'call':{slots.push(e.target);return ['call',e.args.map(a=>templateShape(a,slots))];}
+      default:throw new CompileError('invalid scalar relocation expression');
+    }
+  }
   function lower(e, depth = 0) {
     if (depth > 384) throw new CompileError('expression depth limit during lowering');
     if (e.kind === 'int') return e.value + 'n';
@@ -1572,7 +1585,7 @@ function emitValidated(input,prior,metered=false) {
         lower(e.first, depth+1)+','+lower(e.second, depth+1)+')';
     }
     if (e.kind === 'call') {
-      return '_f' + e.target + '(' + e.args.map(arg => lower(arg, depth+1)).join(',') + ')';
+      return '_f' + (relocatable?'@'+(++occurrence)+'@':e.target) + '(' + e.args.map(arg => lower(arg, depth+1)).join(',') + ')';
     }
     throw new CompileError('invalid IR expression');
   }
@@ -1582,14 +1595,25 @@ function emitValidated(input,prior,metered=false) {
   ];
   if(metered) out.push(...ENTRY_METERING_PRELUDE);
   fns.forEach((f,i) => {
-    const key=JSON.stringify([metered,i,f]);
-    let body=prior.get(key);
-    if(body===undefined){
+    const slots=[i];
+    const key=JSON.stringify(relocatable?['scalar-reloc-v1',metered,f.params.length,templateShape(f.body,slots)]:[metered,i,f]);
+    let template=prior.get(key);
+    if(template===undefined){
+      occurrence=0;
       const params=f.params.map((_,j)=>'_p'+j);
-      body=['function _f'+i+'('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
+      template=['function _f'+(relocatable?'@0@':i)+'('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
       emitted++;
     }else reused++;
-    next.set(key,body);out.push(body);
+    let body=template;
+    if(relocatable){
+      let cursor=0;
+      body=template.replace(/@(\d+)@/g,(_,id)=>{
+        if(id!==String(cursor)||cursor>=slots.length)throw new CompileError('invalid scalar relocation template');
+        return String(slots[cursor++]);
+      });
+      if(cursor!==slots.length||body.includes('@'))throw new CompileError('incomplete scalar relocation template');
+    }
+    next.set(key,template);out.push(body);
   });
   // String-literal export names prevent ECMAScript keyword collisions.
   fns.forEach((f,i) => {
@@ -1600,8 +1624,9 @@ function emitValidated(input,prior,metered=false) {
 /** One previous validated scalar module. No persisted cache or skipped type checking. */
 export class IncrementalSession {
   #memo=new Map();
-  build(source,{cold=false}={}){
-    const result=emitValidated(compileToIR(source),cold?new Map():this.#memo);
+  build(source,{cold=false,relocatable=false}={}){
+    if(typeof relocatable!=='boolean')throw new CompileError('invalid relocation mode');
+    const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,false,relocatable);
     this.#memo=result.next;
     return {code:result.code,emitted:result.emitted,reused:result.reused};
   }
