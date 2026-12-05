@@ -2,16 +2,17 @@
 // Elixir set-theoretic typing; finite closed nominal tags only, not general structural or recursive subtyping; preserves tag identity.
 // Host-only finite oracle; NOT guest/compiler/runtime evidence or a general proof.
 // Run: node formal/ResearchFiniteTypeNarrowingV1.mjs
+// Wave 2: exhaustive finite model and regression assertions; not guest evidence.
 (function suite(){
- const check=(v,m)=>{if(!v)throw Error(m)};
- const inter=(a,b)=>new Set([...a].filter(x=>b.has(x)));
- const sub=(a,b)=>new Set([...a].filter(x=>!b.has(x)));
- function coverage(universe,arms){let rem=new Set(universe);const unreachable=[];for(let i=0;i<arms.length;i++){const covered=inter(rem,arms[i]);if(!covered.size)unreachable.push(i);rem=sub(rem,covered);}return {missing:[...rem],unreachable};}
- const A=Symbol("ready"),B=Symbol("ready"),C=Symbol("failed");const all=new Set([A,B,C]);
- const v=coverage(all,[new Set([A]),new Set([A]),new Set([B,C])]);
- check(v.missing.length===0&&v.unreachable.join(",")==="1","duplicate identity and coverage");
- check(coverage(all,[new Set([A,C])]).missing[0]===B,"same spelling distinct nominal ID");
- check(coverage(all,[new Set()]).missing.length===3,"empty arm");
- check(coverage(all,[all,new Set([B])]).unreachable[0]===1,"wildcard first");
+ const check=(x,m)=>{if(!x)throw Error(m)};
+ function coverage(universe,arms){const rem=new Set(universe),unreachable=[];for(let i=0;i<arms.length;i++){let matched=false;for(const x of arms[i])if(rem.delete(x))matched=true;if(!matched)unreachable.push(i);}return {missing:[...rem],unreachable};}
+ const all=[Symbol("ready"),Symbol("ready"),Symbol("failed")];const subset=m=>new Set(all.filter((_,i)=>m&(1<<i)));
+ let checked=0;for(let a=0;a<8;a++)for(let b=0;b<8;b++)for(let c=0;c<8;c++){const arms=[subset(a),subset(b),subset(c)],v=coverage(all,arms);
+ // Independent value-by-value first-match interpreter.
+ const hit=all.map(x=>arms.findIndex(s=>s.has(x)));
+ check(v.missing.length===hit.filter(x=>x<0).length&&v.missing.every(x=>hit[all.indexOf(x)]<0),"missing identity");
+ check(v.unreachable.join(",")===[0,1,2].filter(i=>!hit.includes(i)).join(","),"first-match reachability");checked++;}
+ check(checked===512,"coverage");check(coverage(all,[new Set([all[0],all[2]])]).missing[0]===all[1],"same spelling different nominal identity");
+ check(coverage(all,[new Set([Symbol("ready")])]).missing.length===3,"unknown tag never matches");
 })();
 console.log("host model assertions passed");
