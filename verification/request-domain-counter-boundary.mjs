@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 const MAX=(1n<<64n)-1n;
 const valid=x=>typeof x==="bigint"&&x>=0n&&x<=MAX;
-function increment(x,cap=MAX){
+function increment(x,cap){
  if(!valid(x)||!valid(cap)||x>=cap)return null;
  return x+1n;
 }
@@ -23,13 +23,13 @@ for(const x of boundary)for(const cap of boundary){
  releases++;
 }
 for(const invalid of [-1n,MAX+1n,0,Number.MAX_SAFE_INTEGER,NaN,Infinity,"1",null,undefined]){
- assert.equal(increment(invalid),null);
+ assert.equal(increment(invalid,MAX),null);
  assert.equal(increment(0n,invalid),null);
  assert.equal(release(invalid,0n),null);
  assert.equal(release(1n,invalid),null);
 }
-assert.equal(increment(MAX),null);
-assert.equal(increment(MAX-1n),MAX);
+assert.equal(increment(MAX,MAX),null);
+assert.equal(increment(MAX-1n,MAX),MAX);
 assert.notEqual((1n<<53n),(1n<<53n)+1n);
 assert.equal(Number(1n<<53n),Number((1n<<53n)+1n)); // lossy Number control
 assert.equal(BigInt.asUintN(64,MAX+1n),0n); // wrapping control
