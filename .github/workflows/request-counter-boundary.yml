@@ -26,5 +26,5 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object verification/request-domain-counter-boundary.mjs)" = 10c8469735e93a0708798be53e7fe192e0b1e462
+          test "$(git hash-object verification/request-domain-counter-boundary.mjs)" = 688265f6f35d597697eb88c2a8756a24e846ba5a
           node verification/request-domain-counter-boundary.mjs
