@@ -555,3 +555,18 @@ test('explicitly typed leading scalar closures admit bounded nested direct calls
       assert.throws(()=>compile(source(prefix,'|int x| -> x+offset',call)),{code:'E_UNSUPPORTED'});
   }
 });
+
+test('scalar closure helper is module-scoped, not constructed per guest entry', async () => {
+  for (const prefix of ['<int>', 'int •']) {
+    const source='pub fnc main():int { const offset = 2; const f = '+prefix+' |int x| -> x+offset; return f(f(19))+f(17+1); }';
+    const code=compile(source);
+    const entry=code.indexOf('export function main(){');
+    assert.equal(entry>0,true);
+    assert.equal(code.indexOf('function _lambda(')<entry,true);
+    assert.equal(code.indexOf('function _checked(')<entry,true);
+    assert.equal(code.slice(entry).includes('function _lambda('),false);
+    assert.equal(code.slice(entry).includes('function _checked('),false);
+    assert.equal(await guest(source),43n);
+    assert.equal(await guest(source),43n);
+  }
+});
