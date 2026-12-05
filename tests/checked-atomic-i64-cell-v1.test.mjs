@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { Worker,isMainThread,parentPort,workerData } from 'node:worker_threads';
+import { CheckedAtomicI64Cell as Cell } from '../src/checked-atomic-i64-cell-v1.mjs';
+const MIN=-(1n<<63n),MAX=(1n<<63n)-1n;
+const workers=4, attempts=2048, capacity=4096;
+if(!isMainThread){
+  const {buffer,gate,start,add,id}=workerData;
+  const cell=new Cell(buffer),g=new Int32Array(gate);
+  Atomics.add(g,0,1); Atomics.notify(g,0);
+  Atomics.wait(g,1,0);
+  let overflow=0; const observed=[];
+  for(let i=0;i<attempts;i++){
+    try {observed.push(add?cell.fetch_add(1n,(id+i)%5):cell.fetch_sub(1n,(id+i)%5));}
+    catch(e){assert(e instanceof RangeError);assert.equal(cell.load(),add?MAX:MIN);overflow++;}
+  }
+  parentPort.postMessage({observed,overflow});
+}else{
+  test('fixed backing, exact signed width, no invalid publication',()=>{
+    assert.throws(()=>new Cell(new ArrayBuffer(8)));
+    for(const size of [0,4,16])assert.throws(()=>new Cell(new SharedArrayBuffer(size)));
+    if('growable' in SharedArrayBuffer.prototype)assert.throws(()=>new Cell(new SharedArrayBuffer(8,{maxByteLength:16})));
+    const cell=new Cell(new SharedArrayBuffer(8));cell.store(42n);
+    for(const invalid of [42,MAX+1n,MIN-1n,null,'42']){
+      for(const op of ['store','swap','fetch_add','fetch_sub','fetch_and','fetch_or','fetch_xor']){assert.throws(()=>cell[op](invalid));assert.equal(cell.load(),42n);}
+      assert.throws(()=>cell.compare_exchange(invalid,0n));assert.throws(()=>cell.compare_exchange(42n,invalid));assert.equal(cell.load(),42n);
+    }
+    assert.equal(cell.swap(3n),42n);assert.equal(cell.fetch_and(2n),3n);
+    assert.equal(cell.fetch_or(4n),2n);assert.equal(cell.fetch_xor(7n),6n);assert.equal(cell.load(),1n);
+    for(const o of [-1,2,3,5,'4'])assert.throws(()=>cell.load(o));
+    for(const o of [-1,1,3,5,'4']){assert.throws(()=>cell.store(42n,o));assert.equal(cell.load(),1n);}
+    for(const o of [-1,5,'4'])for(const op of ['swap','fetch_add','fetch_sub','fetch_and','fetch_or','fetch_xor']){assert.throws(()=>cell[op](42n,o));assert.equal(cell.load(),1n);}
+    for(const o of [0,1,2,3,4]){
+      cell.store(MAX);assert.throws(()=>cell.fetch_add(1n,o));assert.equal(cell.load(),MAX);
+      cell.store(MIN);assert.throws(()=>cell.fetch_sub(1n,o));assert.equal(cell.load(),MIN);
+      cell.store(0n);assert.throws(()=>cell.fetch_sub(MIN,o));assert.equal(cell.load(),0n);
+      cell.store(MIN);assert.equal(cell.fetch_sub(MIN,o),MIN);assert.equal(cell.load(),0n);
+    }
+  });
+  test('all 49 CAS order pairs and success/failure observations',()=>{
+    const matrix=['10000','11000','10000','11000','11001'];
+    const cell=new Cell(new SharedArrayBuffer(8));
+    for(let s=-1;s<=5;s++)for(let f=-1;f<=5;f++){
+      cell.store(42n);
+      if(s>=0&&s<5&&f>=0&&f<5&&matrix[s][f]==='1'){
+        assert.deepEqual(cell.compare_exchange(41n,99n,s,f),{exchanged:false,observed:42n});assert.equal(cell.load(),42n);
+        assert.deepEqual(cell.compare_exchange(42n,7n,s,f),{exchanged:true,observed:42n});assert.equal(cell.load(),7n);
+      }else{assert.throws(()=>cell.compare_exchange(42n,7n,s,f));assert.equal(cell.load(),42n);}
+    }
+  });
+  for(const add of [true,false])test('worker boundary '+(add?'add':'sub'),{timeout:30000},async()=>{
+    const buffer=new SharedArrayBuffer(8),gate=new SharedArrayBuffer(8),g=new Int32Array(gate);
+    const start=add?MAX-BigInt(capacity):MIN+BigInt(capacity);
+    const cell=new Cell(buffer);cell.store(start);
+    const ws=Array.from({length:workers},(_,id)=>new Worker(new URL(import.meta.url),{workerData:{buffer,gate,start,add,id}}));
+    try{
+      const replies=Promise.all(ws.map(w=>new Promise((resolve,reject)=>{let message;w.on('message',m=>{message=m;});w.once('error',reject);w.once('exit',code=>code===0&&message?resolve(message):reject(Error('worker exit '+code)));})));
+      // Prevent unhandled rejection during startup; await it again below.
+      replies.catch(()=>{});
+      const deadline=Date.now()+10000;
+      while(Atomics.load(g,0)!==workers){if(Date.now()>deadline)throw Error('startup deadline');await new Promise(r=>setTimeout(r,1));}
+      Atomics.store(g,1,1);Atomics.notify(g,1);
+      const reports=await replies;
+      const observed=reports.flatMap(r=>r.observed);
+      assert.equal(observed.length,capacity);assert.equal(new Set(observed).size,capacity);
+      const seen=new Set(observed);for(let i=0;i<capacity;i++)assert(seen.has(add?start+BigInt(i):start-BigInt(i)));
+      assert.equal(reports.reduce((n,r)=>n+r.overflow,0),workers*attempts-capacity);
+      assert.equal(cell.load(),add?MAX:MIN);
+      console.log('PASS '+(add?'add':'sub')+': '+capacity+' unique successful values, '+(workers*attempts-capacity)+' overflow failures');
+    }finally{await Promise.all(ws.map(w=>w.terminate()));}
+  });
+}

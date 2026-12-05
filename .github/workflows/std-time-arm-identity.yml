@@ -1,0 +1,26 @@
+name: JS timer arm identity (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['src/std-time-runtime.mjs', 'tests/std-time-runtime.test.mjs', '.github/workflows/std-time-arm-identity.yml']
+  push:
+    branches: [main]
+    paths: ['src/std-time-runtime.mjs', 'tests/std-time-runtime.test.mjs', '.github/workflows/std-time-arm-identity.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source host timers and arithmetic regressions
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain)"
+          node --test tests/std-time-runtime.test.mjs tests/phase-locked-release-host.test.mjs
