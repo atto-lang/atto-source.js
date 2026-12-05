@@ -1,3 +1,4 @@
+import {create_phase_locked_interval} from './phase-locked-interval-host.mjs';
 // Backend-owned JS host implementation for Atto std/time timer admission.
 // This is NOT an Atto guest compiler intrinsic or a security capability.
 // Positive i64 nanosecond values are represented as BigInt, never Number.
@@ -67,13 +68,27 @@ export class StdTimeRuntime {
   }
   sleep_ns(delay,{signal}={}) {
     duration(delay);
+    const start=this.monotonic_now();
+    if(delay>MAX_TIME_NS-start)fail('DeadlineOverflow');
+    return this.#wait_until(start+delay,start,signal);
+  }
+  // Trusted host absolute deadline; past deadlines still yield one host event.
+  sleep_until_ns(deadline,{signal}={}) {
+    duration(deadline);
+    return this.#wait_until(deadline,this.monotonic_now(),signal);
+  }
+  phase_locked_interval(period,{signal}={}) {
+    return create_phase_locked_interval({
+      period, signal, sample:()=>this.monotonic_now(),
+      wait_until:(deadline)=>this.sleep_until_ns(deadline,{signal}),
+      next_release:phase_locked_next
+    });
+  }
+  #wait_until(deadline,start,signal) {
     if(signal!==undefined &&
        (typeof AbortSignal!=='function'||!(signal instanceof AbortSignal)))
       fail('InvalidAbortSignal');
-    const start=this.monotonic_now();
-    if(delay>MAX_TIME_NS-start)fail('DeadlineOverflow');
     if(this.#pending>=this.#limit)fail('TimerCapacityExceeded');
-    const deadline=start+delay;
     this.#pending++;
     let last=start,timer=null,settled=false,armed=null;
     return new Promise((resolve,reject)=>{
@@ -91,6 +106,7 @@ export class StdTimeRuntime {
       };
       const onAbort=()=>finish(new StdTimeError('TimerCancelled'));
       const arm=ms=>{
+        if(settled)return;
         // Each physical registration has a fresh one-shot identity.
         const ticket={};armed=ticket;
         let returned=false;
@@ -106,6 +122,7 @@ export class StdTimeRuntime {
             let now;
             try { now=this.monotonic_now(); }
             catch(e){finish(e);return;}
+            if(settled)return;
             if(now<last){finish(new StdTimeError('ClockWentBackwards'));return;}
             last=now;
             if(now>=deadline){finish();return;}
@@ -127,7 +144,7 @@ export class StdTimeRuntime {
         signal?.addEventListener('abort',onAbort,{once:true});
         if(signal?.aborted){onAbort();return;}
         // A zero-duration suspension must still have an event-loop boundary.
-        arm(delay===0n?0:nextWait(start));
+        arm(nextWait(start));
       } catch(e){finish(e);}
     });
   }
