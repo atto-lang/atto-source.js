@@ -229,6 +229,22 @@ export function compileIntConstLambdaDirect(tokens) {
   }
   // Scalarize only literal, immutable tuples in this closed source profile.
   // No general tuple object, ownership-sensitive projection or adapter ABI.
+  const explicitlyTyped = binding.params.every(p => p.type !== null);
+  let calls = 0;
+  const normalizeArgs = args => {
+    if (args.length !== binding.params.length) fail('E_ARITY', 'missing lambda arguments');
+    for (let k = 0; k < args.length; k++) {
+      const p = binding.params[k];
+      if (p.type !== null && p.type !== args[k].type) fail('E_TYPE', 'lambda argument type mismatch');
+      if (p.type === null) p.type = args[k].type;
+    }
+    return args;
+  };
+  const renderArgs = args => args.map(arg => arg.type === 'int' && typeof arg.value === 'bigint' ? `${arg.value}n` : String(arg.value)).join(',');
+  const directCall = args => {
+    if (++calls > 16) fail('E_UNSUPPORTED', 'too many direct invocations');
+    return `_lambda(${renderArgs(normalizeArgs(args))})`;
+  };
   let computedArithmetic = false;
   let argumentOps = 0;
   const computedArg = (min=0,depth=0) => {
@@ -237,6 +253,12 @@ export function compileIntConstLambdaDirect(tokens) {
     if (take('(')) {
       left=computedArg(0,depth+1);
       expect(')');
+    } else if (has(binding.functionName)) {
+      // Only the leading-result, explicitly typed direct-call profile admits
+      // nested calls. No inference from an unfinished outer invocation.
+      if (!explicitlyTyped || !binding.leadingResult) fail('E_UNSUPPORTED','nested call requires explicit types');
+      i++;
+      left=directCall(parseArgs(false,true,depth+1));
     } else left=`${number()}n`;
     while (true) {
       const bp=has('*')?20:has('+')||has('-')?10:-1;
@@ -248,7 +270,7 @@ export function compileIntConstLambdaDirect(tokens) {
       computedArithmetic=true;
     }
   };
-  const parseArgs = (tupleSyntax = false, computed = false) => {
+  const parseArgs = (tupleSyntax = false, computed = false, depth = 0) => {
     const args = [];
     let separated = false;
     expect('(');
@@ -259,8 +281,8 @@ export function compileIntConstLambdaDirect(tokens) {
         let value; let type;
         if (take('true')) { value = true; type = 'bool'; }
         else if (take('false')) { value = false; type = 'bool'; }
-        else if (computed && (has('(') || has('-') || token.kind === 'int')) {
-          value = computedArg(); type = 'int';
+        else if (computed && (has('(') || has('-') || token.kind === 'int' || has(binding.functionName))) {
+          value = computedArg(0,depth); type = 'int';
         } else if (has('-') || token.kind === 'int') { value = number(); type = 'int'; }
         else fail('E_TYPE', 'direct lambda arguments must be scalar literals');
         const p = binding.params[args.length];
@@ -322,23 +344,11 @@ export function compileIntConstLambdaDirect(tokens) {
       direct = true;
     }
   }
-  const normalizeArgs = args => {
-    if (args.length !== binding.params.length) fail('E_ARITY', 'missing lambda arguments');
-    for (let k = 0; k < args.length; k++) {
-      const p = binding.params[k];
-      if (p.type !== null && p.type !== args[k].type) fail('E_TYPE', 'lambda argument type mismatch');
-      if (p.type === null) p.type = args[k].type;
-    }
-    return args;
-  };
-  const renderArgs = args => args.map(arg => arg.type === 'int' && typeof arg.value === 'bigint' ? `${arg.value}n` : String(arg.value)).join(',');
-  const directCall = args => `_lambda(${renderArgs(normalizeArgs(args))})`;
   let answer = directCall(args);
   let terminalArithmetic = false;
   if (direct && binding.leadingResult && ['+','-','*'].includes(peek().value)) {
     // Only explicit leading result heads opt into this bounded terminal
     // direct-call grammar. Do not broaden tuple, member or legacy admission.
-    let calls = 1;
     let operations = 0;
     const precedence = () => has('*') ? 20 : has('+') || has('-') ? 10 : -1;
     const atom = depth => {
@@ -349,8 +359,7 @@ export function compileIntConstLambdaDirect(tokens) {
         return value;
       }
       requireCallable();
-      if (++calls > 16) fail('E_UNSUPPORTED', 'too many direct invocations');
-      return directCall(parseArgs(false,true));
+      return directCall(parseArgs(false,true,depth+1));
     };
     const rest = (left,min,depth) => {
       if (depth > 16) fail('E_UNSUPPORTED', 'terminal expression depth');
