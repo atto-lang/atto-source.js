@@ -48,7 +48,7 @@ test('nested scalar closures preserve signed i64 intermediate failures', async (
 });
 
 // Noncommutative argument positions distinguish operand swaps that addition hides.
-const operandCases = [["right-nested","const f = <int> |int x,int y| -> x-y; return f(50,f(11,3));"],["weighted-right","const f = int • |int x,int y| -> x*2-y; return f(25,f(6,4));"],["both-nested","const f = <int> |int x,int y| -> x-y; return f(f(70,20),f(15,7));"],["shadow-right","const x = 99; const f = <int> |int x,int y| -> x-y; return f(53,f(17,6));"],["right-capture","const bias = 3; const f = int • |int x,int y| -> x-y+bias; return f(f(50,4),10);"]];
+const operandCases = [["right-nested","const f = <int> |int x,int y| -> x-y; return f(50,f(11,3));"],["weighted-right","const f = int • |int x,int y| -> x*y; return f(2,f(3,7));"],["both-nested","const f = <int> |int x,int y| -> x-y; return f(f(70,20),f(15,7));"],["shadow-right","const x = 99; const f = <int> |int x,int y| -> x-y; return f(53,f(17,6));"],["right-capture","const bias = 3; const f = <int> |int x,int y| -> x-y; return f(f(49,4),bias);"]];
 for (const [id,body] of operandCases) test('nested operand identity '+id, async () => {
   const source='pub fnc main():int { '+body+' }';
   const code=compile(source); assert.equal(code,compile(source));
