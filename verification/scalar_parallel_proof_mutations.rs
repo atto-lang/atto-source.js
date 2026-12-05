@@ -32,7 +32,7 @@ fn spec(name: &str) -> Spec {
     }
 }
 
-fn transcript(stdout: &[u8], stderr: &[u8], success: bool, count: usize) -> Vec<&str> {
+fn transcript<'a>(stdout: &'a [u8], stderr: &[u8], success: bool, count: usize) -> Vec<&'a str> {
     assert!(success && stderr.is_empty(), "solver failed or wrote stderr");
     let text = std::str::from_utf8(stdout).expect("solver stdout must be UTF-8");
     let rows: Vec<_> = text.lines().collect();
