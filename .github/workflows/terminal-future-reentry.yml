@@ -1,0 +1,26 @@
+name: Actual JS terminal Future reentry
+on:
+  pull_request:
+    paths: ['src/**','verification/terminal-future-reentry-v1/**','tests/scheduled-unwind-ready-backpressure.test.mjs','.github/workflows/terminal-future-reentry.yml']
+permissions:
+  contents: read
+jobs:
+  settlement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute actual source and compiled cleanup
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node verification/terminal-future-reentry-v1/verify.mjs "$PWD"
+          node --jitless verification/terminal-future-reentry-v1/verify.mjs "$PWD"
+          node --test tests/scheduled-unwind-ready-backpressure.test.mjs
+          node --jitless --test tests/scheduled-unwind-ready-backpressure.test.mjs
+          git diff --exit-code HEAD --

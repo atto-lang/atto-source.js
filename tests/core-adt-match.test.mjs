@@ -57,7 +57,7 @@ test('ADT variants must be exhaustive and cannot shadow captured or parameter na
     'pub fnc f(Result<int,int> v):int {return match v over {on Ok(n) {return n;} on None {return 0;} };}',
     'pub fnc f(Option<int> v):int {return match v over {on Some(v) {return v;} on None {return 0;} };}',
     'pub fnc f(Option<int> v):int {return match v over {on Some(n) {return match Option.some(n) over {on Some(n) {return n;} on None {return 0;} };} on None {return 0;} };}',
-    'pub fnc f(Option<int> v):int {return match v over {on Some() {return 1;} on None {return 0;} };}',
+    'pub fnc f(Option<int> v):int {return match v over {on Some() {return n;} on None {return 0;} };}',
     'pub fnc f(Option<int> v):int {return match v over {on Some(n,e) {return n;} on None {return 0;} };}',
     'pub fnc f(Option<int> v):int {return match v over {on None(n) {return n;} on Some(x) {return x;} };}',
     'pub fnc f(Option<int> v):int {return match v over {on Some(n) {return n;} else {return 0;} };}',
