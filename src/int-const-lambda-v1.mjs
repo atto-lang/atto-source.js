@@ -392,9 +392,11 @@ export function compileIntConstLambdaDirect(tokens) {
   const checkedReturn = `const _result=${expr};if(_result<-(1n<<63n)||_result>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW: checked signed i64");return _result;`;
   return [
     '// Checked, nonescaping scalar const fnc. No closure environment or host imports.',
-    'export function main(){',
+    // Both helpers reference only parameters and literal constants. Keep them
+    // module-scoped so repeated guest entry does not instantiate nested functions.
     `function _lambda(${paramNames.join(',')}){${checks.join('')}${checkedReturn}}`,
     ...(terminalArithmetic || computedArithmetic ? ['function _checked(v){if(v<-(1n<<63n)||v>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW: checked signed i64");return v;}'] : []),
+    'export function main(){',
     `return ${answer};`,
     '}',
     ''
