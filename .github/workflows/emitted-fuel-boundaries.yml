@@ -2,7 +2,7 @@ name: Source-local emitted fuel boundaries
 on:
   pull_request:
     paths:
-      - 'src/compiler.mjs'
+      - 'src/**'
       - 'tests/emitted-fuel-boundaries/**'
       - '.github/workflows/emitted-fuel-boundaries.yml'
 permissions:
