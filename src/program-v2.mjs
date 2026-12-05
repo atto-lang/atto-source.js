@@ -4328,7 +4328,18 @@ export function compileToAttoScalarIRV1(source, options) {
     fail('AttoLang scalar-v1 admits only root integer functions');
   const visit=expr=>{
     switch(expr.kind){
-      case 'int':case 'param':case 'capture':return;
+      case 'int':case 'bool':case 'param':case 'capture':return;
+      // Both branches must pass profile admission even though only one executes.
+      case 'if':visit(expr.condition);visit(expr.yes);visit(expr.no);return;
+      case 'not':return visit(expr.inner);
+      case 'compare':
+        if(!['==','!=','<','<=','>','>='].includes(expr.op))
+          fail('AttoLang scalar-v1 unsupported comparison '+expr.op);
+        visit(expr.left);visit(expr.right);return;
+      case 'boolCompare':
+        if(!['==','!='].includes(expr.op))
+          fail('AttoLang scalar-v1 unsupported Boolean comparison '+expr.op);
+        visit(expr.left);visit(expr.right);return;
       case 'local':visit(expr.init);visit(expr.body);return;
       case 'i32Check':case 'refinementCheck':case 'neg':return visit(expr.inner);
       case 'binary':
