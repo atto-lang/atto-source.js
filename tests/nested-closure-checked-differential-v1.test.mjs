@@ -46,3 +46,31 @@ test('nested scalar closures preserve signed i64 intermediate failures', async (
   });
   assert.deepEqual(result,{"cases":2904,"values":1622,"traps":1282,"repeat":2904,"wrapDetected":641,"finalOnlyDetected":2});
 });
+
+// Noncommutative argument positions distinguish operand swaps that addition hides.
+const operandCases = [["right-nested","const f = <int> |int x,int y| -> x-y; return f(50,f(11,3));"],["weighted-right","const f = int • |int x,int y| -> x*y; return f(2,f(3,7));"],["both-nested","const f = <int> |int x,int y| -> x-y; return f(f(70,20),f(15,7));"],["shadow-right","const x = 99; const f = <int> |int x,int y| -> x-y; return f(53,f(17,6));"],["right-capture","const bias = 3; const f = <int> |int x,int y| -> x-y-bias; return f(49,4);"]];
+for (const [id,body] of operandCases) test('nested operand identity '+id, async () => {
+  const source='pub fnc main():int { '+body+' }';
+  const code=compile(source); assert.equal(code,compile(source));
+  const {main}=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(code));
+  assert.equal(main(),42n); assert.equal(main(),42n);
+});
+test('right nested argument preserves checked overflow', async () => {
+  const source="pub fnc main():int { const f = <int> |int x,int y| -> x-y; return f(42,f(9223372036854775807,-1)); }";
+  const code=compile(source); const {main}=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(code));
+  assert.throws(()=>main(),/E_OVERFLOW/); assert.throws(()=>main(),/E_OVERFLOW/);
+});
+
+test('compound leading scalar bodies preserve precedence, association and intermediate traps', async () => {
+  for (const prefix of ['<int>', 'int •']) {
+    const source=(body,call)=>'pub fnc main():int { const f = '+prefix+' |int x,int y| -> '+body+'; return '+call+'; }';
+    for (const [body,call,want] of [['x-y*2','f(50,4)',42n],['x-y-2','f(50,6)',42n],['x*-2+y','f(-20,2)',42n],['x+2*y','f(40,1)',42n]]) {
+      const {main}=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compile(source(body,call))));
+      assert.equal(main(),want);
+    }
+    const {main}=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compile(source('x+1-1','f(9223372036854775807,0)'))));
+    assert.throws(()=>main(),/E_OVERFLOW/);
+    for (const bad of ['x+1+unknown','x+1+true','x+1/2','x'+'+1'.repeat(9)])
+      assert.throws(()=>compile(source(bad,'f(42,0)')),/error:/);
+  }
+});
