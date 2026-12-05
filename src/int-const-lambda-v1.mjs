@@ -134,6 +134,7 @@ export function compileIntConstLambdaDirect(tokens) {
     if (block) expect('return');
     // Resolve parameters before preceding immutable literal bindings. Never
     // splice source identifiers into emitted code. At most one operation.
+    const bodyStart = i;
     let body;
     if (has('-') || peek().kind === 'int') {
       body = {kind:'literal',value:number()};
@@ -169,6 +170,36 @@ export function compileIntConstLambdaDirect(tokens) {
         ? {kind:'param',index,times,subtract,operand,rhsIndex}
         : {kind:'capture',value:captures.get(identifier),times,subtract,operand,rhsIndex};
     } else fail('E_SYNTAX', 'only a bounded scalar lambda body is lowered');
+    // Only the explicitly typed, plain local leading-result subset admits
+    // compound bodies. Preserve the legacy one-operation parser and its
+    // diagnostics; replay from the first atom when a second operator appears.
+    if (leadingResult && !moduleScope && !explicit && !explicitFnc &&
+        params.every(p => p.type === 'int') && ['+','-','*'].includes(peek().value)) {
+      i = bodyStart;
+      let operations = 0;
+      const precedence = () => has('*') ? 20 : has('+') || has('-') ? 10 : -1;
+      const atom = () => {
+        if (has('-') || peek().kind === 'int') return '('+number()+'n)';
+        const identifier = name();
+        if (identifier === '_') fail('E_CONST', 'discarded parameter cannot be read');
+        const slot = params.findIndex(p => p.name === identifier);
+        if (slot >= 0) return '_p'+slot;
+        if (!captures.has(identifier)) fail('E_CONST', 'unknown or unsupported capture');
+        return '('+captures.get(identifier)+'n)';
+      };
+      const expression = (min=0,depth=0) => {
+        if (depth > 8) fail('E_UNSUPPORTED', 'compound lambda body depth');
+        let left = atom();
+        while (precedence() >= min) {
+          if (++operations > 8) fail('E_UNSUPPORTED', 'compound lambda body operation budget');
+          const op = peek().value, bp = precedence(); i++;
+          const right = expression(bp+1,depth+1);
+          left = '_checked(('+left+')'+op+'('+right+'))';
+        }
+        return left;
+      };
+      body = {kind:'compound',expression:expression()};
+    }
     if (block) { expect(';'); expect('}'); }
     if (take('as')) {
       if (declared) fail('E_SYNTAX', 'duplicate lambda result annotation');
@@ -386,7 +417,7 @@ export function compileIntConstLambdaDirect(tokens) {
   const checks = binding.params.map((p,k) => p.type === 'int'
     ? `if(typeof _p${k}!=="bigint"||_p${k}<-(1n<<63n)||_p${k}>(1n<<63n)-1n)throw new TypeError("E_TYPE: int argument");`
     : `if(typeof _p${k}!=="boolean")throw new TypeError("E_TYPE: bool argument");`);
-  const expr = binding.body.kind === 'literal'
+  const expr = binding.body.kind === 'compound' ? binding.body.expression : binding.body.kind === 'literal'
     ? `${binding.body.value}n`
     : `${binding.body.kind === 'capture' ? '('+binding.body.value+'n)' : '_p'+binding.body.index}${binding.body.times ? '*' : binding.body.subtract ? '-' : '+'}(${binding.body.rhsIndex >= 0 ? '_p'+binding.body.rhsIndex : binding.body.operand+'n'})`;
   const checkedReturn = `const _result=${expr};if(_result<-(1n<<63n)||_result>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW: checked signed i64");return _result;`;
@@ -395,7 +426,7 @@ export function compileIntConstLambdaDirect(tokens) {
     // Both helpers reference only parameters and literal constants. Keep them
     // module-scoped so repeated guest entry does not instantiate nested functions.
     `function _lambda(${paramNames.join(',')}){${checks.join('')}${checkedReturn}}`,
-    ...(terminalArithmetic || computedArithmetic ? ['function _checked(v){if(v<-(1n<<63n)||v>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW: checked signed i64");return v;}'] : []),
+    ...(terminalArithmetic || computedArithmetic || binding.body.kind === 'compound' ? ['function _checked(v){if(v<-(1n<<63n)||v>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW: checked signed i64");return v;}'] : []),
     'export function main(){',
     `return ${answer};`,
     '}',
