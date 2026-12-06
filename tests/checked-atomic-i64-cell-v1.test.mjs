@@ -37,6 +37,22 @@ if(!isMainThread){
       cell.store(MIN);assert.equal(cell.fetch_sub(MIN,o),MIN);assert.equal(cell.load(),0n);
     }
   });
+  test('shared 1694-case independent sign-bit arithmetic oracle',()=>{
+    const values=[MIN,MIN+1n,MIN/2n,-2n,-1n,0n,1n,2n,MAX/2n,MAX-1n,MAX];
+    const cell=new Cell(new SharedArrayBuffer(8));let cases=0;
+    for(const a of values)for(const b of values)for(let o=-1;o<=5;o++)for(const sub of [false,true]){
+      cell.store(a);
+      const x=BigInt.asUintN(64,a),y=BigInt.asUintN(64,b),z=BigInt.asUintN(64,sub?x-y:x+y);
+      const sx=x>>63n,sy=y>>63n,sz=z>>63n,overflow=(sub?sx!==sy:sx===sy)&&sx!==sz;
+      const invalid=o<0||o>4;
+      const fn=()=>sub?cell.fetch_sub(b,o):cell.fetch_add(b,o);
+      if(invalid||overflow)assert.throws(fn,{name:'RangeError',message:invalid?'invalid memory order':'expected signed i64'});
+      else assert.equal(fn(),a);
+      assert.equal(cell.load(),invalid||overflow?a:BigInt.asIntN(64,z));
+      cases++;
+    }
+    assert.equal(cases,1694);console.log('JS_ATOMIC_WIDE_PASS cases='+cases);
+  });
   test('all 49 CAS order pairs and success/failure observations',()=>{
     const matrix=['10000','11000','10000','11000','11001'];
     const cell=new Cell(new SharedArrayBuffer(8));
