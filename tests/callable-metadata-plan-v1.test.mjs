@@ -31,3 +31,24 @@ test('reject malformed shape without partial plan',()=>{
   assert.ok(Object.isFrozen(p)&&Object.isFrozen(p.mapping));
   s[1].name='other'; b.name='other';assert.deepEqual(p.mapping,[1]);
 });
+test('mixed required/default slots deny without partial plans',()=>{
+  const types=['i64','boolean','string'];
+  let checked=0,denied=0;
+  for(let mask=0;mask<1<<CAP;mask++){
+    const required=1<<(mask%CAP);
+    const schema=Array.from({length:CAP},(_,i)=>({name:'s'+i,type:types[i%3],hasDefault:!(required&(1<<i))}));
+    for(const reverse of [false,true]){
+      const order=Array.from({length:CAP},(_,i)=>reverse?CAP-1-i:i).filter(i=>mask&(1<<i));
+      const items=order.map(i=>({name:schema[i].name,type:schema[i].type}));
+      const plan=build(schema,items,['args']);
+      if(!(mask&required)){
+        assert.deepEqual(plan,{status:'missing',supplied:0,defaults:0,mapping:[]});
+        denied++;
+      } else {
+        assert.deepEqual(plan,{status:'ok',supplied:order.length,defaults:65535^mask,mapping:order});
+      }
+      checked++;
+    }
+  }
+  assert.equal(checked,131072);assert.equal(denied,81920);
+});
