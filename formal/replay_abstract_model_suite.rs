@@ -70,6 +70,15 @@ const SPECS: &[Spec] = &[
     Spec { key: "region", model: "formal/OwnershipRegionIdentityV1.smt2", hash: "ce016efe1d3588b167590bd9a9b965d4c59a9851", expected: &["unsat", "unsat", "unsat", "sat", "sat", "sat", "sat", "sat"], first_only: false, mutations: &[Mutation { name: "root-alias", old: "(ite same (and (= a b) (= na nb)) (disjoint a na b nb))", new: "(ite same (and (= a b) (= na nb)) true)", queries: &[2] },
         Mutation { name: "missing-bounds", old: "(and (contained na oa la) (contained nb ob lb))", new: "(contained nb ob lb)", queries: &[1] },
         Mutation { name: "write-alias", old: "(or (and (not wa) (not wb)) (not same) (disjoint oa la ob lb))", new: "true", queries: &[2] }] },
+    Spec { key: "worker", model: "formal/WorkerSlotIdentityInductionV1.smt2", hash: "0531ec365c73c19afda5734fa87637e327e2eba2", expected: &["unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat", "sat", "sat"], first_only: false, mutations: &[Mutation { name: "wrong-slot", old: "(and (= issuer slot) (= presented gen))", new: "(= presented gen)", queries: &[6] },
+        Mutation { name: "stale-generation", old: "(and (= issuer slot) (= presented gen))", new: "(= issuer slot)", queries: &[7] },
+        Mutation { name: "early-refund", old: "(ite cancel 2 (ite retire 0 phase))", new: "(ite cancel 0 (ite retire 0 phase))", queries: &[3] },
+        Mutation { name: "omit-capacity", old: "(< (used phase) cap)", new: "true", queries: &[2] },
+        Mutation { name: "omit-exhaustion", old: "(< gen maxgen)", new: "true", queries: &[9] }] },
+    Spec { key: "refund", model: "formal/RefundDurableReceipt.smt2", hash: "1e1b4e6ab709061ad08e10b465edcdd35c63da7e", expected: &["unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat"], first_only: false, mutations: &[Mutation { name: "duplicate-refund", old: "(not receipt)))", new: "true))", queries: &[3] },
+        Mutation { name: "split-receipt", old: "(or receipt apply)", new: "receipt", queries: &[2] },
+        Mutation { name: "premature-ack", old: "(and (= op 1) auth receipt)", new: "(and (= op 1) auth)", queries: &[5] },
+        Mutation { name: "refund-on-fault", old: "(not pre-fault)", new: "true", queries: &[4] }] },
 ];
 fn rows<'a>(out: &'a [u8], err: &[u8], ok: bool) -> Result<Vec<&'a str>, &'static str> {
     if !ok || !err.is_empty() { return Err("solver exit or diagnostics"); }
@@ -148,8 +157,8 @@ mod tests {
         assert!(change("a","","b",false).is_err());
     }
     #[test] fn census() {
-        assert_eq!(SPECS.len(),12);
-        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),66);
+        assert_eq!(SPECS.len(),14);
+        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),75);
         for s in SPECS { for m in s.mutations { for &n in m.queries { assert_eq!(s.expected[n-1],"unsat"); } } }
     }
 }
