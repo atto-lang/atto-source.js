@@ -64,6 +64,12 @@ const SPECS: &[Spec] = &[
         Mutation { name: "rank_ignores_return", old: "(p s) (ite (returned s) 0 1)))", new: "(p s)))", queries: &[3] },
         Mutation { name: "physical_ignores_peer", old: "(define-fun physical ((s S)) Bool (= (+ (q s) (r s) (d s) (o s) (w s) (p s)) 0))", new: "(define-fun physical ((s S)) Bool (= (+ (q s) (r s) (d s) (w s) (p s)) 0))", queries: &[4] },
         Mutation { name: "choose_exit_before_abandon", old: "(ite (> (p s) 0) (abandon s)", new: "(ite (> (p s) 0) (exit s)", queries: &[8] }] },
+    Spec { key: "epoch", model: "formal/OwnershipHandoffEpochU64V1.smt2", hash: "81391669389a63cf9f802df0b2669c7db774e380", expected: &["unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat", "sat"], first_only: false, mutations: &[Mutation { name: "live-loan", old: "(not pending) (not live) (bvult epoch max)))", new: "(not pending) (bvult epoch max)))", queries: &[1] },
+        Mutation { name: "stale-ticket", old: "(bvult epoch max) (= ticket (bvadd epoch one))))", new: "(bvult epoch max)))", queries: &[4] },
+        Mutation { name: "saturation", old: "(not pending) (not live) (bvult epoch max)))", new: "(not pending) (not live)))", queries: &[6] }] },
+    Spec { key: "region", model: "formal/OwnershipRegionIdentityV1.smt2", hash: "ce016efe1d3588b167590bd9a9b965d4c59a9851", expected: &["unsat", "unsat", "unsat", "sat", "sat", "sat", "sat", "sat"], first_only: false, mutations: &[Mutation { name: "root-alias", old: "(ite same (and (= a b) (= na nb)) (disjoint a na b nb))", new: "(ite same (and (= a b) (= na nb)) true)", queries: &[2] },
+        Mutation { name: "missing-bounds", old: "(and (contained na oa la) (contained nb ob lb))", new: "(contained nb ob lb)", queries: &[1] },
+        Mutation { name: "write-alias", old: "(or (and (not wa) (not wb)) (not same) (disjoint oa la ob lb))", new: "true", queries: &[2] }] },
 ];
 fn rows<'a>(out: &'a [u8], err: &[u8], ok: bool) -> Result<Vec<&'a str>, &'static str> {
     if !ok || !err.is_empty() { return Err("solver exit or diagnostics"); }
@@ -142,8 +148,8 @@ mod tests {
         assert!(change("a","","b",false).is_err());
     }
     #[test] fn census() {
-        assert_eq!(SPECS.len(),10);
-        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),60);
+        assert_eq!(SPECS.len(),12);
+        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),66);
         for s in SPECS { for m in s.mutations { for &n in m.queries { assert_eq!(s.expected[n-1],"unsat"); } } }
     }
 }
