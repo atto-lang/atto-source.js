@@ -1,0 +1,41 @@
+name: Mixed-width worker layout differential (host runtime only)
+on:
+  pull_request:
+    paths:
+      - 'src/mixed-layout-geometry.mjs'
+      - 'src/worker-mixed-layout.mjs'
+      - 'tests/worker-mixed-width-layout-differential.test.mjs'
+      - '.github/workflows/worker-mixed-width-layout-differential.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/mixed-layout-geometry.mjs'
+      - 'src/worker-mixed-layout.mjs'
+      - 'tests/worker-mixed-width-layout-differential.test.mjs'
+      - '.github/workflows/worker-mixed-width-layout-differential.yml'
+permissions:
+  contents: read
+jobs:
+  mixed-width:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Execute mixed-width oracle against exact source head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git hash-object src/mixed-layout-geometry.mjs src/worker-mixed-layout.mjs tests/worker-mixed-width-layout-differential.test.mjs
+          node --test --test-reporter=tap tests/worker-mixed-width-layout-differential.test.mjs | tee "$RUNNER_TEMP/mixed-layout.log"
+          grep -Fx '# tests 2' "$RUNNER_TEMP/mixed-layout.log"
+          grep -Fx '# pass 2' "$RUNNER_TEMP/mixed-layout.log"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/mixed-layout.log"
