@@ -38,3 +38,15 @@ test('unsupported bindings, aliases, arity and effects fail before emission',()=
     src('configured(1)+'.repeat(8)+'configured(1)')
   ])assert.throws(()=>compileClosedMetadataScalar(s),undefined,s);
 });
+
+test('metadata lexer preserves leading trivia and bounds left-associated IR depth',async()=>{
+  const a=src('configured::(scale=4,bias=2)(10)');
+  const withTrivia='/* @not_an_annotation */\n // leading trivia\n '+a;
+  assert.equal((await load(withTrivia)).main(),42n);
+  assert.equal(compileClosedMetadataScalar(a),compileClosedMetadataScalar(withTrivia));
+  assert.throws(()=>compileProgramV2(withTrivia));
+  assert.throws(()=>compileClosedMetadataScalar('@'+a));
+  const repeat=n=>'a(1)+'+'1+'.repeat(n)+'1';
+  assert.doesNotThrow(()=>compileClosedMetadataScalar(src(repeat(20),'const a = configured::();')));
+  assert.throws(()=>compileClosedMetadataScalar(src(repeat(32),'const a = configured::();')));
+});
