@@ -34,20 +34,12 @@ jobs:
           [[ "$url" == https://files.pythonhosted.org/* ]]
           curl --fail --silent --show-error --location --proto '=https' --max-time 90 "$url" -o "$RUNNER_TEMP/z3.whl"
           printf '%s  %s\n' "$expected" "$RUNNER_TEMP/z3.whl" | sha256sum --check --strict
-          mapfile -t entries < <(unzip -Z1 "$RUNNER_TEMP/z3.whl" | grep -E '(^|/)z3
-          test "${#entries[@]}" = 1
-          mkdir -p "$RUNNER_TEMP/bin"
-          unzip -p "$RUNNER_TEMP/z3.whl" "${entries[0]}" > "$RUNNER_TEMP/bin/z3"
-          readelf -h "$RUNNER_TEMP/bin/z3"
-          chmod 0755 "$RUNNER_TEMP/bin/z3"
-          test "$("$RUNNER_TEMP/bin/z3" --version)" = 'Z3 version 4.13.3 - 64 bit'
-          PATH="$RUNNER_TEMP/bin:$PATH" node formal/check-physical-receipt-settlement.mjs
-          git diff --exit-code HEAD --
-)
+          mapfile -t entries < <(unzip -Z1 "$RUNNER_TEMP/z3.whl" | grep -E '(^|/)z3$')
           printf 'Native archive executable candidate: %s\n' "${entries[@]}"
           test "${#entries[@]}" = 1
           mkdir -p "$RUNNER_TEMP/bin"
           unzip -p "$RUNNER_TEMP/z3.whl" "${entries[0]}" > "$RUNNER_TEMP/bin/z3"
+          readelf -h "$RUNNER_TEMP/bin/z3"
           chmod 0755 "$RUNNER_TEMP/bin/z3"
           test "$("$RUNNER_TEMP/bin/z3" --version)" = 'Z3 version 4.13.3 - 64 bit'
           PATH="$RUNNER_TEMP/bin:$PATH" node formal/check-physical-receipt-settlement.mjs
