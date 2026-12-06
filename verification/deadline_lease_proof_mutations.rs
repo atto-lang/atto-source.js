@@ -31,7 +31,8 @@ fn capacity(data: &str) {
     let mutations = [
         ("ignore_debt", "(not retired) (= debt 0)", "(not retired) (= other 0)", "unsat sat unsat sat unsat unsat unsat unsat unsat unsat sat sat sat sat sat"),
         ("late_reserve", "(= k 0) (not terminal)", "(= k 0) true", "unsat sat unsat unsat sat unsat unsat sat unsat sat sat sat sat sat sat"),
-        ("double_settle", "(= k 2) terminal (> r 0)", "(= k 2) terminal (>= r 0)", "unsat sat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat"),
+        // With r=0 and terminal=true the weakened settle guard fires, so query 6 must be SAT.
+        ("double_settle", "(= k 2) terminal (> r 0)", "(= k 2) terminal (>= r 0)", "unsat sat unsat unsat unsat sat unsat unsat unsat sat sat sat sat sat sat"),
         ("block_drain", "(= k 3) (> other 0)", "(= k 3) (> other 0) (not terminal)", "unsat unsat unsat unsat unsat unsat unsat unsat sat unsat sat sat unsat sat sat"),
     ];
     for (name, old, new, expected) in mutations {
