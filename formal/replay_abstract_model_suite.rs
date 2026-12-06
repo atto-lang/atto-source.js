@@ -79,6 +79,15 @@ const SPECS: &[Spec] = &[
         Mutation { name: "split-receipt", old: "(or receipt apply)", new: "receipt", queries: &[2] },
         Mutation { name: "premature-ack", old: "(and (= op 1) auth receipt)", new: "(and (= op 1) auth)", queries: &[5] },
         Mutation { name: "refund-on-fault", old: "(not pre-fault)", new: "true", queries: &[4] }] },
+    Spec { key: "receipt_product", model: "formal/MultiPoolReceiptIdentityProduct.smt2", hash: "bcb10c1c55e2162cd76803ebf2e4b8cb8a40fa6f", expected: &["unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat", "sat", "sat", "sat"], first_only: false, mutations: &[Mutation { name: "ignore_ledger", old: "(and a (= l tl) (= s ts) (= g tg))", new: "(and a (= s ts) (= g tg))", queries: &[1, 2, 9] },
+        Mutation { name: "ignore_slot", old: "(and a (= l tl) (= s ts) (= g tg))", new: "(and a (= l tl) (= g tg))", queries: &[1, 3, 9] },
+        Mutation { name: "ignore_generation", old: "(and a (= l tl) (= s ts) (= g tg))", new: "(and a (= l tl) (= s ts))", queries: &[4, 10] },
+        Mutation { name: "ignore_active", old: "(and a (= l tl) (= s ts) (= g tg))", new: "(and (= l tl) (= s ts) (= g tg))", queries: &[5] },
+        Mutation { name: "no_generation_advance", old: "(ite ok (bvadd g one) g)", new: "g", queries: &[7, 10] },
+        Mutation { name: "update_on_denial", old: "(ite ok (bvadd g one) g)", new: "(bvadd g one)", queries: &[8, 9] },
+        Mutation { name: "reserve_exhausted", old: "(and (not a) (distinct g maxgen))", new: "(not a)", queries: &[11] },
+        Mutation { name: "retain_active", old: "(and a (not ok))", new: "a", queries: &[12] }] },
+    Spec { key: "cas_rank", model: "formal/CheckedAtomicCasRetryRank.smt2", hash: "f9e89e68e880e733286223dc9cef0bdce5be5107", expected: &["rank_positive", "unsat", "preserves_nonnegative_budgets", "unsat", "all_admitted_steps_decrease_rank", "unsat", "strong_retry_requires_interference", "unsat", "zero_budgets_deny_retry", "unsat", "terminal_does_not_consume_budget", "unsat", "strong_has_no_spurious_budget_after_retry", "unsat", "retry_budget_bound_induction", "unsat", "interference_retry_feasible", "sat", "weak_spurious_retry_feasible", "sat", "mutation_free_retry_breaks_ranking", "sat", "mutation_budget_underflow", "sat", "unbounded_interference_not_ruled_out", "sat"], first_only: false, mutations: &[] },
 ];
 fn rows<'a>(out: &'a [u8], err: &[u8], ok: bool) -> Result<Vec<&'a str>, &'static str> {
     if !ok || !err.is_empty() { return Err("solver exit or diagnostics"); }
@@ -157,8 +166,8 @@ mod tests {
         assert!(change("a","","b",false).is_err());
     }
     #[test] fn census() {
-        assert_eq!(SPECS.len(),14);
-        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),75);
+        assert_eq!(SPECS.len(),16);
+        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),83);
         for s in SPECS { for m in s.mutations { for &n in m.queries { assert_eq!(s.expected[n-1],"unsat"); } } }
     }
 }
