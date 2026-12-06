@@ -51,6 +51,19 @@ const SPECS: &[Spec] = &[
         Mutation { name: "admit_before_ready", old: "(and (= (mode s) 0) (gate s)))", new: "(= (mode s) 0))", queries: &[3] },
         Mutation { name: "publish_with_unattempted", old: "(and (= (stage s) 1) (= (u s) 0) (= (r s) 0) (= t (publish s)))", new: "(and (= (stage s) 1) (= (r s) 0) (= t (publish s)))", queries: &[2] },
         Mutation { name: "publish_with_reserved", old: "(and (= (stage s) 1) (= (u s) 0) (= (r s) 0) (= t (publish s)))", new: "(and (= (stage s) 1) (= (u s) 0) (= t (publish s)))", queries: &[2] }] },
+    Spec { key: "stop", model: "formal/CarrierStopQuiescenceRank.smt2", hash: "780a90fbeaf71d6d138df4c206ff361797d2989d", expected: &["unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat", "sat", "sat", "sat", "sat"], first_only: false, mutations: &[Mutation { name: "claim_without_precheck", old: "(and (> (q s) 0) (> (p s) 0) (= t (claim s)))", new: "(and (> (q s) 0) (= t (claim s)))", queries: &[1] },
+        Mutation { name: "remove_empty_queue", old: "(and (> (q s) 0) (= t (remove-other s)))", new: "(= t (remove-other s))", queries: &[1] },
+        Mutation { name: "settle_without_receipt", old: "(and (> (d s) 0) (= t (settle-own s)))", new: "(= t (settle-own s))", queries: &[1] },
+        Mutation { name: "exit_busy_worker", old: "(and (> (w s) (+ (r s) (p s))) (= t (exit s)))", new: "(and (> (w s) 0) (= t (exit s)))", queries: &[1] },
+        Mutation { name: "return_with_debt", old: "(and (not (returned s)) (= (q s) 0) (= (d s) 0) (= t (return-own s)))", new: "(and (not (returned s)) (= (q s) 0) (= t (return-own s)))", queries: &[1] },
+        Mutation { name: "return_with_queue", old: "(and (not (returned s)) (= (q s) 0) (= (d s) 0) (= t (return-own s)))", new: "(and (not (returned s)) (= (d s) 0) (= t (return-own s)))", queries: &[1] },
+        Mutation { name: "underweight_queue_rank", old: "(* 2 (q s))", new: "(q s)", queries: &[3] },
+        Mutation { name: "disabled_progress_choice", old: "(ite (> (q s) 0) (remove-own s)", new: "(ite (> (q s) 0) (settle-own s)", queries: &[8] },
+        Mutation { name: "double_settle_at_zero", old: "(and (> (d s) 0) (= t (settle-own s)))", new: "(and (>= (d s) 0) (= t (settle-own s)))", queries: &[1] },
+        Mutation { name: "exit_with_precheck", old: "(and (> (w s) (+ (r s) (p s))) (= t (exit s)))", new: "(and (> (w s) (r s)) (= t (exit s)))", queries: &[1] },
+        Mutation { name: "rank_ignores_return", old: "(p s) (ite (returned s) 0 1)))", new: "(p s)))", queries: &[3] },
+        Mutation { name: "physical_ignores_peer", old: "(define-fun physical ((s S)) Bool (= (+ (q s) (r s) (d s) (o s) (w s) (p s)) 0))", new: "(define-fun physical ((s S)) Bool (= (+ (q s) (r s) (d s) (w s) (p s)) 0))", queries: &[4] },
+        Mutation { name: "choose_exit_before_abandon", old: "(ite (> (p s) 0) (abandon s)", new: "(ite (> (p s) 0) (exit s)", queries: &[8] }] },
 ];
 fn rows<'a>(out: &'a [u8], err: &[u8], ok: bool) -> Result<Vec<&'a str>, &'static str> {
     if !ok || !err.is_empty() { return Err("solver exit or diagnostics"); }
@@ -129,8 +142,8 @@ mod tests {
         assert!(change("a","","b",false).is_err());
     }
     #[test] fn census() {
-        assert_eq!(SPECS.len(),9);
-        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),47);
+        assert_eq!(SPECS.len(),10);
+        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),60);
         for s in SPECS { for m in s.mutations { for &n in m.queries { assert_eq!(s.expected[n-1],"unsat"); } } }
     }
 }
