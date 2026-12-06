@@ -87,7 +87,6 @@ test('asynchronous observer settlement is independent of explicit owner cleanup'
   }
 });
 
-
 test('same-generation reuse rejects every retired receipt and its copy', () => {
   const slot=new Slot(9n,1n,'initial',2,2), stale=[];
   let checks=0;
