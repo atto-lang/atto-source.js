@@ -86,3 +86,28 @@ test('asynchronous observer settlement is independent of explicit owner cleanup'
     assert.equal(a.releaseAfterCleanup(oldFirst?fresh:old),true); assert.equal(a.drained,true);
   }
 });
+
+
+test('same-generation reuse rejects every retired receipt and its copy', () => {
+  const slot=new Slot(9n,1n,'initial',2,2), stale=[];
+  let checks=0;
+  for(let i=1n;i<=512n;i++) {
+    const receipt=slot.acquire(); assert.equal(receipt.serial,i); assert.equal(receipt.generation,1n);
+    for(const previous of stale) {
+      assert.equal(slot.releaseAfterCleanup(previous),false);
+      assert.equal(slot.policy(previous),undefined);
+      assert.equal(slot.releaseAfterCleanup({...previous}),false);
+      checks++;
+    }
+    assert.equal(slot.activePins,1); assert.equal(slot.policy(receipt),'initial');
+    assert.equal(slot.releaseAfterCleanup(receipt),true); stale.push(receipt);
+  }
+  assert.equal(checks,130816);
+  const old=slot.acquire(), other=new Slot(9n,1n,'foreign',2,2), foreign=other.acquire();
+  assert.equal(slot.releaseAfterCleanup(foreign),false); assert.equal(other.releaseAfterCleanup(old),false);
+  assert.equal(slot.publish(1n,'next'),true); slot.seal();
+  assert.equal(slot.policy(old),'initial'); assert.equal(slot.drained,false);
+  assert.equal(slot.releaseAfterCleanup(old),true); assert.equal(slot.drained,true);
+  assert.equal(slot.retains(1n),false); assert.equal(other.releaseAfterCleanup(foreign),true);
+  console.log(`checked ${checks} same-generation stale receipt replays`);
+});
