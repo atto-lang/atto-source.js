@@ -1,7 +1,7 @@
 // Opt-in closed integer metadata source profile. Uses the production
 // Program-v2 lexer, planner, checked IR validator and ESM emitter.
 // No dynamic metadata, methods, nested ordinary calls, rest or escaping values.
-import {tokenizeCountedProfileSource,compileProgramIRV2,ProgramCompileError} from './program-v2.mjs';
+import {tokenizeClosedMetadataProfileSource,compileProgramIRV2,ProgramCompileError} from './program-v2.mjs';
 import {validateProgramIRV2,PROGRAM_IR_VERSION,PROGRAM_IR_DIALECT,PROGRAM_IR_INT_MODEL} from './program-ir-v2.mjs';
 import {build,CAP} from './callable-metadata-plan-v1.mjs';
 const MAX=(1n<<63n)-1n,MIN=-(1n<<63n);
@@ -11,10 +11,8 @@ const bad=()=>{throw new ProgramCompileError('unsupported closed scalar metadata
 const int=value=>({kind:'int',value:String(value)});
 const binary=(op,left,right)=>({kind:'binary',op,left,right});
 export function lowerClosedMetadataScalarIR(source){
-  if(typeof source!=='string'||source.length>4096||new TextEncoder().encode(source).length>4096||!source.startsWith('@'))bad();
-  // Only the single leading annotation marker is consumed outside the lexer.
-  // The production lexer still checks all remaining characters and trivia.
-  const tokens=tokenizeCountedProfileSource(source.slice(1));
+  if(typeof source!=='string'||source.length>4096||new TextEncoder().encode(source).length>4096)bad();
+  const tokens=tokenizeClosedMetadataProfileSource(source);
   let i=0,nodes=0,invocations=0;
   const at=()=>tokens[i];
   const is=(kind,value)=>at()?.kind===kind&&(value===undefined||at().value===value);
@@ -29,7 +27,7 @@ export function lowerClosedMetadataScalarIR(source){
   const literal=()=>{const neg=sym('-');const n=magnitude();const value=neg?-n:n;if(value<MIN||value>MAX)bad();return String(value);};
   const list=(end,limit,read)=>{const out=[];if(sym(end))return out;
     do{if(out.length===limit)bad();out.push(read());}while(sym(','));req(end);return out;};
-  word('bind');req('(');
+  req('@');word('bind');req('(');
   const fields=list(')',CAP,()=>{word('int');const n=name();const hasDefault=sym('?');if(hasDefault)req('=');return {name:n,type:'i64',hasDefault,value:hasDefault?literal():null};});
   if(!fields.length)bad();
   word('fnc');const target=name();req('(');
@@ -69,7 +67,19 @@ export function lowerClosedMetadataScalarIR(source){
     }
     return left;
   }
-  const body=parseExpr('body');req(';');req('}');
+  // Precedence parsing bounds recursive descent but left-associated chains
+  // can be deeper. Check the actual tree with the same 32-level profile cap.
+  function bounded(e,depth=0){
+    if(depth>=32)bad();
+    switch(e.kind){
+      case 'int':case 'param':case 'metadata':return;
+      case 'neg':bounded(e.inner,depth+1);return;
+      case 'binary':bounded(e.left,depth+1);bounded(e.right,depth+1);return;
+      case 'call':for(const a of e.args)bounded(a,depth+1);return;
+      default:bad();
+    }
+  }
+  const body=parseExpr('body');bounded(body);req(';');req('}');
   word('fnc');word('main');req('(');req(')');req('->');word('int');req('{');
   const sites=[],aliases=new Map();
   function readBinding(){
@@ -91,7 +101,7 @@ export function lowerClosedMetadataScalarIR(source){
     req('=');if(name()!==target)bad();
     const site=makeSite(readBinding());req(';');aliases.set(alias,site);
   }
-  word('return');const entry=parseExpr('entry');req(';');req('}');need('eof');
+  word('return');const entry=parseExpr('entry');bounded(entry);req(';');req('}');need('eof');
   if(!sites.length||sites.some(s=>!s.used))bad();
   function subst(e,ctx,depth=0){
     if(depth>=32)bad();
