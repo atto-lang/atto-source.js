@@ -1625,6 +1625,7 @@ function emitValidated(input,prior,metered=false,relocatable=false) {
 export class IncrementalSession {
   #memo=new Map();
   build(source,{cold=false,relocatable=false}={}){
+    if(typeof cold!=='boolean')throw new CompileError('invalid cold build mode');
     if(typeof relocatable!=='boolean')throw new CompileError('invalid relocation mode');
     const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,false,relocatable);
     this.#memo=result.next;
