@@ -107,6 +107,9 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
       const id=frame.id;
       const entry = pending.get(id);
       if (!entry) {shutdown(new Error('unexpected actor response id'));void terminateWorker();return;}
+      // A local reservation is not a posted delivery. A custom transport may
+      // emit a result synchronously after ready but before the delivery microtask.
+      if (!entry.posted) {failProtocol('actor result before delivery');return;}
       // Like the response id, ok must be read exactly once before settlement.
       const ok = frame.ok;
       if (ok === true) {
@@ -205,9 +208,13 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
     const id=nextId++;
     pendingBytes+=bytes;
     const completion=new Promise((resolve,reject) => {
-      pending.set(id,{resolve,reject,reply,bytes});
+      pending.set(id,{resolve,reject,reply,bytes,posted:false});
       void readyPromise.then(() => {
-        if (!pending.has(id) || closed) return;
+        const entry=pending.get(id);
+        if (!entry || closed) return;
+        // Mark the delivery at the transport call boundary, not after return:
+        // synchronous custom transports may legitimately reply from postMessage.
+        entry.posted=true;
         try {worker.postMessage({protocol:PROTOCOL,kind:'deliver',id,reply,value:snapshot});}
         catch (error) {release(id);reject(error);}
       },reject);
