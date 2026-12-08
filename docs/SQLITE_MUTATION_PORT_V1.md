@@ -5,3 +5,7 @@ Node-only independent SQLite reference with fixed trusted path/owner/capability 
 Durable port requires actual WAL and synchronous=FULL readback before owner claim; :memory: fails closed. Additional tests deny shared Wasm memory, oversized identifier/payload and invalid output before any mutation. These tests use a real disk SQLite database, but do not certify power-loss durability or tenant isolation against hostile filesystem access.
 
 Direct C/Node differential compares actual status/version/sequence over every length-four trace of six operations in two count/byte quota configurations. Only the mutation profile before any ACK is compared: native pending quota and Node retained quota diverge after ACK; schemas are not interchangeable. Provider pinned at 72a78b82f57f25788572b9ed740622c277ff281b. No guest/compiler claim.
+
+## Dispatcher admission profile
+
+A separate trusted admission function checks a host grant, module budget, exact import names/kinds and absence of start section, then links with private bounded memory before opening/claiming SQLite. Revocation disables the import before closing. This is a narrow fixture ABI, not a general Wasm sandbox or compiler lowering; function signature validation, full module resource/fuel limits and real actor dispatcher wiring remain future work. Tests require denied grants/link/start to create no database and retained exports to fail after revocation.
