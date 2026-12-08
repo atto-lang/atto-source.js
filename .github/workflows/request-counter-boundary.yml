@@ -1,0 +1,30 @@
+name: Request counter boundary reference (host only)
+on:
+  pull_request:
+    paths:
+      - 'verification/request-domain-counter-boundary.mjs'
+      - '.github/workflows/request-counter-boundary.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'verification/request-domain-counter-boundary.mjs'
+      - '.github/workflows/request-counter-boundary.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Execute exact source reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/request-domain-counter-boundary.mjs)" = 688265f6f35d597697eb88c2a8756a24e846ba5a
+          node verification/request-domain-counter-boundary.mjs

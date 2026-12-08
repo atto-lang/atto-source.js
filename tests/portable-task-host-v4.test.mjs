@@ -13,7 +13,7 @@ const sec=(n,b)=>[n,...leb(b.length),...b];
 const sig=(ps,rs)=>[0x60,...leb(ps.length),...ps,...leb(rs.length),...rs];
 const custom=(name,payload)=>sec(0,[...str(name),...payload]);
 const cbody=(opcode,n)=>[0,opcode,n,0x0b];
-function fakeModule() {
+function fakeModule(dropStatus=0) {
   const i32=0x7f,i64=0x7e;
   const types=[sig([i32,i32],[i32]),sig([i32,i32,i32],[i32]),
     sig([i32,i32,i32],[i64]),sig([],[i32]),sig([],[])];
@@ -27,7 +27,7 @@ function fakeModule() {
     ...sec(7,[6,...names.flatMap((s,i)=>[...str(s),0,i+1])]),
     ...sec(10,[6,...[
       cbody(0x41,17),cbody(0x41,2),cbody(0x41,4),
-      cbody(0x41,0),cbody(0x42,42),cbody(0x41,16)
+      cbody(0x41,dropStatus),cbody(0x42,42),cbody(0x41,16)
     ].flatMap(b=>[...leb(b.length),...b])]),
     ...custom(PORTABLE_TASK_V4,[4]),
     ...custom('atto.async',[2])
@@ -93,4 +93,45 @@ test('v4 owner shutdown reclaims Wasm frames after scheduler closure',async()=>{
   assert.equal(host.stats.liveFrames,0);
   assert.equal(host.spawn instanceof Function,true);
   assert.throws(()=>host.spawn({owner:'after',ownerId:11,epoch:2}),/E_V4_HOST_CLOSED/);
+});
+
+test('v4 failed destruction quarantines arena and settles every peer without guest reentry',async()=>{
+  const {turns,loop}=mk(),host=createPortableTaskArenaHostV4({module:fakeModule(1),loop});
+  const a=host.spawn({owner:'first',ownerId:1,epoch:1});
+  const b=host.spawn({owner:'second',ownerId:2,epoch:1});
+  a.result.catch(()=>{}); b.result.catch(()=>{});
+  tick(turns);tick(turns);
+  assert.equal(host.stats.liveFrames,2);
+  tick(turns); // first resumes DONE but drop fails
+  assert.equal(host.stats.closed,true);
+  assert.equal(host.stats.quarantined,true);
+  assert.equal(host.stats.live,0,'quarantine must retire all logical tasks');
+  assert.equal(host.stats.liveFrames,2,'physical reclamation remains unconfirmed');
+  assert.equal(host.stats.resumes,1);
+  assert.equal(host.stats.cleanups,0);
+  await assert.rejects(a.result,/E_V4_DROP_STATUS/);
+  await assert.rejects(b.result,/E_V4_ARENA_QUARANTINED/);
+  assert.equal(a.stats.frameLive,false);assert.equal(b.stats.frameLive,false);
+  assert.equal(a.cancel(),false);assert.equal(b.cancel(),false);
+  while(turns.length)tick(turns);
+  assert.equal(host.stats.resumes,1);
+  assert.equal(loop.stats.owners,0);
+  assert.throws(()=>host.spawn({owner:'new',ownerId:3,epoch:1}),/E_V4_HOST_CLOSED/);
+  assert.equal(host.close(),false);
+});
+test('v4 cancellation drop failure fences other started and unstarted tasks',async()=>{
+  const {turns,loop}=mk(),host=createPortableTaskArenaHostV4({module:fakeModule(1),loop});
+  const a=host.spawn({owner:'a',ownerId:1,epoch:1});
+  const b=host.spawn({owner:'b',ownerId:2,epoch:1});
+  a.result.catch(()=>{});b.result.catch(()=>{});
+  tick(turns); // a started, b not started
+  assert.equal(a.cancel(),true);tick(turns); // CONTROL preempts b
+  assert.equal(host.stats.live,0);
+  assert.equal(host.stats.liveFrames,1);
+  assert.equal(host.stats.started,1);
+  await assert.rejects(a.result,/E_V4_CANCELLED/);
+  await assert.rejects(b.result,/E_V4_ARENA_QUARANTINED/);
+  while(turns.length)tick(turns);
+  assert.equal(host.stats.resumes,0);
+  assert.equal(loop.stats.owners,0);
 });

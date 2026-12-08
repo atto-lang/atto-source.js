@@ -1,0 +1,35 @@
+name: Arbitrary arity simultaneous edge binding induction
+on:
+  push:
+    paths: ['formal/ScalarBlockEdgeBindingInduction.smt2', '.github/workflows/scalar-block-edge-binding-induction.yml', 'verification/scalar_parallel_proof_mutations.rs']
+  pull_request:
+    paths: ['formal/ScalarBlockEdgeBindingInduction.smt2', '.github/workflows/scalar-block-edge-binding-induction.yml', 'verification/scalar_parallel_proof_mutations.rs']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Replay pointwise induction and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/ScalarBlockEdgeBindingInduction.smt2)" = 17c24d0a901e5421f766680f50236d5c70e148c8
+          z3 --version
+          rustc --edition=2021 -D warnings --test verification/scalar_parallel_proof_mutations.rs -o "$RUNNER_TEMP/scalar-proof-tests"
+          "$RUNNER_TEMP/scalar-proof-tests"
+          rustc --edition=2021 -D warnings verification/scalar_parallel_proof_mutations.rs -o "$RUNNER_TEMP/scalar-proof"
+          "$RUNNER_TEMP/scalar-proof" ScalarBlockEdgeBindingInduction
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
