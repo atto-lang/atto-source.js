@@ -5,6 +5,7 @@ on:
       - 'src/program-v2.mjs'
       - 'tests/scalar-entry-counts.test.mjs'
       - 'tests/scalar-profile-relational.test.mjs'
+      - 'tests/scalar-profile-saturation-model.mjs'
       - 'tests/call-count-frame.mjs'
       - '.github/workflows/scalar-entry-counts.yml'
   workflow_dispatch:
@@ -29,5 +30,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git rev-parse HEAD 'HEAD^{tree}'
           git hash-object src/program-v2.mjs tests/scalar-entry-counts.test.mjs tests/scalar-profile-relational.test.mjs tests/call-count-frame.mjs
+      - name: Execute bounded counter saturation and rejection model
+        run: node tests/scalar-profile-saturation-model.mjs
       - name: Compile and execute actual instrumented scalar guest
         run: node --test tests/scalar-entry-counts.test.mjs tests/scalar-profile-relational.test.mjs
