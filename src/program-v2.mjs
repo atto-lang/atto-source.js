@@ -2147,6 +2147,18 @@ class Parser {
     return {kind:'closedNamedStage',input,body:validateNamedStageBody(close(body))};
   }
   primary() {
+    // Canonical prefix conditional expression; statement conditionals still
+    // belong to statementSequence. Reuse the checked lazy typed if IR and
+    // expression recursion budget. No new lowering or unchecked select.
+    if(this.eat('if')){
+      const condition=this.expression();
+      this.expect('then');
+      const yes=this.expression();
+      this.expect('else');
+      const no=this.expression();
+      this.expect('fi');
+      return {kind:'if',condition,yes,no};
+    }
     if(this.eat('copy!')||this.eat('copy!!'))return {kind:'scalarCopy',inner:this.expression(30)};
     if(this.peek().kind==='id' && this.peek().value==='spawn' && this.tokens[this.i+1]?.kind==='id')
       fail('actor spawn requires typed initialization, resource admission and runtime lowering',this.peek(),'E_SPAWN_OPTIONS_UNSUPPORTED');
