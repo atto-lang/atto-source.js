@@ -20,3 +20,15 @@ test('dynamic import refused',async()=>{let {snapshots,manifest}=make({[a]:"awai
 test('individual byte limit',async()=>{let {snapshots,manifest}=make({[a]:'//'+ 'x'.repeat(524288)},{});await assert.rejects(loadSealedModules(snapshots,manifest,[a]),/byte budget/)});
 test('aggregate byte limit',async()=>{let s={},e={};for(let i=0;i<5;i++)s[`src/m${i}.mjs`]='//'+ 'x'.repeat(450000);let {snapshots,manifest}=make(s,e);await assert.rejects(loadSealedModules(snapshots,manifest,Object.keys(s)),/byte budget/)});
 test('unexpected snapshot rejected',async()=>{let {snapshots,manifest}=f();snapshots['src/extra.mjs']=Buffer.from('');await assert.rejects(loadSealedModules(snapshots,manifest,[a,b]),/inventory mismatch/)});
+test('root inventory is captured before asynchronous linking',async()=>{
+ const {snapshots,manifest}=f();const roots=[a,b];
+ const pending=loadSealedModules(snapshots,manifest,roots);
+ roots.splice(0,2,c);
+ const n=await pending;
+ assert.deepEqual(Object.keys(n),[a,b]);assert.equal(n[a].token,n[b].token);
+});
+test('duplicate and empty root inventories rejected',async()=>{
+ const {snapshots,manifest}=f();
+ for(const roots of [[a,b,a],[],new Set([a,b]),[a,b,null]])
+   await assert.rejects(loadSealedModules(snapshots,manifest,roots),/invalid sealed root inventory/);
+});
