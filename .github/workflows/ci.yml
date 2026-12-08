@@ -88,8 +88,8 @@ jobs:
       - name: Test sealed transitive module graph prototype
         run: |
           set -euo pipefail
-          test "$(git hash-object --no-filters scripts/sealed-module-graph.mjs)" = c30c43c2a58b577eb0c6d2e3c2974ce627b7923f
-          test "$(git hash-object --no-filters verification/sealed-module-graph.test.mjs)" = 8bbcc20f271e84fb9594b41e4551098433aa8b40
+          test "$(git hash-object --no-filters scripts/sealed-module-graph.mjs)" = e340232e049060d463fa14f66254db733f1d7495
+          test "$(git hash-object --no-filters verification/sealed-module-graph.test.mjs)" = 14ae777e59b7ba2e61fb7954b488440d21522178
           node --experimental-vm-modules --test verification/sealed-module-graph.test.mjs
       - name: Execute exact shared numeric guests and trap isolation
         run: node --test tests/shared-numeric-trap-parity.test.mjs tests/float-numeric-parity.test.mjs tests/checked-quotient-parity.test.mjs tests/immutable-local-numeric-parity.test.mjs tests/current-main-numeric-integration.test.mjs
