@@ -23,7 +23,7 @@ const invalid=[
  ['wrong integer model',()=>alter(ir=>{ir.integerModel='signed-i64-wrap-provisional';})],
  ['missing modules field',()=>alter(ir=>{delete ir.modules;})],
  ['extra program property',()=>alter(ir=>{ir.execute='process.exit(1)';})],
- ['namespace dotted path',()=>alter(ir=>{ir.sourceNamespace='x.y';})],
+ ['namespace empty component',()=>alter(ir=>{ir.sourceNamespace='x..y';})],
  ['namespace invalid separator',()=>alter(ir=>{ir.sourceNamespace='x/y';})],
  ['duplicate modules',()=>alter(ir=>{ir.modules=['a','a'];})],
  ['invalid module identifier',()=>alter(ir=>{ir.modules=['a-b'];})],
@@ -43,7 +43,7 @@ const invalid=[
  ['out of range param',()=>replacement(arg(999))],
  ['negative param index',()=>replacement(arg(-1))],
  ['negative zero param index',()=>replacement(arg(-0))],
- ['unknown arithmetic opcode',()=>replacement(binary('/'))],
+ ['unknown arithmetic opcode',()=>replacement(binary('//'))],
  ['unknown exponent opcode',()=>replacement(binary('**'))],
  ['host injection opcode',()=>replacement(binary('+process.exit(1)+'))],
  ['extra arithmetic metadata',()=>replacement({...binary('+'),eval:'evil'})],
@@ -123,4 +123,19 @@ test('program-v2 traps overflow rather than wrapping',async()=>{
   const m=await import('data:text/javascript,'+encodeURIComponent(compileProgramV2(s)));
   assert.throws(()=>m.main(9223372036854775807n,1n),/ORES_I64_OVERFLOW/);
   assert.throws(()=>m.main(-9223372036854775808n,-1n),/ORES_I64_OVERFLOW/);
+});
+
+test('program-v2 dotted namespace is static metadata, not host authority',async()=>{
+  const ir=alter(v=>{v.sourceNamespace='x.y';});
+  assert.equal(validateProgramIRV2(ir).sourceNamespace,'x.y');
+  const m=await import('data:text/javascript,'+encodeURIComponent(compileProgramIRV2(ir)));
+  assert.equal(m.main(20n,22n),42n);
+});
+
+test('program-v2 checked division is an admitted integer opcode',async()=>{
+  const m=await import('data:text/javascript,'+encodeURIComponent(compileProgramIRV2(replacement(binary('/')))));
+  assert.equal(m.main(84n,2n),42n);
+  assert.equal(m.main(-7n,3n),-2n);
+  assert.throws(()=>m.main(1n,0n));
+  assert.throws(()=>m.main(-(1n<<63n),-1n));
 });
