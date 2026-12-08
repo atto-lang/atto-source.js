@@ -1,4 +1,5 @@
 import {validateProgramIRV2,PROGRAM_IR_VERSION,PROGRAM_IR_DIALECT,PROGRAM_IR_INT_MODEL} from './program-ir-v2.mjs';
+import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 /**
  * Experimental Oreslang program-to-ESM v2 slice:
  * flat runtime modules, private/public functions, qualified calls, integer matches.
@@ -222,7 +223,13 @@ function tokenize(source) {
       emit('sym',source.slice(pos,pos+2),start); advance(); advance();
     } else if (source.startsWith('->',pos) || source.startsWith('::',pos)) {
       emit('sym',source.slice(pos,pos+2),start); advance(); advance();
-    } else if ('(){}:,;+-*/%=.<>!?'.includes(c)) {
+    } else if (c==='%') {
+      fail("'%' is reserved and is not AttoLang source syntax; use Integer.rem(a, b) or Integer.mod(a, b)",start);
+    } else if (c==='^') {
+      fail(source.startsWith('^^',pos)
+        ? "'^^' is reserved and is not AttoLang source syntax; use Xor(a, b)"
+        : "'^' is reserved and is not AttoLang source syntax; use Integer.bitXor(a, b)",start);
+    } else if ('(){}[]:,;+-*/=.<>!?'.includes(c)) {
       emit('sym',c,start); advance();
     } else fail('unsupported character',start);
   }
@@ -262,7 +269,7 @@ class Parser {
   classIdentifier() {
     const t=this.peek(),value=t.value;
     if(t.kind!=='id'||!TOKEN_NAME.test(value)||CLASS_METHOD_RESERVED.has(value)||
-       value==='Option'||value==='Result')
+       value==='Option'||value==='Result'||value==='Integer')
       fail('invalid or reserved class/member identifier '+value,t);
     this.i++;return value;
   }
@@ -298,6 +305,19 @@ class Parser {
     }
     return args;
   }
+  // Accept both legacy `int value` and canonical AttoLang `value: int`.
+  // The decision is token-based, not a text rewrite, so comments and typed
+  // compound values cannot change parameter binding or evaluation order.
+  typedParameter(readName) {
+    if (this.peek().kind==='id' && this.tokens[this.i+1]?.value===':') {
+      const name=readName();this.expect(':');
+      if (['int','bool','Symbol','Option','Result'].includes(name))
+        fail('type keyword cannot be a name-first parameter',this.peek());
+      return {name,type:this.valueType()};
+    }
+    const type=this.valueType(),name=readName();
+    return {name,type};
+  }
   valueType() {
     if(this.eat('int'))return 'int';
     if(this.eat('bool'))return 'bool';
@@ -332,8 +352,7 @@ class Parser {
       if(!this.eat(')')){
         do {
           if(params.length>=32)fail('method arity budget',this.peek());
-          const type=this.valueType();
-          const param=this.classIdentifier();
+          const {type,name:param}=this.typedParameter(()=>this.classIdentifier());
           if(param==='self'||params.includes(param))fail('duplicate or reserved method parameter '+param,this.peek());
           params.push(param);paramTypes.push(type);
         } while(this.eat(','));
@@ -350,13 +369,16 @@ class Parser {
       const terminator=braced?'}':'end';
       let body=null;
       if(returnType==='void'){
-        if(this.eat('return'))this.expect(';');
+        if(this.eat('return')){
+          if(this.peek().value!==';')fail('RETURN_VOID_VALUE: void method cannot return a value',this.peek());
+          this.expect(';');
+        }
         if(this.peek().value!==terminator)
           fail('void method body unsupported in convergence slice',this.peek());
       }else{
         const statements=this.statementSequence([terminator]);
         body=this.lowerStatements(statements,null);
-        if(!body)fail('method requires a return on every path',this.peek());
+        if(!body)fail('RETURN_EXPLICIT_REQUIRED: method requires a return on every path',this.peek());
         this.checkExpandedBudget(body);
       }
       this.expect(terminator);
@@ -390,9 +412,8 @@ class Parser {
     if(!this.eat(')')){
       do{
         if(params.length>=128)fail('generator parameter limit',this.peek());
-        const type=this.valueType();
+        const {type,name:param}=this.typedParameter(()=>this.generatorIdentifier());
         if(type!=='int')fail('sync generator v1 currently supports int parameters only',this.peek());
-        const param=this.generatorIdentifier();
         if(params.includes(param))fail('duplicate generator parameter '+param);
         params.push(param);paramTypes.push(type);
       }while(this.eat(','));
@@ -433,31 +454,45 @@ class Parser {
     // The program-v2 ESM slice has no once-only, reachability-scoped
     // startup state machine. Never emit init as a normal callable/export.
     if(name==='init')fail('init lifecycle requires once-only reachable initialization lowering',start);
+    // Xor(a, b) is a builtin; a user function could never be called by that name.
+    if(name==='Xor')fail("'Xor' is a reserved builtin name",start);
     this.expect('(');
     const params = [], paramTypes = [];
     if (!this.eat(')')) {
       do {
         if (params.length >= 128) fail('parameter limit',this.peek());
-        const type=this.valueType();
-        const p = this.name();
+        const {type,name:p}=this.typedParameter(()=>this.name());
         if (params.includes(p)) fail('duplicate parameter ' + p);
         params.push(p); paramTypes.push(type);
       } while(this.eat(','));
       this.expect(')');
     }
-    // Bound source-level control flow to total-returning integer functions.
-    // This is a freestanding core slice, not generic statement lowering.
+    // Bound source-level control flow to explicitly returning value functions;
+    // pure void functions may fall through. No general effect lowering yet.
     const arrow=this.eat('->');
     if(!arrow)this.expect(':');
-    const returnType=this.valueType();
+    const returnType=this.eat('void')?'void':this.valueType();
     const braced=this.eat('{');
     if(!braced&&!arrow)fail('expected { for colon function body',this.peek());
     if(!braced){if(!this.eat('as'))this.eat('::');}
-    const statements=this.statementSequence([braced?'}':'end']);
-    this.expect(braced?'}':'end');
-    const body=this.lowerStatements(statements,null);
-    if(!body)fail('int function requires a return on every path');
-    this.checkExpandedBudget(body);
+    const terminator=braced?'}':'end';
+    let body=null;
+    if(returnType==='void'){
+      // Program-v2 has no general statement/effect lowering yet. Match the
+      // existing pure-void class-method subset without fabricating a value.
+      if(this.eat('return')){
+        if(this.peek().value!==';')fail('RETURN_VOID_VALUE: void function cannot return a value',this.peek());
+        this.expect(';');
+      }
+      if(this.peek().value!==terminator)
+        fail('void function effects require checked statement lowering',this.peek());
+    }else{
+      const statements=this.statementSequence([terminator]);
+      body=this.lowerStatements(statements,null);
+      if(!body)fail('RETURN_EXPLICIT_REQUIRED: int function requires a return on every path');
+      this.checkExpandedBudget(body);
+    }
+    this.expect(terminator);
     // Exporting a routine as a module object property would make a
     // direct-call-only routine first class. Leave this for runtime/ABI design.
     if (pub && kind === 'routine') fail('public routine cannot be exported');
@@ -475,6 +510,8 @@ class Parser {
     while(this.peek().kind!=='eof'&&!terminators.includes(this.peek().value)) {
       if(++this.statementNodes>MAX_TOKENS)fail('statement budget exceeded',this.peek());
       if(this.eat('return')) {
+        if(this.peek().value===';')
+          fail('RETURN_VALUE_REQUIRED: nonvoid return requires a value',this.peek());
         const body=this.expression();
         this.expect(';');
         statements.push({kind:'return',body});
@@ -509,7 +546,7 @@ class Parser {
       else {
         const yes=this.lowerStatements(stmt.yes,result);
         const no=this.lowerStatements(stmt.no,result);
-        if(!yes||!no)fail('int function requires return on every if branch');
+        if(!yes||!no)fail('RETURN_EXPLICIT_REQUIRED: int function requires return on every if branch');
         result={kind:'if',condition:stmt.condition,yes,no};
       }
     }
@@ -550,6 +587,18 @@ class Parser {
     }
     size(root);
   }
+  exportDeclaration() {
+    this.expect('export');this.expect('pub');
+    let visibility='public';
+    if(this.eat('[')) {
+      this.expect('pkg');this.expect(']');visibility='package';
+    }
+    let kind=null;
+    if(this.eat('class'))kind='class';
+    else if(this.eat('fnc'))kind='fnc';
+    const name=this.name();this.expect(';');
+    return {name,kind,visibility};
+  }
   parse() {
     // Oreslang's flat source namespace is compile-time package metadata,
     // not a runtime module/object. It must occur only once at file start.
@@ -559,7 +608,13 @@ class Parser {
       this.expect(';');
     }
     const modules=[],functions=[],generators=[],classes=[],usedModules=new Set(),usedClasses=new Set();
+    const exportDeclarations=[];
     while(this.peek().kind!=='eof'){
+      if(this.peek().value==='export') {
+        if(exportDeclarations.length>=1024)fail('file export budget exceeded',this.peek());
+        exportDeclarations.push(this.exportDeclaration());
+        continue;
+      }
       if(this.peek().value==='import'){
         const next=this.tokens[this.i+1]?.value;
         fail(next==='namespace'
@@ -591,7 +646,7 @@ class Parser {
         }
         if(declarationPub)fail('public define is only supported for classes/functions in program-v2',this.peek());
         this.expect('module');const name=this.name();
-        if(name==='Option'||name==='Result'||name==='Symbol')
+        if(name==='Option'||name==='Result'||name==='Symbol'||name==='Integer')
           fail('reserved portable intrinsic module name '+name);
         if(usedModules.has(name)||usedClasses.has(name))fail('duplicate module/class name '+name);
         usedModules.add(name);this.eat('as');modules.push(name);
@@ -610,7 +665,7 @@ class Parser {
       }
     }
     if(!functions.length&&!generators.length&&!modules.length&&!classes.length)fail('empty program');
-    return {namespace,modules,functions,generators,classes};
+    return {namespace,modules,functions,generators,classes,exportDeclarations};
   }
   integer(negative = false) {
     const token=this.peek();
@@ -639,7 +694,7 @@ class Parser {
         // lazy conditionals, never JS truthiness or eager bitwise operators.
         const compare=['<','>','<=','>=','==','!=','eq','neq'].includes(op);
         const logical=op==='and'||op==='or';
-        const prec=op==='*'||op==='%'?20:op==='+'||op==='-'?10:
+        const prec=op==='*'?20:op==='+'||op==='-'?10:
           compare?5:op==='and'?4:op==='or'?3:-1;
         if (prec < min) break;
         this.i++;
@@ -697,6 +752,21 @@ class Parser {
       return {kind:'variable', name:first};
     }
     const args=this.argumentsAfterOpen();
+    // Named integer operations replace the reserved %, ^ and ^^ operators.
+    // The binary ops below are internal IR names, never source syntax.
+    if(qualifier==='Integer'){
+      const ops={rem:'%',mod:'mod',bitXor:'^'};
+      if(!Object.hasOwn(ops,symbol))fail('Integer.'+symbol+' is unsupported; use Integer.rem, Integer.mod or Integer.bitXor',token);
+      if(args.length!==2)fail('Integer.'+symbol+' requires two arguments',token);
+      if(args.some(a=>a.name!==null))fail('Integer.'+symbol+' takes positional arguments',token);
+      return {kind:'binary',op:ops[symbol],left:args[0].expr,right:args[1].expr};
+    }
+    // Xor(a, b) evaluates a, then b exactly once on either branch.
+    if(qualifier===null&&symbol==='Xor'){
+      if(args.length!==2)fail('Xor requires two arguments',token);
+      if(args.some(a=>a.name!==null))fail('Xor takes positional arguments',token);
+      return {kind:'if',condition:args[0].expr,yes:{kind:'not',inner:args[1].expr},no:args[1].expr};
+    }
     // Canonical Oreslang constructors also work as pure aliases for the
     // same statically checked intrinsics; don't introduce any new host API.
     if(qualifier===null){
@@ -777,7 +847,24 @@ class Parser {
   }
 }
 function resolveProgram(parsed) {
-  const {modules,functions,generators=[],classes=[]}=parsed;
+  const {modules,functions,generators=[],classes=[],exportDeclarations=[]}=parsed;
+  const seenExportNames=new Set();
+  for(const entry of exportDeclarations) {
+    if(seenExportNames.has(entry.name))fail('duplicate export '+entry.name);
+    seenExportNames.add(entry.name);
+    const targetClasses=classes.filter(c=>c.name===entry.name);
+    const targetFns=functions.filter(f=>f.module===null&&f.name===entry.name);
+    if(!targetClasses.length&&!targetFns.length)fail('unknown export '+entry.name);
+    if(targetClasses.length&&targetFns.length)fail('ambiguous export '+entry.name);
+    const kind=targetClasses.length?'class':'fnc';
+    if(entry.kind!==null&&entry.kind!==kind)fail('export kind mismatch '+entry.name);
+    const targets=targetClasses.length?targetClasses:targetFns;
+    if(entry.visibility==='package'&&targets.some(t=>t.pub))
+      fail('package export conflicts with public declaration '+entry.name);
+    if(kind==='fnc'&&targets.some(t=>t.kind==='routine')&&entry.visibility==='public')
+      fail('routine is not a public exported fnc '+entry.name);
+    if(entry.visibility==='public')targets.forEach(t=>{t.pub=true;});
+  }
   const slots=new Map(),exports=new Set(),symbolKinds=new Map(),classByName=new Map();
   const classTables=classes.map((cls,classIndex)=>{
     if(classByName.has(cls.name))fail('duplicate class '+cls.name);
@@ -987,7 +1074,7 @@ function resolveProgram(parsed) {
       default: fail('unsupported expression node');
     }
   }
-  const resolved=functions.map(fn=>({...fn,body:resolve(fn.body,fn)}));
+  const resolved=functions.map(fn=>({...fn,body:fn.body===null?null:resolve(fn.body,fn)}));
   const resolvedGenerators=generators.map(gen=>({
     ...gen,yields:gen.yields.map(expr=>resolve(expr,gen))
   }));
@@ -1002,6 +1089,7 @@ function resolveProgram(parsed) {
   }));
   const graph=resolved.map(()=>new Set());
   function inspect(expr,owner) {
+    if(expr===null)return; // Pure void bodies contain no calls or effects.
     if(expr.kind==='call'||expr.kind==='namedCall') {
       graph[owner].add(expr.target);expr.args.forEach(a=>inspect(a,owner));
     } else if(expr.kind==='methodCall'||expr.kind==='namedMethodCall') {
@@ -1029,6 +1117,10 @@ function resolveProgram(parsed) {
   resolved.forEach((_,i)=>visit(i));
   return {
     sourceNamespace:parsed.namespace,modules,functions:resolved,
+    ...(exportDeclarations.length?{fileExports:exportDeclarations.map(e=>({
+      name:e.name,kind:e.kind??(classes.some(c=>c.name===e.name)?'class':'fnc'),
+      visibility:e.visibility
+    }))}:{}),
     ...(resolvedGenerators.length?{generators:resolvedGenerators}:{}),
     ...(resolvedClasses.length?{classes:resolvedClasses}:{})
   };
@@ -1056,6 +1148,8 @@ function emitProgram(program) {
       case 'not':return '!('+emitExpr(expr.inner,depth+1)+')';
       case 'binary':
         if(expr.op==='%')return '_rem(('+emitExpr(expr.left,depth+1)+'),('+emitExpr(expr.right,depth+1)+'))';
+        // Inline so programs without Integer.mod keep byte-identical output.
+        if(expr.op==='mod')return '((a,b)=>{const r=_rem(a,b);return r<0n?_check(b>0n?r+b:r-b):r;})(('+emitExpr(expr.left,depth+1)+'),('+emitExpr(expr.right,depth+1)+'))';
         return '_check(('+emitExpr(expr.left,depth+1)+')'+expr.op+'('+emitExpr(expr.right,depth+1)+'))';
       case 'compare':return '(('+emitExpr(expr.left,depth+1)+')'+expr.op+'('+emitExpr(expr.right,depth+1)+'))';
       case 'symbolCompare': {
@@ -1132,6 +1226,7 @@ function emitProgram(program) {
      classMethods.some(method=>method.returnType==='bool'||method.paramTypes.includes('bool')))
     out.push('function _checkbool(v){if(typeof v!=="boolean")throw new TypeError("Oreslang bool required");return v;}');
   function usesSymbol(expr) {
+    if(expr===null)return false;
     switch(expr.kind) {
       case 'symbol':return true;
       case 'newClass':return false;
@@ -1168,6 +1263,7 @@ function emitProgram(program) {
   // without appearing in its public signature. Include helpers based on
   // both typed signatures and the entire already-validated expression DAG.
   function usesPortableRuntime(expr) {
+    if(expr===null)return false;
     switch(expr.kind) {
       case 'intrinsic':return true;
       case 'newClass':return false;
@@ -1264,7 +1360,7 @@ function emitProgram(program) {
       if(!check)fail('unsupported portable parameter type');
       out.push(check+'('+p+');');
     });
-    out.push('return '+emitExpr(fn.body)+';','}');
+    out.push(fn.returnType==='void'?'return;':'return '+emitExpr(fn.body)+';','}');
   });
   let dispatcherNumber=0;
   function publicCallableGroups(module) {
@@ -1313,6 +1409,7 @@ function emitProgram(program) {
 }
 export function compileToProgramIRV2(source) {
   const tokens=tokenize(source);
+  rejectExecutionDomains(tokens,fail);
   rejectUnsupportedStaticSelect(tokens);
   const program=resolveProgram(new Parser(tokens).parse());
   return validateProgramIRV2({
@@ -1330,5 +1427,41 @@ export function compileProgramV2(source) {
 }
 export function checkProgramV2(source) {
   compileProgramV2(source);
+  return true;
+}
+
+// The Java canonical AttoLang scalar-v1 source contract removes remainder
+// and does not include JS program-v2's experimental bool, ADT or match forms.
+// Keep this an explicit profile rather than silently changing legacy .ores
+// syntax or treating a broader JS-only feature as verified Java/LLVM parity.
+export function compileAttoScalarV1(source) {
+  const ir=compileToProgramIRV2(source);
+  if(ir.sourceNamespace!==null||ir.modules.length||
+     (ir.classes?.length??0)||(ir.generators?.length??0))
+    fail('AttoLang scalar-v1 admits only root integer functions');
+  const visit=expr=>{
+    switch(expr.kind){
+      case 'int':case 'param':return;
+      case 'neg':return visit(expr.inner);
+      case 'binary':
+        if(!['+','-','*'].includes(expr.op))
+          fail('AttoLang scalar-v1 removed or unsupported operator '+expr.op);
+        visit(expr.left);visit(expr.right);return;
+      case 'call':
+        for(const arg of expr.args)visit(arg);
+        return;
+      default:fail('AttoLang scalar-v1 expression not yet supported: '+expr.kind);
+    }
+  };
+  for(const fn of ir.functions){
+    if(fn.kind!=='fnc'||(fn.returnType??'int')!=='int'||
+       (fn.paramTypes??fn.params.map(()=>'int')).some(t=>t!=='int'))
+      fail('AttoLang scalar-v1 admits only int fnc signatures');
+    visit(fn.body);
+  }
+  return compileProgramIRV2(ir);
+}
+export function checkAttoScalarV1(source) {
+  compileAttoScalarV1(source);
   return true;
 }
