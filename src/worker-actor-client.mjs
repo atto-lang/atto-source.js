@@ -214,9 +214,15 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
         if (!entry || closed) return;
         // Mark the delivery at the transport call boundary, not after return:
         // synchronous custom transports may legitimately reply from postMessage.
-        entry.posted=true;
-        try {worker.postMessage({protocol:PROTOCOL,kind:'deliver',id,reply,value:snapshot});}
-        catch (error) {release(id);reject(error);}
+        try {
+          // Resolve an accessor-backed transport method before granting receipt
+          // authority. Its getter can synchronously emit a premature response.
+          const publish=worker.postMessage;
+          if (typeof publish !== 'function') throw new TypeError('invalid Worker postMessage');
+          if (closed || pending.get(id)!==entry) return;
+          entry.posted=true;
+          Reflect.apply(publish,worker,[{protocol:PROTOCOL,kind:'deliver',id,reply,value:snapshot}]);
+        } catch (error) {release(id);reject(error);}
       },reject);
     });
     return Object.freeze({accepted:true,completion});

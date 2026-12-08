@@ -50,3 +50,16 @@ test('transport throw returns credit without settling a sibling',async()=>{
   w.frame('result',{id:1,ok:true,value:42});assert.equal(await first,42);
   assert.equal(a.pendingBytes,0);await a.close();
 });
+
+test('transport method getter cannot settle before publication authority',async()=>{
+  const w=new Stub(),a=make(w);w.frame('ready');await a.ready;
+  const send=w.postMessage;
+  Object.defineProperty(w,'postMessage',{get(){
+    w.frame('result',{id:1,ok:true,value:42});
+    return send;
+  }});
+  await assert.rejects(a.request('payload'),/actor result before delivery/);
+  assert.equal(a.pending,0);assert.equal(a.pendingBytes,0);
+  assert.equal(w.sent.filter(f=>f.kind==='deliver').length,0);
+  assert.equal(w.terminated,1);await a.close();
+});
