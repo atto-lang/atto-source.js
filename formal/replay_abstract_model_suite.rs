@@ -1,4 +1,4 @@
-//! Shared, fail-closed replay for eleven unchanged abstract conformance models.
+//! Shared, fail-closed replay for twelve unchanged abstract conformance models.
 use std::{fs, io::Write, process::{Command, Stdio}};
 struct Mutation { name: &'static str, old: &'static str, new: &'static str, queries: &'static [usize] }
 struct Spec { key: &'static str, model: &'static str, hash: &'static str, expected: &'static [&'static str], first_only: bool, mutations: &'static [Mutation] }
@@ -66,6 +66,16 @@ const SPECS: &[Spec] = &[
         Mutation { name: "rank_ignores_return", old: "(p s) (ite (returned s) 0 1)))", new: "(p s)))", queries: &[3] },
         Mutation { name: "physical_ignores_peer", old: "(define-fun physical ((s S)) Bool (= (+ (q s) (r s) (d s) (o s) (w s) (p s)) 0))", new: "(define-fun physical ((s S)) Bool (= (+ (q s) (r s) (d s) (w s) (p s)) 0))", queries: &[4] },
         Mutation { name: "choose_exit_before_abandon", old: "(ite (> (p s) 0) (abandon s)", new: "(ite (> (p s) 0) (exit s)", queries: &[8] },
+    ] },
+    Spec { key: "receipt-identity", model: "formal/MultiPoolReceiptIdentityProduct.smt2", hash: "bcb10c1c55e2162cd76803ebf2e4b8cb8a40fa6f", expected: &["unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat", "sat", "sat", "sat"], first_only: false, mutations: &[
+        Mutation { name: "ignore_ledger", old: "(and a (= l tl) (= s ts) (= g tg))", new: "(and a (= s ts) (= g tg))", queries: &[1, 2, 9] },
+        Mutation { name: "ignore_slot", old: "(and a (= l tl) (= s ts) (= g tg))", new: "(and a (= l tl) (= g tg))", queries: &[1, 3, 9] },
+        Mutation { name: "ignore_generation", old: "(and a (= l tl) (= s ts) (= g tg))", new: "(and a (= l tl) (= s ts))", queries: &[4, 10] },
+        Mutation { name: "ignore_active", old: "(and a (= l tl) (= s ts) (= g tg))", new: "(and (= l tl) (= s ts) (= g tg))", queries: &[5] },
+        Mutation { name: "no_generation_advance", old: "(ite ok (bvadd g one) g)", new: "g", queries: &[7, 10] },
+        Mutation { name: "update_on_denial", old: "(ite ok (bvadd g one) g)", new: "(bvadd g one)", queries: &[8, 9] },
+        Mutation { name: "reserve_exhausted", old: "(and (not a) (distinct g maxgen))", new: "(not a)", queries: &[11] },
+        Mutation { name: "retain_active", old: "(and a (not ok))", new: "a", queries: &[12] },
     ] },
 ];
 fn rows<'a>(out: &'a [u8], err: &[u8], ok: bool) -> Result<Vec<&'a str>, &'static str> {
@@ -145,8 +155,8 @@ mod tests {
         assert!(change("a","","b",false).is_err());
     }
     #[test] fn census() {
-        assert_eq!(SPECS.len(),11);
-        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),60);
+        assert_eq!(SPECS.len(),12);
+        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),68);
         for s in SPECS { for m in s.mutations { for &n in m.queries { assert_eq!(s.expected[n-1],"unsat"); } } }
     }
 }
