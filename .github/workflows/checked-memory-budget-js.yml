@@ -1,0 +1,24 @@
+name: checked-memory-budget-js (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/checked-memory-budget-v1.mjs'
+      - '.github/workflows/checked-memory-budget-js.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute host reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node verification/checked-memory-budget-v1.mjs | grep -Fx '{"cases":269434,"controls":28,"cycles":1000000}'
