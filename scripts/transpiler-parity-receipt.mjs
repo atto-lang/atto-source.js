@@ -130,7 +130,7 @@ const INPUTS=Object.freeze([
   "tests/transpiler-parity-candidates.test.mjs",
   "tests/transpiler-receipt-security.test.mjs"
 ]);
-const LOADER_SHA='c30c43c2a58b577eb0c6d2e3c2974ce627b7923f';
+const LOADER_SHA='e340232e049060d463fa14f66254db733f1d7495';
 const sha256 = input=>createHash('sha256').update(input).digest('hex');
 const verifiedModuleUrl = bytes => 'data:text/javascript;base64,'+bytes.toString('base64');
 

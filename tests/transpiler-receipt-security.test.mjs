@@ -209,3 +209,19 @@ test('transitive leaf substitution is rejected before evaluation', {skip:!suppor
     await assert.rejects(access(join(dir,'UNAPPROVED_LEAF_EXECUTED')));
   }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test('committed unapproved loader substitution is rejected before evaluation', {skip:!supported},async()=>{
+  const dir=await fixture();
+  try {
+    const path=join(dir,'scripts/sealed-module-graph.mjs');
+    await writeFile(path,(await readFile(path,'utf8'))+
+      "\nimport {writeFileSync} from 'node:fs';\nwriteFileSync('UNAPPROVED_LOADER_EXECUTED','bad');\n");
+    git(dir,'add','--','scripts/sealed-module-graph.mjs');
+    git(dir,'-c','user.name=JS Receipt Test','-c','user.email=receipt@example.invalid',
+        'commit','-qm','unapproved loader negative fixture');
+    const r=receipt(dir);
+    assert.notEqual(r.status,0);
+    assert.match(r.stderr,/approved dependency graph loader mismatch/);
+    await assert.rejects(access(join(dir,'UNAPPROVED_LOADER_EXECUTED')));
+  }finally{await rm(dir,{recursive:true,force:true});}
+});
