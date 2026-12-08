@@ -20,7 +20,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/checked-atomic-i64-cell-v1.mjs)" = 0b7512f3f06b02b259bdda488ce6d80ddb2f9678
+          test "$(git hash-object src/checked-atomic-i64-cell-v1.mjs)" = a242c5b16c449bb26492acd57368267306adb210
+          test "$(git hash-object tests/checked-atomic-publication.mjs)" = 5ca1837a209356a867cb7ff93b57a4c8dd2efb7f
           for mode in normal jitless; do
             args=()
             if [ "$mode" = jitless ]; then args+=(--jitless); fi
