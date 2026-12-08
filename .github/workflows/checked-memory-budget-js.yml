@@ -19,6 +19,6 @@ jobs:
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          set -eu
+          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           node verification/checked-memory-budget-v1.mjs | grep -Fx '{"cases":269434,"controls":28,"cycles":1000000}'
