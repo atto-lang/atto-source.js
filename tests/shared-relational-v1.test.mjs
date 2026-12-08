@@ -9,9 +9,11 @@ import {compileProgramV2,compileToProgramIRV2,compileProgramIRV2} from '../src/p
 const pins={
   "query_bounds": "63d1c659e49967777fc6ff0240699d4c6fabf578",
   "query_truth": "f9259c61f9197140144c6b56bd97613ff06ae1af",
-  "query_range": "fc7ba6d56993570295563d22d3ba428ed8447146"
+  "query_range": "fc7ba6d56993570295563d22d3ba428ed8447146",
+  "query_key": "9598b3416812fba835632dc1bc9f01e4437d48c1",
+  "query_index": "b56cb7b9ec0e2119945c73fcecbcff352635cc52"
 };
-const sourceHead='36543432cb3f960429e2840ca54bba72ac114b09';
+const sourceHead='de8daed8d714fd54081a16e9bd8748d59bd47264';
 const sources=Object.fromEntries(Object.entries(pins).map(([name,sha])=>{
  const bytes=readFileSync(new URL('./fixtures/shared-relational-v1/'+name+'.atto',import.meta.url));
  const actual=createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
@@ -72,4 +74,33 @@ test('compiler rejects bad typed calls and arrowless function declaration',()=>{
   sources.query_truth+'\npub fnc bad() -> int {return query_truth_and(0);}',
   'pub fnc bad() int {return 0;}'
  ])assert.throws(()=>compileProgramV2(bad));
+});
+
+test('exact composite key comparator executes signed lexicographic order',async()=>{
+ const q=await compileExact('query_key'),domain=[min,-1n,0n,1n,max],keys=[];
+ for(const a of domain)for(const b of domain)for(const c of domain)keys.push([a,b,c]);
+ let pairs=0;
+ for(let i=0;i<keys.length;i++)for(let j=0;j<keys.length;j++){
+  assert.equal(q.query_key_less(...keys[i],...keys[j]),i<j);
+  assert.equal(q.query_key_equal(...keys[i],...keys[j]),i===j);
+  pairs++;
+ }
+ assert.equal(pairs,15625);
+ assert.throws(()=>q.query_key_less(min,0n,0n,max+1n,0n,0n));
+});
+test('exact index admission guards compile and preserve exclusive cursor end',async()=>{
+ const q=await compileExact('query_index');let comparisons=0;
+ for(const a of values)for(const b of values)for(const c of values){
+  assert.equal(q.query_index_insert_valid(a,b,c),0n<=c&&c<=b&&b<a);
+  assert.equal(q.query_index_erase_valid(a,b,c),0n<=c&&c<b&&b<=a);
+  assert.equal(q.query_index_cursor_valid(a,b,c),0n<=b&&b<=c&&c<=a);
+  assert.equal(q.query_index_cursor_next_valid(a,b,c),0n<=b&&b<c&&c<=a);
+  comparisons+=4;
+ }
+ assert.equal(comparisons,2916);
+ for(const bad of [
+  sources.query_index+'\npub fnc bad() -> bool {return query_index_insert_valid(true,0,0);}',
+  sources.query_key+'\npub fnc bad() -> bool {return query_key_less(0,0,0,0,0);}'
+ ])assert.throws(()=>compileProgramV2(bad));
+ assert.throws(()=>q.query_index_insert_valid(max+1n,0n,0n));
 });
