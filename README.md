@@ -8,9 +8,15 @@ JavaScript compilation backend and runtime compatibility layer for AttoLang.
 
 This is the canonical [AttoLang backend repository](https://github.com/atto-lang/atto-source.js). Use `.atto` for portable AttoLang source and update local remotes to `https://github.com/atto-lang/atto-source.js.git`; do not use historical repository links or naming in new examples.
 
+AttoLang (formerly Oreslang / ores-lang) uses `atto` as the canonical developer CLI and `attoc` as the compiler CLI where implemented. These are naming targets, not a claim that this backend installs both commands. Preserve historical executable, fixture and ABI identifiers until compatible replacements are independently tested. Record exact source head, actual executable names, help/version support, valid and invalid `.atto` inputs, and alias equivalence before certifying CLI parity.
+
 - **Normative grammar and semantics:** [atto-spec](https://github.com/atto-lang/atto-spec). Check the current versioned contracts for ownership operations (`borrow!`, `take!`, `share!`, `copy!`, `copy!!`), implicit argument borrowing, `lt!` binders, `eq`/`neq` value equality, `susp` effects and file/module `define const`. These are *specification targets*, not claims of executable support in this backend.
 - **Positive and negative guest execution evidence:** [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [atto-compilers-parity-testing](https://github.com/atto-lang/atto-compilers-parity-testing). Report `passed`, `failed`, `unsupported` or `not executed`, and pin exact compiler, source tree, target and toolchain.
 - **Portable shared sources and target constraints:** [atto-common-source](https://github.com/atto-lang/atto-common-source) and [atto-target-profiles](https://github.com/atto-lang/atto-target-profiles). Keep backend-specific gaps explicit, and do not infer guest parity from host tests or zero-step CI runs.
+
+### JavaScript compiler entry points (candidate)
+
+The package declares `attoc-js` as a backend-qualified AttoLang compiler alias for the same entry file as historical `oreslang-jsc`. This is not a separate compiler, does not change the existing option parser, and does not reserve the generic `attoc` command for this backend. Legacy usage diagnostics may still contain the historical executable spelling. Installation and executable parity require the alias regression suite; help/version remain unsupported in this entry point unless independently implemented.
 
 ## Scope
 
@@ -73,3 +79,42 @@ Rust/Wasm compiled guest conformance. Web/Node Workers do **not** securely
 sandbox arbitrary JavaScript within the same origin. Do not run untrusted
 tenants through this JS backend. Use `npm test` with Node 22+ for its focused
 host tests, and report separate browser/compiler/guest validation evidence.
+
+## Narrow inline `sync task` preview (trusted JS only)
+
+The checked-i64 browser-worker subset admits pure, nonsuspending
+`sync task<int> { return expression; }` and inferred
+`sync task { return expression; }` expressions, including nesting.
+Empty `sync task {}` has a `void` result and must use
+`do sync task {};` when its value is discarded. The **only** permitted
+payload for `do sync task` is `void`: the explicit
+`do sync task<void> { return; };` and inferred-void
+`do sync task { return; };` are accepted, but `do sync task<int>`
+or `do sync task { return 42; }` reject with `E_TASK_RETURN_TYPE`.
+A bare `sync task {}` statement is rejected with
+`E_SYNTAX`. To produce a value, consume
+`sync task<int> { return expression; }` as an expression instead. Every supported inline body executes immediately on the caller's
+logical execution path, without a child Future, TaskId, worker dispatch,
+or new cancellation target. Checked-i64 panics in discarded expressions
+are still observed. There is no host-JavaScript passthrough.
+
+This is **not** a general Task implementation. Task spawning, `await task`,
+suspension inside inline bodies, captures, `using`/`defer`, locks,
+cancellation safepoints and arbitrary side effects remain unsupported and
+fail closed before generating a guest module. Web Workers are not a secure
+TenantVM. See `tests/sync-task-inline.test.mjs` and the normative target in
+atto-spec #129; host tests alone do not certify cross-backend conformance.
+
+The inline-task scanner checks the significant decimal digits against the
+signed-i64 bounds **before** invoking BigInt, including negative-minimum
+literals with long leading-zero padding. Source bytes, token count, expression
+nesting, and task count are bounded. This admission check does not implement
+cancellation or make JavaScript Workers into a secure TenantVM.
+
+## Static core import aliases
+
+The opt-in `--core-linked` profile supports canonical `atto.core/numeric` and `atto.core/numeric.atto` source imports as well as legacy `core` / `std/core`. It reuses the closed-world linker and requires explicit trusted source bytes. See [static linking](docs/JS_STATIC_CORE_LINK.md).
+
+### Checked scalar compatibility API
+
+The `./atto-scalar-v1` package entrypoint exposes `compileToAttoScalarIRV1`, `compileAttoScalarV1` and `checkAttoScalarV1`. These use the production checked scalar admission path; no separate lexer or unchecked fallback. Run `npm run test:atto-scalar-v1` for the portable arithmetic and bounded signed-i64 oracle corpus.

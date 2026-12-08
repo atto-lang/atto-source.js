@@ -8,9 +8,14 @@ const errorText = error => {
 };
 const DEFAULT_MAX_PENDING_BYTES=32*1024*1024;
 const MAX_CONFIGURED_PENDING_BYTES=256*1024*1024;
+// Single Worker per actor: fail closed on unsupported scheduling authority.
 const UNSUPPORTED_PLACEMENT_KEYS = Object.freeze([
   'placement','cpuAffinity','maxParallelTurns',
-  'accelerator','gpuDeviceId','maxGpuInFlight'
+  'accelerator','gpuDeviceId','maxGpuInFlight',
+  'maxParallelism','max_parallelism','minParallelism','min_parallelism',
+  'poolSize','pool_size','pool','threadPool','threadPolicy',
+  'affinity','threadAffinity','pinnedWorker','dedicatedWorker',
+  'schedule','actor_schedule','actorSchedule'
 ]);
 
 export function rejectUnsupportedWorkerPlacement(options) {
@@ -19,7 +24,9 @@ export function rejectUnsupportedWorkerPlacement(options) {
   for (const key of UNSUPPORTED_PLACEMENT_KEYS) {
     if (Object.prototype.hasOwnProperty.call(options,key)) {
       throw new TypeError(
-        'JavaScript Worker backend cannot guarantee CPU/GPU placement: ' + key);
+        (['placement','cpuAffinity','maxParallelTurns','accelerator','gpuDeviceId','maxGpuInFlight'].includes(key)
+          ? 'JavaScript Worker backend cannot guarantee CPU/GPU placement: '
+          : 'JavaScript Worker backend cannot guarantee elastic actor scheduling: ') + key);
     }
   }
 }
@@ -88,6 +95,7 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
     }
     if (kind === 'ready') {
       if (ready) {shutdown(new Error('duplicate actor ready'));void terminateWorker();return;}
+      if(closed)return;
       ready = true; readyResolve();
     } else if (kind === 'fatal') {
       shutdown(new Error('actor startup/protocol failure: ' + errorText(frame.error)));
@@ -111,6 +119,7 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
           failProtocol('invalid actor response payload');
           return;
         }
+        if(closed||pending.get(id)!==entry)return;
         release(id);
         entry.resolve(snapshot);
       } else if (ok === false) {
@@ -119,6 +128,7 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
         // outstanding promise, including this one. Releasing first would
         // orphan the promise because shutdown no longer finds its entry.
         const reason=errorText(frame.error);
+        if(closed||pending.get(id)!==entry)return;
         release(id);
         entry.reject(new Error('actor delivery failed: '+reason));
       } else {
@@ -126,32 +136,44 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
       }
     }
   }
-  // A custom Worker adapter or test transport may deliver accessor-backed
-  // frames rather than structured-cloned records. An event callback must
-  // never throw before revoking outstanding message reservations.
-  function guardedOnFrame(frame) {
-    try {onFrame(frame);} catch {failProtocol('invalid actor frame');}
+  // Real Workers deliver events asynchronously, but injected/custom transports
+  // may synchronously reenter a callback through accessor-backed frame data
+  // or error messages. Do not let a nested reply settle a receipt before the
+  // enclosing failed frame has been adjudicated.
+  let dispatchingHostEvent = false;
+  function dispatchHostEvent(action) {
+    if (dispatchingHostEvent) {
+      failProtocol('reentrant actor event');
+      return;
+    }
+    dispatchingHostEvent = true;
+    try {action();}
+    catch {failProtocol('invalid actor frame');}
+    finally {dispatchingHostEvent = false;}
   }
   if (typeof worker.addEventListener === 'function') {
-    worker.addEventListener('message', e => {
-      try {guardedOnFrame(e.data);} catch {failProtocol('invalid actor frame');}
-    });
-    worker.addEventListener('error', () => {
-      shutdown(new Error('worker execution failure'));void terminateWorker();
-    });
-    worker.addEventListener('messageerror', () => {
-      shutdown(new Error('worker message decoding failure'));void terminateWorker();
-    });
-  } else if (typeof worker.on === 'function') {
-    worker.on('message', guardedOnFrame);
-    worker.on('error', err => {
-      shutdown(new Error('worker execution failure: ' + errorText(err)));
+    worker.addEventListener('message', event =>
+      dispatchHostEvent(() => onFrame(event.data)));
+    worker.addEventListener('error', () => dispatchHostEvent(() => {
+      shutdown(new Error('worker execution failure'));
       void terminateWorker();
-    });
-    worker.on('messageerror', () => {
-      shutdown(new Error('worker message decoding failure'));void terminateWorker();
-    });
-    worker.on('exit', code => shutdown(new Error('worker exited: ' + code)));
+    }));
+    worker.addEventListener('messageerror', () => dispatchHostEvent(() => {
+      shutdown(new Error('worker message decoding failure'));
+      void terminateWorker();
+    }));
+  } else if (typeof worker.on === 'function') {
+    worker.on('message', frame => dispatchHostEvent(() => onFrame(frame)));
+    worker.on('error', error => dispatchHostEvent(() => {
+      shutdown(new Error('worker execution failure: ' + errorText(error)));
+      void terminateWorker();
+    }));
+    worker.on('messageerror', () => dispatchHostEvent(() => {
+      shutdown(new Error('worker message decoding failure'));
+      void terminateWorker();
+    }));
+    worker.on('exit', code => dispatchHostEvent(() =>
+      shutdown(new Error('worker exited: ' + code))));
   } else throw new TypeError('Worker event interface unsupported');
   try {worker.postMessage({protocol: PROTOCOL,kind:'init',moduleUrl,exportName,mode,maxPending,maxPendingBytes});}
   catch (error) {shutdown(error);void terminateWorker();}
@@ -165,7 +187,19 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
       return Object.freeze({accepted:false,reason:'actor message id exhausted'});
     // Reject invalid payloads as errors, never classify them as capacity.
     // Snapshot before consuming message ID or byte credit.
-    const {value:snapshot,bytes}=copyOwnedValueWithBytes(value);
+    let snapshot,bytes;
+    try {({value:snapshot,bytes}=copyOwnedValueWithBytes(value));}
+    catch (error) {
+      if(closed)return Object.freeze({accepted:false,reason:'actor closed'});
+      throw error;
+    }
+    // Host proxy descriptor traps can reenter send/close during validation.
+    // Revalidate every reservation predicate before committing a receipt.
+    if(closed)return Object.freeze({accepted:false,reason:'actor closed'});
+    if(pending.size>=maxPending)
+      return Object.freeze({accepted:false,reason:'actor mailbox capacity exceeded'});
+    if(!Number.isSafeInteger(nextId))
+      return Object.freeze({accepted:false,reason:'actor message id exhausted'});
     if (bytes>maxPendingBytes-pendingBytes)
       return Object.freeze({accepted:false,reason:'actor mailbox byte capacity exceeded'});
     const id=nextId++;

@@ -1,9 +1,15 @@
 name: JS compiler bootstrap tests
 on:
   push:
+    branches: [main, audit/js-transpiler-admission-regressions-20261101]
   pull_request:
+  merge_group:
+    types: [checks_requested]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -28,10 +34,25 @@ jobs:
           # can be fooled by skip-worktree.
           receipt_inputs=(
             src/program-v2.mjs
-            src/program-ir-v2.mjs
             src/parity-json-strict.mjs
+            src/shared-return-lifetime-v1.mjs
+            src/contextual-scalar-v1.mjs
+            src/portable-unicode-identifier-v1.mjs
+            src/closed-named-stage.mjs
+            src/verified-quantity-source.mjs
+            src/measure-prelude.mjs
+            src/bang-keyword-separator.mjs
+            src/program-ir-v2.mjs
+            src/compiler-owned-testing-scalar.mjs
             src/execution-domain-admission.mjs
+            src/http-actor-admission.mjs
+            src/automatic-prelude.mjs
+            src/core-boolean-intrinsics.mjs
+            src/lifetime-regions-v1.mjs
+            src/ir-data-snapshot.mjs
             scripts/transpiler-parity-receipt.mjs
+            scripts/sealed-module-graph.mjs
+            verification/sealed-module-graph.test.mjs
             contracts/v1/transpiler-parity-candidates.json
             tests/transpiler-admission-audit.test.mjs
             tests/transpiler-strict-ir-matrix.test.mjs
@@ -70,8 +91,14 @@ jobs:
           test "$(git hash-object --no-filters scripts/sealed-module-graph.mjs)" = c30c43c2a58b577eb0c6d2e3c2974ce627b7923f
           test "$(git hash-object --no-filters verification/sealed-module-graph.test.mjs)" = 8bbcc20f271e84fb9594b41e4551098433aa8b40
           node --experimental-vm-modules --test verification/sealed-module-graph.test.mjs
+      - name: Execute exact shared numeric guests and trap isolation
+        run: node --test tests/shared-numeric-trap-parity.test.mjs tests/float-numeric-parity.test.mjs tests/checked-quotient-parity.test.mjs tests/immutable-local-numeric-parity.test.mjs tests/current-main-numeric-integration.test.mjs
       - name: Execute pinned Java/LLVM canonical scalar source through JS ESM
         run: npm run test:atto-canonical
+      - name: Compile real compiler-owned std/testing_scalar imports and reject spoofed paths
+        run: node --test tests/testing-scalar-import.test.mjs
+      - name: Compile and execute JS-owned .atto testing helpers in generated ESM
+        run: node --test tests/testing-scalar-atto-guest.test.mjs
       - name: Execute checked-i64 guest differential suite
         run: node --test tests/checked-i64-arithmetic-differential.test.mjs tests/checked-i64-remainder-parity.test.mjs
       - name: Execute canonical conditional semantics and negative IR cases
@@ -88,6 +115,10 @@ jobs:
         run: npm run test:program-classes
       - name: Execute legacy class-method compatibility adapter checks
         run: npm run test:class-methods
+      - name: Execute opt-in checked scalar compatibility
+        run: npm run test:atto-scalar-v1
+      - name: Verify pinned source corpus and emitted ESM
+        run: npm run test:final-esm
       - run: npm test
       - name: Execute JS transpiler admission and source-local receipt regressions
         run: npm run test:transpiler-hardening
@@ -96,7 +127,7 @@ jobs:
           EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          node scripts/transpiler-parity-receipt.mjs | tee "$RUNNER_TEMP/atto-js-parity-receipt.json"
+          node --experimental-vm-modules scripts/transpiler-parity-receipt.mjs | tee "$RUNNER_TEMP/atto-js-parity-receipt.json"
           node --input-type=module -e '
             import {readFileSync} from "node:fs";
             const r=JSON.parse(readFileSync(process.argv[1],"utf8"));

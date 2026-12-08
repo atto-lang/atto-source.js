@@ -1,0 +1,32 @@
+name: Exact Atto lifecycle ESM guest
+on:
+  pull_request:
+    paths:
+      - 'tests/vrtl-lifecycle/**'
+      - 'tests/vrtl-lifecycle.test.mjs'
+      - 'tests/vrtl-admission.test.mjs'
+      - '.github/workflows/vrtl-lifecycle.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and fixture
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(git hash-object tests/vrtl-lifecycle/lifecycle.atto)" = "b2e900250142f1d2b0a05d503427c1da5e1d5aec"
+          test "$(git hash-object tests/vrtl-lifecycle/admission.atto)" = "87cbbdcabc55fb25ffda29c54519769fd7f0a339"
+          git rev-parse HEAD HEAD^{tree}
+          node --version
+          node -e 'if(Number(process.versions.node.split(".")[0])<22)process.exit(1)'
+      - name: Execute generated ESM lifecycle and admission guests and matrices
+        run: node --test tests/vrtl-lifecycle.test.mjs tests/vrtl-admission.test.mjs

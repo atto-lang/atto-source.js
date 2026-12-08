@@ -12,47 +12,127 @@ import {fileURLToPath} from 'node:url';
 import {TextDecoder} from 'node:util';
 
 const ROOT=resolve(fileURLToPath(new URL('../',import.meta.url)));
-const INPUTS=Object.freeze([
-  'src/program-v2.mjs','src/program-ir-v2.mjs',
-  'src/parity-json-strict.mjs',
-  'src/execution-domain-admission.mjs',
-  'scripts/transpiler-parity-receipt.mjs',
-  'contracts/v1/transpiler-parity-candidates.json',
-  'tests/transpiler-admission-audit.test.mjs',
-  'tests/transpiler-strict-ir-matrix.test.mjs',
-  'tests/transpiler-program-v2-matrix.test.mjs',
-  'tests/transpiler-parity-candidates.test.mjs',
-  'tests/transpiler-receipt-security.test.mjs'
-]);
-// Explicit review boundary: changing a compiler module requires re-pinning the entire approved graph.
-const APPROVED_COMPILER_BLOBS=Object.freeze({
-  "src/program-v2.mjs": "cdd68f1acdb4e2bb7c4e5617d193c1bff8d7f196",
-  "src/program-ir-v2.mjs": "09213d1d90ebd0b09fc1fa525ed4a2f0acd50454",
-  "src/parity-json-strict.mjs": "d5f6697c663913232eb346fd5a2ae65d526b4035",
-  "src/execution-domain-admission.mjs": "e1ac9a3ace91e3f319af62f46b0b2f64221dc416"
+const APPROVED_GRAPH=Object.freeze({
+  "src/program-v2.mjs": {
+    "sha": "9c364b1087818af5b838811ffe7bd42b9a41b40a",
+    "imports": [
+      "./shared-return-lifetime-v1.mjs",
+      "./contextual-scalar-v1.mjs",
+      "./portable-unicode-identifier-v1.mjs",
+      "./closed-named-stage.mjs",
+      "./verified-quantity-source.mjs",
+      "./measure-prelude.mjs",
+      "./bang-keyword-separator.mjs",
+      "./program-ir-v2.mjs",
+      "./compiler-owned-testing-scalar.mjs",
+      "./execution-domain-admission.mjs",
+      "./http-actor-admission.mjs",
+      "./automatic-prelude.mjs",
+      "./core-boolean-intrinsics.mjs"
+    ]
+  },
+  "src/parity-json-strict.mjs": {
+    "sha": "d5f6697c663913232eb346fd5a2ae65d526b4035",
+    "imports": []
+  },
+  "src/shared-return-lifetime-v1.mjs": {
+    "sha": "7b3ef282796f0a48d3d58f2285c6a2196c4ef8f9",
+    "imports": [
+      "./lifetime-regions-v1.mjs"
+    ]
+  },
+  "src/contextual-scalar-v1.mjs": {
+    "sha": "337c6fd3ed578f9102df584c54c51af3b24859be",
+    "imports": []
+  },
+  "src/portable-unicode-identifier-v1.mjs": {
+    "sha": "7292c531d0e15569398f65a02d1045c037290adc",
+    "imports": []
+  },
+  "src/closed-named-stage.mjs": {
+    "sha": "c81a000c0f38c051a56a1943c7a85f8819e3cbc8",
+    "imports": []
+  },
+  "src/verified-quantity-source.mjs": {
+    "sha": "02e4035ccdf35b01adadaa5482693c64bc4695d0",
+    "imports": []
+  },
+  "src/measure-prelude.mjs": {
+    "sha": "53e107f4333299ca3b86af5d2a26e15f7aeb0c9a",
+    "imports": []
+  },
+  "src/bang-keyword-separator.mjs": {
+    "sha": "4f411b621d4abc27ddb3931e41b52838ef3a67c2",
+    "imports": []
+  },
+  "src/program-ir-v2.mjs": {
+    "sha": "c684137aa02a876a9da88a67c3f69c3d15c522e4",
+    "imports": [
+      "./ir-data-snapshot.mjs",
+      "./portable-unicode-identifier-v1.mjs",
+      "./closed-named-stage.mjs"
+    ]
+  },
+  "src/compiler-owned-testing-scalar.mjs": {
+    "sha": "851c70ab1a136a4669363380c27561a5032541d4",
+    "imports": []
+  },
+  "src/execution-domain-admission.mjs": {
+    "sha": "f3f3aafa86d152571cae870e98353b0d6cd474bf",
+    "imports": []
+  },
+  "src/http-actor-admission.mjs": {
+    "sha": "68e5c40ed87b963b4f3eac3634ae9e2879d13076",
+    "imports": []
+  },
+  "src/automatic-prelude.mjs": {
+    "sha": "d31b0dfba5c904cce0bd304e384477905b4cfbd4",
+    "imports": []
+  },
+  "src/core-boolean-intrinsics.mjs": {
+    "sha": "b5e07b0ef31049f0e5eb7bef4f9b24096a66f8d6",
+    "imports": []
+  },
+  "src/lifetime-regions-v1.mjs": {
+    "sha": "8bfe2211125d13cf114b9a1cc73b47fa14fe361c",
+    "imports": []
+  },
+  "src/ir-data-snapshot.mjs": {
+    "sha": "50529a0b404ea1f531be405f1e59955d989ac16c",
+    "imports": []
+  }
 });
+const INPUTS=Object.freeze([
+  "src/program-v2.mjs",
+  "src/parity-json-strict.mjs",
+  "src/shared-return-lifetime-v1.mjs",
+  "src/contextual-scalar-v1.mjs",
+  "src/portable-unicode-identifier-v1.mjs",
+  "src/closed-named-stage.mjs",
+  "src/verified-quantity-source.mjs",
+  "src/measure-prelude.mjs",
+  "src/bang-keyword-separator.mjs",
+  "src/program-ir-v2.mjs",
+  "src/compiler-owned-testing-scalar.mjs",
+  "src/execution-domain-admission.mjs",
+  "src/http-actor-admission.mjs",
+  "src/automatic-prelude.mjs",
+  "src/core-boolean-intrinsics.mjs",
+  "src/lifetime-regions-v1.mjs",
+  "src/ir-data-snapshot.mjs",
+  "scripts/transpiler-parity-receipt.mjs",
+  "scripts/sealed-module-graph.mjs",
+  "verification/sealed-module-graph.test.mjs",
+  "contracts/v1/transpiler-parity-candidates.json",
+  "tests/transpiler-admission-audit.test.mjs",
+  "tests/transpiler-strict-ir-matrix.test.mjs",
+  "tests/transpiler-program-v2-matrix.test.mjs",
+  "tests/transpiler-parity-candidates.test.mjs",
+  "tests/transpiler-receipt-security.test.mjs"
+]);
+const LOADER_SHA='c30c43c2a58b577eb0c6d2e3c2974ce627b7923f';
 const sha256 = input=>createHash('sha256').update(input).digest('hex');
-// Load the exact verified in-memory bytes rather than reopening source files
-// after integrity admission. Node's module loader must never have the chance
-// to run modified on-disk compiler code between verification and import.
-const verifiedModuleUrl = bytes =>
-  'data:text/javascript;base64,'+bytes.toString('base64');
-function sealedCompilerSource(programBytes,irBytes,domainBytes) {
-  const source=new TextDecoder('utf-8',{fatal:true}).decode(programBytes);
-  const approved=[
-    ["import {validateProgramIRV2,PROGRAM_IR_VERSION,PROGRAM_IR_DIALECT,PROGRAM_IR_INT_MODEL} from './program-ir-v2.mjs';",irBytes],
-    ["import {rejectExecutionDomains} from './execution-domain-admission.mjs';",domainBytes]
-  ];
-  const lines=source.split('\n');
-  const imports=lines.filter(line=>/^\s*import\s/.test(line));
-  if(imports.length!==approved.length ||
-     approved.some(([line])=>imports.filter(x=>x===line).length!==1))
-    throw Error('program-v2 verified module imports differ from approved dependency graph');
-  return approved.reduce((text,[line,bytes])=>{
-    const prefix=line.slice(0,line.indexOf(" from "));
-    return text.replace(line,prefix+' from '+JSON.stringify(verifiedModuleUrl(bytes))+';');
-  },source);
-}
+const verifiedModuleUrl = bytes => 'data:text/javascript;base64,'+bytes.toString('base64');
 
 // Do not trust PATH-provided Git binaries, inherited Git directories,
 // unreviewed global/system config, or an executable fsmonitor hook.
@@ -64,7 +144,7 @@ const git = (...args)=>execFileSync('/usr/bin/git',
   }).trim();
 
 async function verifyPhysicalBlob(file) {
-  if(!/^(?:src|scripts|tests|contracts)\/[A-Za-z0-9_./-]+$/.test(file) ||
+  if(!/^(?:src|scripts|tests|contracts|verification)\/[A-Za-z0-9_./-]+$/.test(file) ||
      file.includes('..'))throw Error('invalid receipt input path');
   const committed=git('rev-parse','HEAD:'+file);
   if(!/^[0-9a-f]{40}$/.test(committed))throw Error('missing HEAD blob '+file);
@@ -88,7 +168,7 @@ async function verifyPhysicalBlob(file) {
   try {
     const stat=await handle.stat();
     if(!stat.isFile()||!Number.isSafeInteger(stat.size)||
-       stat.size<0||stat.size>262144)
+       stat.size<0||stat.size>(Object.hasOwn(APPROVED_GRAPH,file)?524288:262144))
       throw Error('unbounded or nonregular receipt input '+file);
     // Read only the approved size, rather than using readFile() on a growing
     // file. Verify EOF and inode metadata before accepting the snapshot.
@@ -167,32 +247,31 @@ async function main(){
     throw Error('Node 22 or newer required for JS execution receipt');
   const physicalBlobs=Object.create(null);
   const verifiedModules=Object.create(null);
-  let manifestBytes;
-  // Verify all source inputs before importing any repository-owned module.
+  let manifestBytes,loaderBytes,graphBytes=0;
   for(const file of INPUTS){
     const {sha,bytes}=await verifyPhysicalBlob(file);
-    if(Object.hasOwn(APPROVED_COMPILER_BLOBS,file)&&APPROVED_COMPILER_BLOBS[file]!==sha)
-      throw Error('verified compiler blob differs from approved dependency graph: '+file);
     physicalBlobs[file]=sha;
-    if(file==='contracts/v1/transpiler-parity-candidates.json')
-      manifestBytes=bytes;
-    if(file==='src/program-v2.mjs'||file==='src/program-ir-v2.mjs'||
-       file==='src/parity-json-strict.mjs'||file==='src/execution-domain-admission.mjs')
+    if(Object.hasOwn(APPROVED_GRAPH,file)){
+      if(APPROVED_GRAPH[file].sha!==sha)throw Error('approved dependency graph blob mismatch: '+file);
+      if((graphBytes+=bytes.length)>2097152)throw Error('sealed graph byte budget exceeded');
       verifiedModules[file]=bytes;
+    }
+    if(file==='scripts/sealed-module-graph.mjs'){
+      if(sha!==LOADER_SHA)throw Error('approved dependency graph loader mismatch');
+      loaderBytes=bytes;
+    }
+    if(file==='contracts/v1/transpiler-parity-candidates.json')manifestBytes=bytes;
   }
   if(manifestBytes[0]===0xef&&manifestBytes[1]===0xbb&&manifestBytes[2]===0xbf)
     throw Error('BOM-bearing candidate JSON is forbidden');
+  const {loadSealedModules}=await import(verifiedModuleUrl(loaderBytes));
+  const modules=await loadSealedModules(verifiedModules,APPROVED_GRAPH,
+    ['src/program-v2.mjs','src/parity-json-strict.mjs']);
+  const {parseStrictJsonReport}=modules['src/parity-json-strict.mjs'];
   const json=new TextDecoder('utf-8',{fatal:true}).decode(manifestBytes);
-  const {parseStrictJsonReport}=await import(
-    verifiedModuleUrl(verifiedModules['src/parity-json-strict.mjs']));
   const manifest=parseStrictJsonReport(json,65536,'JS transpiler candidates');
   requireCorpus(manifest);
-  const compilerSource=sealedCompilerSource(
-    verifiedModules['src/program-v2.mjs'],
-    verifiedModules['src/program-ir-v2.mjs'],
-    verifiedModules['src/execution-domain-admission.mjs']);
-  const {compileToProgramIRV2,compileProgramIRV2}
-    =await import(verifiedModuleUrl(Buffer.from(compilerSource,'utf8')));
+  const {compileToProgramIRV2,compileProgramIRV2}=modules['src/program-v2.mjs'];
   const results=[];
   for(const item of manifest.cases){
     let observed_kind='compile-error',observed_value=null,emitted_sha256=null;

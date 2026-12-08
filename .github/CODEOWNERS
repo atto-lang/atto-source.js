@@ -1,3 +1,6 @@
+# Default ownership, including documentation and new paths; explicit rules below remain.
+* @ORESoftware
+
 # Compiler/runtime, worker isolation, package admission, and CI trust boundaries.
 /.github/workflows/ @ORESoftware
 /.github/CODEOWNERS @ORESoftware

@@ -1,0 +1,41 @@
+name: JavaScript continuation multi-lease refinement
+on:
+  pull_request:
+    paths: ['verification/continuation-multi-lease-refinement.mjs', 'src/select-continuation-fence.mjs', '.github/workflows/continuation-multi-lease-refinement.yml', 'tests/select-continuation-fence.test.mjs']
+  push:
+    paths: ['verification/continuation-multi-lease-refinement.mjs', 'src/select-continuation-fence.mjs', '.github/workflows/continuation-multi-lease-refinement.yml', 'tests/select-continuation-fence.test.mjs']
+permissions:
+  contents: read
+jobs:
+  refinement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head model and async fence regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/continuation-multi-lease-refinement.mjs)" = 848026cdfcdb7297f9634a8280687a9ba7d4b53c
+          test "$(git hash-object src/select-continuation-fence.mjs)" = 14275f151261829d9cf50d2443ac46e2a8297b44
+          node --version
+          for mode in default jitless; do
+            flags=()
+            if [ "$mode" = jitless ]; then flags=(--jitless --no-expose-wasm); fi
+            timeout 120 node "${flags[@]}" verification/continuation-multi-lease-refinement.mjs > "$RUNNER_TEMP/$mode.out" 2> "$RUNNER_TEMP/$mode.err"
+            test ! -s "$RUNNER_TEMP/$mode.err"
+            cat "$RUNNER_TEMP/$mode.out"
+            printf '%s\n' 'MULTI_LEASE_PASS initial=one profile=0 words=50625 steps=202500 calls=198804 two_held=18 partial_release=0 third_admission=10 stale_claims=648 exhausted=0' 'MULTI_LEASE_PASS initial=one profile=1 words=50625 steps=202500 calls=175390 two_held=22297 partial_release=2038 third_admission=2138 stale_claims=17093 exhausted=0' 'MULTI_LEASE_PASS initial=one profile=2 words=50625 steps=202500 calls=175390 two_held=143542 partial_release=22068 third_admission=2138 stale_claims=27006 exhausted=0' 'MULTI_LEASE_PASS initial=near_max profile=0 words=50625 steps=202500 calls=198804 two_held=18 partial_release=0 third_admission=10 stale_claims=645 exhausted=1171' 'MULTI_LEASE_PASS initial=near_max profile=1 words=50625 steps=202500 calls=175390 two_held=22297 partial_release=2038 third_admission=2138 stale_claims=17093 exhausted=53' 'MULTI_LEASE_PASS initial=near_max profile=2 words=50625 steps=202500 calls=175390 two_held=143542 partial_release=22068 third_admission=2138 stale_claims=27006 exhausted=2' | diff - "$RUNNER_TEMP/$mode.out"
+          done
+          timeout 120 node --test tests/select-continuation-fence.test.mjs | tee "$RUNNER_TEMP/fence.out"
+          grep -Fx '# pass 21' "$RUNNER_TEMP/fence.out"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/fence.out"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/fence.out"
+          git diff --exit-code HEAD --

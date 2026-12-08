@@ -1,0 +1,40 @@
+name: JS regression admission and terminal route proof
+on:
+  pull_request:
+    paths:
+      - 'src/ir-data-snapshot.mjs'
+      - 'tests/**'
+      - 'verification/formal/actor-terminal-route.smt2'
+      - '.github/workflows/js-regression-admission.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify exact revision and run focused native ESM tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD^{tree}
+          node --test tests/core-adt-match-diagnostics.test.mjs tests/core-adt-match.test.mjs tests/core-option-result.test.mjs tests/ir-parity-trust-boundaries.test.mjs tests/scalar-ir-trust-boundaries.test.mjs tests/scalar-ir.test.mjs tests/program-ir-v2-mutations.test.mjs tests/program-ir-v2.test.mjs tests/java-worker-actor-literal-budget.test.mjs
+      - name: Prove abstract actor terminal transition obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          test "$(z3 -T:30 verification/formal/actor-terminal-route.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
+      - name: Full repository regression
+        run: npm test

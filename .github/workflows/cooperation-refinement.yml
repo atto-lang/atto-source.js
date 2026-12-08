@@ -1,0 +1,36 @@
+name: Cooperation arithmetic refinement
+on:
+  pull_request:
+    paths:
+      - 'src/guest-cooperation-budget.mjs'
+      - 'tests/guest-cooperation-refinement.test.mjs'
+      - 'verification/formal/cooperation-refinement.smt2'
+      - '.github/workflows/cooperation-refinement.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Check exact revision and run actual implementation tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD^{tree}
+          node --test tests/guest-cooperation-budget.test.mjs tests/guest-cooperation-refinement.test.mjs
+      - name: Execute arithmetic proof and controls
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          test "$(z3 -T:30 verification/formal/cooperation-refinement.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nunsat\nsat')"

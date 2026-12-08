@@ -1,0 +1,46 @@
+name: Recursive static Record current-main guest qualification
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'package.json'
+      - 'tests/**'
+      - 'verification/formal/static-record-frame-refinement.smt2'
+      - '.github/workflows/recursive-static-record-qualification.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact head and focused ESM qualification
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD^{tree}
+          test -z "$(git status --porcelain)"
+          git hash-object src/compiler.mjs tests/named-aggregate-type-inference.test.mjs tests/recursive-record-static-projection.test.mjs tests/contextual-singleton-erasure.test.mjs verification/formal/static-record-frame-refinement.smt2
+          node --version
+          test "$(node -p 'Number(process.versions.node.split(".")[0]) >= 22')" = true
+          node --test tests/named-aggregate-type-inference.test.mjs tests/recursive-record-static-projection.test.mjs tests/contextual-singleton-erasure.test.mjs
+      - name: Framing proof and ambiguity controls
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y z3
+          z3 -smt2 verification/formal/static-record-frame-refinement.smt2 > "$RUNNER_TEMP/frame.actual"
+          cat "$RUNNER_TEMP/frame.actual"
+          printf '%s\n' unsat unsat unsat sat sat > "$RUNNER_TEMP/frame.expected"
+          diff -u "$RUNNER_TEMP/frame.expected" "$RUNNER_TEMP/frame.actual"
+      - name: Repository regression
+        run: |
+          set -euo pipefail
+          npm run check
+          npm test
+          git diff --exit-code HEAD

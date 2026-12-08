@@ -11,6 +11,7 @@ async function run(compileFn,source) {
 
 const spellings=[
   ['legacy braces', 'pub fnc answer(): int { return 40+2; }'],
+  ['angle return', 'pub fnc <int> answer() { return 40+2; }'],
   ['arrow and end', 'pub fnc answer() -> int return 40+2; end'],
   ['arrow as/end', 'pub fnc answer() -> int as return 40+2; end'],
   ['arrow double-colon/end', 'pub fnc answer() -> int :: return 40+2; end'],
@@ -85,4 +86,36 @@ test('syntax compatibility does not imply numeric parity or async/actor support'
   const checked=await run(compileProgramV2,src);
   assert.equal(scalar.f(),-(1n<<63n)); // existing provisional wrapping profile
   assert.throws(()=>checked.f(),/ORES_I64_OVERFLOW/); // existing checked profile
+});
+
+for(const [backend,compileFn] of [['scalar-v1',compile],['program-v2',compileProgramV2]]) {
+  test(backend+': angle return uses ordinary signature and call path',async()=>{
+    const prefix='fnc <int> double(int x) { return x*2; } pub fnc answer(): int { return double(21); }';
+    const suffix='fnc double(int x): int { return x*2; } pub fnc answer(): int { return double(21); }';
+    assert.equal((await run(compileFn,prefix)).answer(),42n);
+    assert.equal((await run(compileFn,suffix)).answer(),42n);
+    assert.equal(compileFn(prefix),compileFn(suffix));
+  });
+  test(backend+': malformed angle headers and duplicate results reject',()=>{
+    for(const bad of [
+      'pub fnc <> f() { return 1; }',
+      'pub fnc <int f() { return 1; }',
+      'pub fnc <int,string> f() { return 1; }',
+      'pub fnc <int> f(): int { return 1; }',
+      'pub fnc <int> f() -> int { return 1; }',
+      'pub fnc <Missing> f() { return 1; }',
+      'pub fnc <int> f() {}',
+      'pub fnc <int> f() return 1; end',
+      'pub fnc <int> f() { return 1; } trailing'
+    ]) assert.throws(()=>compileFn(bad),/error:/,bad);
+  });
+}
+test('program-v2: typed angle return preserves bool and ordinary comparison',async()=>{
+  const prefix='pub fnc <bool> f(int x) { return x < 42; }';
+  const suffix='pub fnc f(int x): bool { return x < 42; }';
+  const a=await run(compileProgramV2,prefix),b=await run(compileProgramV2,suffix);
+  assert.equal(a.f(41n),true);
+  assert.equal(a.f(42n),false);
+  assert.equal(a.f(41n),b.f(41n));
+  assert.equal(compileProgramV2(prefix),compileProgramV2(suffix));
 });

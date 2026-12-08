@@ -15,7 +15,7 @@ const lit=()=>({kind:'int',value:'1'});
 const arm=value=>({value,body:lit()});
 const cases=[
  x=>{x.schemaVersion=999;},
- x=>{x.sourceNamespace='bad.dotted';},
+ x=>{x.sourceNamespace='bad..dotted';},
  x=>{x.modules.push('math');},
  x=>{x.modules[0]='bad.name';},
  x=>{x.badProperty=true;},
@@ -26,7 +26,7 @@ const cases=[
  x=>{x.functions[2].body={kind:'param',index:0};},
  x=>{x.functions[2].body={kind:'int',value:'01'};},
  x=>{x.functions[2].body={kind:'int',value:'9223372036854775808'};},
- x=>{x.functions[2].body={kind:'binary',op:'/',left:lit(),right:lit()};},
+ x=>{x.functions[2].body={kind:'binary',op:'//',left:lit(),right:lit()};},
  x=>{x.functions[2].body={kind:'call',target:2,args:[]};},
  x=>{x.functions[1].params=['a','a'];},
  x=>{x.functions.push({...x.functions[0]});},

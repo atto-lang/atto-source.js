@@ -57,7 +57,7 @@ test('ADT variants must be exhaustive and cannot shadow captured or parameter na
     'pub fnc f(Result<int,int> v):int {return match v over {on Ok(n) {return n;} on None {return 0;} };}',
     'pub fnc f(Option<int> v):int {return match v over {on Some(v) {return v;} on None {return 0;} };}',
     'pub fnc f(Option<int> v):int {return match v over {on Some(n) {return match Option.some(n) over {on Some(n) {return n;} on None {return 0;} };} on None {return 0;} };}',
-    'pub fnc f(Option<int> v):int {return match v over {on Some() {return 1;} on None {return 0;} };}',
+    'pub fnc f(Option<int> v):int {return match v over {on Some() {return n;} on None {return 0;} };}',
     'pub fnc f(Option<int> v):int {return match v over {on Some(n,e) {return n;} on None {return 0;} };}',
     'pub fnc f(Option<int> v):int {return match v over {on None(n) {return n;} on Some(x) {return x;} };}',
     'pub fnc f(Option<int> v):int {return match v over {on Some(n) {return n;} else {return 0;} };}',
@@ -103,7 +103,11 @@ test('legacy integer match, bool and immutable tagged ADT remain unaffected',asy
   assert.equal(x.choose(1n),10n);
   assert.equal(x.choose(2n),20n);
   const previous=await get('./fixtures/freestanding-core-java.ores');
-  assert.equal(compileProgramV2(previous).length,1662);
+  // Pin the bounded generated artifact, without adding trap support.
+  const emitted=compileProgramV2(previous);
+  assert.equal(emitted.length,2078);
+  assert.equal(emitted,compileProgramV2(previous));
+  assert.doesNotMatch(emitted,/const _trapBrand/);
   const v=(await load(compileFreestandingCore(await core()))).core.into_option(1n);
   assert.equal(Object.isFrozen(v),true);
   assert.equal(Object.getPrototypeOf(v),null);

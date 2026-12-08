@@ -1,3 +1,6 @@
+import {snapshotIRData} from './ir-data-snapshot.mjs';
+import {isIdentifier} from './portable-unicode-identifier-v1.mjs';
+import {validateNamedStageBody} from './closed-named-stage.mjs';
 /**
  * Strict JSON-safe resolved IR contract for the experimental program-v2 backend.
  * This is a backend-local migration seam, NOT yet the shared canonical Oreslang IR.
@@ -5,10 +8,23 @@
 export const PROGRAM_IR_VERSION=2;
 export const PROGRAM_IR_DIALECT='oreslang.program';
 export const PROGRAM_IR_INT_MODEL='signed-i64-checked-provisional';
-const ID=/^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+
 const DEC=/^(?:0|[1-9][0-9]*|-[1-9][0-9]*)$/;
 const MIN=-(1n<<63n), MAX=(1n<<63n)-1n;
 const LIMIT_NODES=30000,LIMIT_DEPTH=192;
+// Both source and supplied IR must preserve exact Unicode scalar sequences.
+// Strict JS equality is equivalent to exact UTF-8 byte equality on this domain.
+export function validLocalString(value){
+  if(typeof value!=='string'||value.length>256)return false;
+  for(let i=0;i<value.length;i++){
+    const u=value.charCodeAt(i);
+    if(u>=0xd800&&u<=0xdbff){
+      const low=value.charCodeAt(++i);
+      if(!(low>=0xdc00&&low<=0xdfff))return false;
+    }else if(u>=0xdc00&&u<=0xdfff)return false;
+  }
+  return new TextEncoder().encode(value).length<=256;
+}
 const CLASS_RESERVED=new Set([
   'default','new','class','export','import','null','true','false','this','super',
   'extends','static','constructor','prototype','__proto__','define','pub','as',
@@ -35,9 +51,13 @@ const GENERATOR_RESERVED=new Set([
   'Some','None','Ok','Err','using','requires','serial','critical-read','critical-write','nb-select'
 ]);
 export class ProgramIRError extends Error {
-  constructor(detail) {super('error: program IR: '+detail);this.name='ProgramIRError';}
+  constructor(detail, code=null) {
+    super('error: program IR: '+detail);
+    this.name='ProgramIRError';
+    this.code=code;
+  }
 }
-const fail=s=>{throw new ProgramIRError(s);};
+const fail=(s,code=null)=>{throw new ProgramIRError(s,code);};
 function record(v,keys,context) {
   if(v===null || typeof v!=='object' || Array.isArray(v))fail(context+': expected object');
   const proto=Object.getPrototypeOf(v);
@@ -64,7 +84,7 @@ function sequence(v,max,context){
   return v;
 }
 function ident(s,where) {
-  if(typeof s!=='string'||!ID.test(s))fail(where+': invalid identifier');
+  if(typeof s!=='string'||!isIdentifier(s))fail(where+': invalid identifier');
   return s;
 }
 function classIdent(s,where){
@@ -117,7 +137,8 @@ function symbolName(s){
  * Copy after validation, never return caller-owned IR references.
  * Direct object inputs are trusted data only, not a JavaScript sandbox.
  */
-export function validateProgramIRV2(input) {
+export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout = false) {
+  input=snapshotIRData(input,fail);
   if(input===null||typeof input!=='object'||Array.isArray(input))
     fail('program: expected object');
   const rawKeys=Reflect.ownKeys(input);
@@ -131,7 +152,21 @@ export function validateProgramIRV2(input) {
   record(input,programKeys,'program');
   if(input.schemaVersion!==PROGRAM_IR_VERSION||input.dialect!==PROGRAM_IR_DIALECT||
      input.integerModel!==PROGRAM_IR_INT_MODEL)fail('unsupported IR version/dialect/model');
-  const namespace=input.sourceNamespace===null?null:ident(input.sourceNamespace,'file namespace');
+  // File namespaces may be dotted static source identities. Validate each
+  // component rather than treating a dotted value as a JS property path.
+  // A namespace is never a runtime object or an import capability.
+  const namespace=input.sourceNamespace===null?null:(()=>{
+    const s=input.sourceNamespace;
+    if(typeof s!=='string'||s.length>128)fail('file namespace exceeds 128 characters');
+    const parts=s.split('.');
+    if(parts.length<1||parts.length>8)fail('file namespace component budget');
+    for(const part of parts) {
+      ident(part,'file namespace component');
+      if(part==='__proto__'||part==='prototype'||part==='constructor')
+        fail('file namespace reserved component');
+    }
+    return s;
+  })();
   const seenModules=new Set(),moduleNames=sequence(input.modules,512,'modules').map(m=>{
     const name=ident(m,'module name');
     if(seenModules.has(name))fail('duplicate module '+name);
@@ -189,8 +224,13 @@ export function validateProgramIRV2(input) {
       fail('function: expected plain data object');
     const keys=Reflect.ownKeys(f);
     const typed=keys.includes('paramTypes')||keys.includes('returnType');
-    record(f,typed?['module','name','kind','pub','params','body','paramTypes','returnType']:
-      ['module','name','kind','pub','params','body'],'function');
+    const explicitThrows=keys.includes('throws');
+    const fields=typed?['module','name','kind','pub','params','body','paramTypes','returnType']:
+      ['module','name','kind','pub','params','body'];
+    if(explicitThrows)fields.push('throws');
+    record(f,fields,'function');
+    const throws=explicitThrows?sequence(f.throws,1,'ordinary throws row'):null;
+    if(throws!==null&&throws.some(t=>t!=='Error'))fail('E_EFFECT: only Error is admitted in this throws profile');
     const module=f.module===null?null:ident(f.module,'owner module');
     if(module!==null && !seenModules.has(module))fail('missing owner module '+module);
     const name=ident(f.name,'function name');
@@ -202,16 +242,18 @@ export function validateProgramIRV2(input) {
     const paramTypes=typed?sequence(f.paramTypes,128,'paramTypes'):params.map(()=>'int');
     const types=['int','bool','symbol','option<int>','result<int,int>'];
     if(paramTypes.length!==params.length||
-       paramTypes.some(t=>!types.includes(t)))fail('unsupported function parameter type');
+       paramTypes.some(t=>!types.includes(t)&&t!=='error'))fail('unsupported function parameter type');
+    if(paramTypes.includes('error')&&(f.pub||params.includes('Error')||seenModules.has('Error')))
+      fail('E_ERROR_BINDING: Error parameters require private callable and unshadowed core Error');
     const returnType=typed?f.returnType:'int';
-    if(returnType!=='void'&&!types.includes(returnType))fail('unsupported function return type');
+    if(returnType!=='void'&&!types.includes(returnType)&&!(returnType==='result<int,string>'&&!f.pub))fail('unsupported function return type');
     if(returnType==='void'&&f.body!==null)fail('void function body must be null');
     if(returnType!=='void'&&(f.body===null||typeof f.body!=='object'))
       fail('nonvoid function requires an expression body');
     if(typed&&returnType==='int'&&paramTypes.every(t=>t==='int'))
       fail('redundant typed metadata on int-only function');
     const slot=(module===null?'@file/':'@module/'+module+'/')+name+'/'+params.length;
-    if(slots.has(slot))fail('duplicate caller-visible method arity '+slot);
+    if(slots.has(slot))fail('duplicate caller-visible method arity '+slot,'E_DUPLICATE');
     const family=slot.slice(0,slot.lastIndexOf('/'));
     if(symbolKinds.has(family)&&symbolKinds.get(family)!==f.kind)
       fail('fnc/routine overload kind conflict '+family);
@@ -219,7 +261,7 @@ export function validateProgramIRV2(input) {
     slots.add(slot);
     if(module===null&&f.pub)exportNames.add(name);
     return {module,name,kind:f.kind,pub:f.pub,params,
-      ...(typed?{paramTypes:[...paramTypes],returnType}: {})};
+      ...(typed?{paramTypes:[...paramTypes],returnType}: {}),...(explicitThrows?{throws:[...throws]}:{})};
   });
   const generatorHeaders=sourceGenerators.map(gen=>{
     record(gen,['module','name','pub','params','paramTypes','elementType','yields'],'generator');
@@ -280,6 +322,18 @@ export function validateProgramIRV2(input) {
   const graph=owners.map(()=>new Set());
   let nodes=0;
   const captureSlots=owners.map(()=>new Set());
+  const floatSlots=owners.map(()=>new Set());
+  const boolSlots=owners.map(()=>new Set());
+  const stringSlots=owners.map(()=>new Set());
+  const optionSlots=owners.map(()=>new Set());
+  const resultSlots=owners.map(()=>new Set());
+  const trapSlots=owners.map(()=>new Set());
+  const trapOptionSlots=owners.map(()=>new Set());
+  const trapBoolSlots=owners.map(()=>new Set()),optionBoolSlots=owners.map(()=>new Set());
+  const mutableTaskSlots=owners.map(()=>new Set());
+  let taskDepth=0;
+  const caughtSlots=owners.map(()=>new Set());
+  const errorSlots=owners.map(()=>new Set());
   function node(expr,owner,depth=0,expected='int',active=[]){
     if(++nodes>LIMIT_NODES||depth>LIMIT_DEPTH)fail('expression complexity exceeded');
     if(!expr||typeof expr!=='object'||Array.isArray(expr))fail('invalid expression');
@@ -288,13 +342,93 @@ export function validateProgramIRV2(input) {
     // No implicit truthiness or numeric coercions, including in supplied IR.
     if(expected==='bool'&&['int','neg','binary'].includes(desc.value))
       fail('boolean expression required');
-    if(expected!=='bool'&&['bool','compare','symbolCompare','not'].includes(desc.value))
+    if(expected!=='bool'&&['bool','compare','boolCompare','stringCompare','symbolCompare','not'].includes(desc.value))
       fail('boolean value cannot be used as non-bool');
     if(expected!=='int'&&['int','neg','binary'].includes(desc.value))
       fail('integer expression cannot be used as non-int');
     if(expected!=='symbol'&&desc.value==='symbol')
       fail('Symbol value cannot be used as non-Symbol');
     switch(desc.value) {
+      case 'closedNamedStage':{
+        record(expr,['kind','input','body'],'closed named stage');
+        if(expected!=='int'||allowScalarWhile||taskDepth||owner>=headers.length||
+           headers[owner].kind!=='fnc'||headers[owner].module!==null||
+           moduleNames.length||classHeaders.length||generatorHeaders.length||
+           headers.some(h=>h.kind==='routine'))
+          fail('E_NAMED_STAGE_PROFILE: invalid named stage context');
+        const upstream=node(expr.input,owner,depth+1,'int',active);
+        const body=validateNamedStageBody(expr.body,()=>{if(++nodes>LIMIT_NODES)fail('expression complexity exceeded');});
+        return {kind:'closedNamedStage',input:upstream,body};
+      }
+      case 'tryCatch':{
+        record(expr,['kind','slot','body','handler'],'ordinary catch');
+        if(owner>=headers.length||expected!==(headers[owner].returnType??'int')||
+           !Number.isSafeInteger(expr.slot)||Object.is(expr.slot,-0)||expr.slot<0||
+           expr.slot>=LIMIT_NODES||captureSlots[owner].has(expr.slot)||active.includes(expr.slot))
+          fail('E_CATCH_BINDING: invalid catch scope');
+        captureSlots[owner].add(expr.slot);
+        const body=node(expr.body,owner,depth+1,expected,active);
+        caughtSlots[owner].add(expr.slot);
+        return {kind:'tryCatch',slot:expr.slot,body,handler:node(expr.handler,owner,depth+1,expected,[...active,expr.slot])};
+      }
+      case 'rethrow':
+        record(expr,['kind','slot'],'caught Error rethrow');
+        if(owner>=headers.length||expected!==(headers[owner].returnType??'int')||
+           !Number.isSafeInteger(expr.slot)||Object.is(expr.slot,-0)||!active.includes(expr.slot)||!caughtSlots[owner].has(expr.slot))
+          fail('E_CATCH_BINDING: rethrow outside caught Error scope');
+        return {kind:'rethrow',slot:expr.slot};
+      case 'throwError':
+        record(expr,['kind','value'],'typed Error throw');
+        if(owner>=headers.length||expected!==(headers[owner].returnType??'int'))fail('E_EFFECT_PROFILE: invalid typed Error throw');
+        return {kind:'throwError',value:node(expr.value,owner,depth+1,'error',active)};
+      case 'errorCapture':
+        record(expr,['kind','slot'],'typed Error capture');
+        if(expected!=='error'||!Number.isSafeInteger(expr.slot)||Object.is(expr.slot,-0)||!active.includes(expr.slot)||!errorSlots[owner].has(expr.slot))
+          fail('E_ERROR_BINDING: invalid Error capture');
+        return {kind:'errorCapture',slot:expr.slot};
+      case 'guestEffect':
+        record(expr,['kind','effect','message'],'core guest effect');
+        if(owner>=headers.length||expected!==(headers[owner].returnType??'int')||
+           [...headers,...generatorHeaders,...classHeaders].some(h=>h.name==='Error')||seenModules.has('Error')||headers[owner].params.includes('Error')||
+           !['throw','raise','panic'].includes(expr.effect)||typeof expr.message!=='string'||
+           expr.message.length>256||!(/^[\x20-\x7e]*$/).test(expr.message))
+          fail('E_EFFECT_PROFILE: invalid core guest effect');
+        return {kind:'guestEffect',effect:expr.effect,message:expr.message};
+      case 'float':
+        record(expr,['kind','value'],'float');
+        if(expected!=='float'||typeof expr.value!=='string'||expr.value.length>128||
+           !/^[0-9]+\.[0-9]+$/.test(expr.value)||!Number.isFinite(Number(expr.value)))fail('invalid float literal/type');
+        return {kind:'float',value:expr.value};
+      case 'trap':
+        record(expr,['kind','operandType','inner'],'typed arithmetic trap');
+        const option=['option<int>','trapOptionResult'].includes(expr.operandType);
+        const bool=['bool','trapBoolResult'].includes(expr.operandType);
+        if(expected!==(bool?'trapBoolResult':option?'trapOptionResult':'trapResult')||
+           !['int','bool','option<int>','result<int,int>','trapResult','trapOptionResult','trapBoolResult'].includes(expr.operandType))
+          fail('trap operand/result type mismatch');
+        return {kind:'trap',operandType:expr.operandType,inner:node(expr.inner,owner,depth+1,expr.operandType,active)};
+      case 'trapMethod':case 'trapOptionMethod':case 'trapBoolMethod':{
+        record(expr,['kind','name','receiver'],'trap Result method');
+        const option=desc.value==='trapOptionMethod',bool=desc.value==='trapBoolMethod';
+        if(!['is_ok','is_err','unwrap'].includes(expr.name)||expected!==(expr.name==='unwrap'?(bool?'bool':option?'option<int>':'int'):'bool'))
+          fail('trap Result method type mismatch');
+        return {kind:desc.value,name:expr.name,
+          receiver:node(expr.receiver,owner,depth+1,bool?'trapBoolResult':option?'trapOptionResult':'trapResult',active)};
+      }
+      case 'floatNeg':
+        record(expr,['kind','inner'],'float negation');
+        if(expected!=='float')fail('float negation type mismatch');
+        return {kind:'floatNeg',inner:node(expr.inner,owner,depth+1,'float',active)};
+      case 'floatBin':
+        record(expr,['kind','op','left','right'],'float arithmetic');
+        if(expected!=='float'||!['+','-','*','/'].includes(expr.op))fail('float arithmetic type mismatch');
+        return {kind:'floatBin',op:expr.op,left:node(expr.left,owner,depth+1,'float',active),right:node(expr.right,owner,depth+1,'float',active)};
+      case 'numericCompare':
+        record(expr,['kind','op','leftType','rightType','left','right'],'numeric comparison');
+        if(expected!=='bool'||!['<','>','<=','>=','==','!='].includes(expr.op)||
+           !['int','float'].includes(expr.leftType)||!['int','float'].includes(expr.rightType))fail('numeric comparison type mismatch');
+        return {kind:'numericCompare',op:expr.op,leftType:expr.leftType,rightType:expr.rightType,
+          left:node(expr.left,owner,depth+1,expr.leftType,active),right:node(expr.right,owner,depth+1,expr.rightType,active)};
       case 'int':
         record(expr,['kind','value'],'int');
         if(expected!=='int')fail('boolean expected, got int');
@@ -303,6 +437,10 @@ export function validateProgramIRV2(input) {
         record(expr,['kind','value'],'bool');
         if(expected!=='bool'||typeof expr.value!=='boolean')fail('invalid bool literal/type');
         return {kind:'bool',value:expr.value};
+      case 'string':
+        record(expr,['kind','value'],'local string');
+        if(allowScalarWhile===true||expected!=='string'||!validLocalString(expr.value))fail('invalid local string literal/type');
+        return {kind:'string',value:expr.value};
       case 'symbol':
         record(expr,['kind','value'],'symbol');
         if(expected!=='symbol')fail('Symbol literal type mismatch');
@@ -355,13 +493,221 @@ export function validateProgramIRV2(input) {
           ...(named?{paramOrder:order}:{})
         };
       }
-      case 'capture':
+      case 'closedRecur':{
+        // Separate ordinary checked profile. Never inherit strict-loop
+        // source admission or accept external calls/captures in operands.
+        if(allowScalarWhile===true||taskDepth||owner>=headers.length||expected!=='int')
+          fail('invalid closed state loop context');
+        const multi=Object.getOwnPropertyDescriptor(expr,'guards')!==undefined;
+        record(expr,multi?['kind','states','guards','updates']:['kind','states','condition','result','updates'],'closed state loop');
+        const scope=[];
+        const closed=e=>{
+          switch(e.kind){
+            case 'int':case 'bool':return e;
+            case 'capture':if(scope.includes(e.slot))return e;break;
+            case 'neg':case 'not':closed(e.inner);return e;
+            case 'binary':case 'compare':case 'boolCompare':closed(e.left);closed(e.right);return e;
+            case 'if':closed(e.condition);closed(e.yes);closed(e.no);return e;
+          }
+          fail('nonclosed state loop operand');
+        };
+        const operand=(e,t)=>closed(node(e,owner,depth+1,t,scope));
+        const states=sequence(expr.states,32,'closed loop states').map(s=>{
+          record(s,['slot','init'],'closed state');
+          const init=operand(s.init,'int'),id=s.slot;
+          if(!Number.isSafeInteger(id)||Object.is(id,-0)||id<0||id>=LIMIT_NODES||captureSlots[owner].has(id)||active.includes(id))
+            fail('invalid or repeated state slot');
+          captureSlots[owner].add(id);scope.push(id);return {slot:id,init};
+        });
+        if(!states.length)fail('empty state loop');
+        const updates=sequence(expr.updates,32,'recur operands');
+        if(updates.length!==states.length)fail('recur arity mismatch');
+        let exits;
+        if(multi){
+          const guards=sequence(expr.guards,32,'closed loop guards').map(g=>{
+            record(g,['condition','result'],'closed loop guard');
+            return {condition:operand(g.condition,'bool'),result:operand(g.result,'int')};
+          });
+          if(guards.length<2)fail('multi-guard loop requires at least two exits');
+          exits={guards};
+        }else exits={condition:operand(expr.condition,'bool'),result:operand(expr.result,'int')};
+        return {kind:'closedRecur',states,...exits,updates:updates.map(e=>operand(e,'int'))};
+      }
+      case 'ordinaryLoop': {
+        if(allowScalarWhile||taskDepth||owner>=headers.length||expected!=='int'||headers[owner].module!==null||headers[owner].kind!=='fnc'||(headers[owner].returnType??'int')!=='int')
+          fail('invalid ordinary scalar loop context');
+        record(expr,['kind','states','condition','steps','body'],'ordinary scalar loop');
+        const scope=[...active],writable=new Set(),sources=new Set();
+        const slot=id=>{
+          if(!Number.isSafeInteger(id)||Object.is(id,-0)||id<0||id>=LIMIT_NODES||captureSlots[owner].has(id)||active.includes(id))
+            fail('invalid or repeated ordinary loop slot');
+          captureSlots[owner].add(id);return id;
+        };
+        const states=sequence(expr.states,64,'ordinary loop states').map(st=>{
+          record(st,['slot','init'],'ordinary loop state');
+          const init=node(st.init,owner,depth+1,'int',active);
+          if(init.kind!=='capture'||sources.has(init.slot)||mutableTaskSlots[owner].has(init.slot))fail('ordinary loop state requires distinct scalar capture');
+          sources.add(init.slot);const id=slot(st.slot);scope.push(id);writable.add(id);return {slot:id,init};
+        });
+        // Only the checked scalar expression vocabulary, including direct
+        // typed calls, is admitted within loop steps and guards.
+        const scalar=e=>{
+          switch(e.kind){
+            case 'int':case 'bool':case 'capture':case 'boolCapture':case 'param':return e;
+            case 'neg':case 'not':scalar(e.inner);return e;
+            case 'binary':case 'compare':case 'boolCompare':scalar(e.left);scalar(e.right);return e;
+            case 'if':scalar(e.condition);scalar(e.yes);scalar(e.no);return e;
+            case 'call':for(const arg of e.args)scalar(arg);return e;
+            default:fail('ordinary loop operand outside checked scalar profile');
+          }
+        };
+        const operand=(e,t,sc,d)=>scalar(node(e,owner,depth+d+1,t,sc));
+        const steps=(items,outer,d,allowed=writable)=>{
+          if(d>16)fail('ordinary loop branch depth');
+          const local=[...outer];
+          const localWritable=new Set(allowed);
+          let terminated=false,defers=0;
+          const exits=items=>{const last=items.at(-1);return !!last&&(['return','break','continue'].includes(last.kind)||(last.kind==='branch'&&exits(last.yes)&&exits(last.no)));};
+          return sequence(items,128,'ordinary loop steps').map(st=>{
+            if(terminated)fail('unreachable ordinary loop step');
+            if(++nodes>LIMIT_NODES)fail('expression complexity exceeded');
+            const k=Object.getOwnPropertyDescriptor(st??{},'kind');
+            if(!k||!Object.hasOwn(k,'value'))fail('invalid ordinary loop step');
+            if(k.value==='branch'){
+              record(st,['kind','condition','yes','no'],'ordinary loop branch');
+              const branch={kind:'branch',condition:operand(st.condition,'bool',local,d),yes:steps(st.yes,local,d+1,localWritable),no:steps(st.no,local,d+1,localWritable)};
+              terminated=exits(branch.yes)&&exits(branch.no);return branch;
+            }
+            if(k.value==='loop'){
+              record(st,['kind','condition','steps'],'nested ordinary loop');
+              return {kind:'loop',condition:operand(st.condition,'bool',local,d),steps:steps(st.steps,local,d+1,localWritable)};
+            }
+            if(k.value==='loopStdoutDefer'){
+              record(st,['kind','message'],'ordinary loop literal cleanup');
+              if(++defers>8||allowStdout!==true||moduleNames.length||classHeaders.length||generatorHeaders.length||
+                 headers.some(f=>f.name==='stdio'||f.name==='process'||f.params.includes('stdio')||f.params.includes('process'))||!validLocalString(st.message))
+                fail('E_STDOUT_PROFILE: invalid loop cleanup capability');
+              return {kind:k.value,message:st.message};
+            }
+            if(k.value==='break'||k.value==='continue'){
+              record(st,['kind'],'ordinary loop exit');
+              terminated=true;return {kind:k.value};
+            }
+            if(k.value==='return'){
+              record(st,['kind','value'],'ordinary loop return');
+              terminated=true;return {kind:'return',value:operand(st.value,'int',local,d)};
+            }
+            if(k.value==='set'){
+              record(st,['kind','slot','value'],'ordinary loop assignment');
+              if(!localWritable.has(st.slot)||!local.includes(st.slot))fail('assignment outside ordinary loop state');
+              return {kind:'set',slot:st.slot,value:operand(st.value,'int',local,d)};
+            }
+            if(k.value==='bind'||k.value==='mutableBind'){
+              record(st,['kind','slot','init'],'ordinary loop binding');
+              const init=operand(st.init,'int',local,d),id=slot(st.slot);local.push(id);
+              if(k.value==='mutableBind')localWritable.add(id);
+              return {kind:k.value,slot:id,init};
+            }
+            fail('invalid ordinary loop step kind');
+          });
+        };
+        return {kind:'ordinaryLoop',states,condition:operand(expr.condition,'bool',scope,0),steps:steps(expr.steps,scope,0),body:node(expr.body,owner,depth+1,'int',scope)};
+      }
+      case 'scalarWhileMany': {
+        if(allowScalarWhile!==true||owner>=headers.length)fail('scalar loop requires strict source admission');
+        record(expr,['kind','states','condition','steps','body'],'scalar loop');
+        const scope=[...active],writable=new Set();
+        const slot=id=>{
+          if(!Number.isSafeInteger(id)||Object.is(id,-0)||id<0||id>=LIMIT_NODES||captureSlots[owner].has(id))
+            fail('invalid or repeated loop slot');
+          captureSlots[owner].add(id);return id;
+        };
+        const states=sequence(expr.states,64,'loop states').map(state=>{
+          record(state,['slot','init'],'loop state');
+          const init=node(state.init,owner,depth+1,'int',active);
+          const id=slot(state.slot);scope.push(id);writable.add(id);return {slot:id,init};
+        });
+        const steps=(items,outer,allowed,d)=>{
+          if(d>16)fail('loop statement depth');
+          const local=[...outer],mut=new Set(allowed);
+          return sequence(items,128,'loop statements').map(step=>{
+            if(++nodes>LIMIT_NODES)fail('expression complexity exceeded');
+            const kind=Object.getOwnPropertyDescriptor(step??{},'kind');
+            if(!kind||!Object.hasOwn(kind,'value'))fail('invalid loop statement');
+            if(kind.value==='set'){
+              record(step,['kind','slot','value'],'loop assignment');
+              if(!mut.has(step.slot)||!local.includes(step.slot))fail('assignment outside mutable loop scope');
+              return {kind:'set',slot:step.slot,value:node(step.value,owner,depth+d+1,'int',local)};
+            }
+            if(kind.value==='bind'){
+              record(step,['kind','slot','mutable','init'],'loop binding');
+              if(typeof step.mutable!=='boolean')fail('invalid loop binding mutability');
+              const init=node(step.init,owner,depth+d+1,'int',local),id=slot(step.slot);
+              local.push(id);if(step.mutable)mut.add(id);
+              return {kind:'bind',slot:id,mutable:step.mutable,init};
+            }
+            if(kind.value==='loopExit'){
+              record(step,['kind','exit','condition'],'guarded loop exit');
+              if(step.exit!=='break'&&step.exit!=='continue')fail('invalid loop exit');
+              return {kind:'loopExit',exit:step.exit,condition:node(step.condition,owner,depth+d+1,'bool',local)};
+            }
+            if(kind.value==='loop'){
+              record(step,['kind','condition','steps'],'nested loop');
+              return {kind:'loop',condition:node(step.condition,owner,depth+d+1,'bool',local),
+                steps:steps(step.steps,local,mut,d+1)};
+            }
+            fail('invalid loop statement kind');
+          });
+        };
+        return {kind:'scalarWhileMany',states,condition:node(expr.condition,owner,depth+1,'bool',scope),
+          steps:steps(expr.steps,scope,writable,1),body:node(expr.body,owner,depth+1,expected,scope)};
+      }
+      case 'scalarWhile': {
+        if(allowScalarWhile!==true)fail('scalar while requires strict source admission');
+        // Checked i64 state only. This validates structural/type safety,
+        // not a source-level proof or termination certificate.
+        record(expr,['kind','slot','init','condition','update','body'],'scalar while');
+        if(owner>=headers.length||!Number.isSafeInteger(expr.slot)||Object.is(expr.slot,-0)||expr.slot<0||
+           expr.slot>=LIMIT_NODES||captureSlots[owner].has(expr.slot)||active.includes(expr.slot))
+          fail('invalid or repeated loop slot');
+        captureSlots[owner].add(expr.slot);
+        const init=node(expr.init,owner,depth+1,'int',active);
+        const scoped=[...active,expr.slot];
+        return {kind:'scalarWhile',slot:expr.slot,init,
+          condition:node(expr.condition,owner,depth+1,'bool',scoped),
+          update:node(expr.update,owner,depth+1,'int',scoped),
+          body:node(expr.body,owner,depth+1,expected,scoped)};
+      }
+      case 'taskMutableLocal':case 'local':case 'floatLocal':case 'boolLocal':case 'stringLocal':case 'trapLocal':case 'trapOptionLocal':case 'trapBoolLocal':case 'optionBoolLocal':case 'optionLocal':case 'resultLocal':{
+        record(expr,['kind','slot','init','body'],'immutable local');
+        if(owner>=headers.length||!Number.isSafeInteger(expr.slot)||Object.is(expr.slot,-0)||expr.slot<0||
+           expr.slot>=LIMIT_NODES||captureSlots[owner].has(expr.slot)||active.includes(expr.slot))
+          fail('invalid or repeated local slot');
+        captureSlots[owner].add(expr.slot);
+        const t=desc.value==='optionBoolLocal'?'option<bool>':desc.value==='trapBoolLocal'?'trapBoolResult':desc.value==='optionLocal'?'option<int>':desc.value==='resultLocal'?'result<int,int>':desc.value==='trapOptionLocal'?'trapOptionResult':desc.value==='trapLocal'?'trapResult':desc.value==='floatLocal'?'float':desc.value==='boolLocal'?'bool':desc.value==='stringLocal'?'string':'int';
+        if(allowScalarWhile===true&&(t==='bool'||t==='string'))fail('ordinary-only local type');
+        const init=node(expr.init,owner,depth+1,t,active);
+        if(desc.value==='taskMutableLocal'){if(allowScalarWhile||taskDepth)fail('E_SYNC_TASK_PROFILE: invalid mutable capture declaration');mutableTaskSlots[owner].add(expr.slot);}
+        if(t==='trapResult')trapSlots[owner].add(expr.slot);
+        if(t==='trapOptionResult')trapOptionSlots[owner].add(expr.slot);
+        if(t==='trapBoolResult')trapBoolSlots[owner].add(expr.slot);
+        if(t==='option<bool>')optionBoolSlots[owner].add(expr.slot);
+        if(t==='float')floatSlots[owner].add(expr.slot);
+        if(t==='bool')boolSlots[owner].add(expr.slot);
+        if(t==='string')stringSlots[owner].add(expr.slot);
+        if(t==='option<int>')optionSlots[owner].add(expr.slot);
+        if(t==='result<int,int>')resultSlots[owner].add(expr.slot);
+        return {kind:desc.value,slot:expr.slot,init,body:node(expr.body,owner,depth+1,expected,[...active,expr.slot])};
+      }
+      case 'capture':case 'floatCapture':case 'boolCapture':case 'stringCapture':case 'trapCapture':case 'trapOptionCapture':case 'trapBoolCapture':case 'optionBoolCapture':case 'optionCapture':case 'resultCapture':
         record(expr,['kind','slot'],'capture');
         if(!Number.isSafeInteger(expr.slot)||Object.is(expr.slot,-0)||expr.slot<0||
-           !active.includes(expr.slot))
-          fail('ADT capture outside its typed payload scope');
-        if(expected!=='int')fail('ADT int payload capture type mismatch');
-        return {kind:'capture',slot:expr.slot};
+           (!active.includes(expr.slot)||caughtSlots[owner].has(expr.slot)||errorSlots[owner].has(expr.slot)))fail('ADT capture outside its typed payload scope');
+        const captureType=optionBoolSlots[owner].has(expr.slot)?'option<bool>':trapBoolSlots[owner].has(expr.slot)?'trapBoolResult':optionSlots[owner].has(expr.slot)?'option<int>':resultSlots[owner].has(expr.slot)?'result<int,int>':trapOptionSlots[owner].has(expr.slot)?'trapOptionResult':trapSlots[owner].has(expr.slot)?'trapResult':floatSlots[owner].has(expr.slot)?'float':boolSlots[owner].has(expr.slot)?'bool':stringSlots[owner].has(expr.slot)?'string':'int';
+        if(captureType==='int'&&expected!=='int')fail('ADT int payload capture type mismatch');
+        if(expected!==captureType||desc.value!==(captureType==='option<bool>'?'optionBoolCapture':captureType==='trapBoolResult'?'trapBoolCapture':captureType==='option<int>'?'optionCapture':captureType==='result<int,int>'?'resultCapture':captureType==='trapOptionResult'?'trapOptionCapture':captureType==='trapResult'?'trapCapture':captureType==='float'?'floatCapture':captureType==='bool'?'boolCapture':captureType==='string'?'stringCapture':'capture'))
+          fail('capture type mismatch');
+        return {kind:desc.value,slot:expr.slot};
       case 'param':
         record(expr,['kind','index'],'param');
         if(!Number.isSafeInteger(expr.index)||Object.is(expr.index,-0)||expr.index<0||expr.index>=owners[owner].params.length)
@@ -369,6 +715,18 @@ export function validateProgramIRV2(input) {
         if((owners[owner].paramTypes?.[expr.index]??'int')!==expected)
           fail('parameter type mismatch');
         return {kind:'param',index:expr.index};
+      case 'i32Check': {
+        record(expr,['kind','inner'],'checked i32');
+        if(expected!=='int')fail('checked i32 requires integer');
+        return {kind:'i32Check',inner:node(expr.inner,owner,depth+1,'int',active)};
+      }
+      case 'refinementCheck': {
+        record(expr,['kind','inner','minimum','maximum'],'checked refinement');
+        if(expected!=='int')fail('checked refinement requires signed-i64 value');
+        const minimum=int(expr.minimum),maximum=int(expr.maximum);
+        if(BigInt(minimum)>BigInt(maximum))fail('empty refinement range');
+        return {kind:'refinementCheck',inner:node(expr.inner,owner,depth+1,'int',active),minimum,maximum};
+      }
       case 'neg':
         record(expr,['kind','inner'],'neg');
         if(expected!=='int')fail('int negation in boolean context');
@@ -380,7 +738,7 @@ export function validateProgramIRV2(input) {
       case 'binary':
         record(expr,['kind','op','left','right'],'binary');
         if(expected!=='int')fail('arithmetic in boolean context');
-        if(!['+','-','*','%','mod','^'].includes(expr.op))fail('unsupported binary operator');
+        if(!['+','-','*','/','%','mod','^','&','|','<<<','>>>','ashr'].includes(expr.op))fail('unsupported binary operator');
         return {kind:'binary',op:expr.op,
           left:node(expr.left,owner,depth+1,'int',active),right:node(expr.right,owner,depth+1,'int',active)};
       case 'compare':
@@ -389,6 +747,20 @@ export function validateProgramIRV2(input) {
         if(!['<','>','<=','>=','==','!='].includes(expr.op))fail('unsupported comparator');
         return {kind:'compare',op:expr.op,left:node(expr.left,owner,depth+1,'int',active),
           right:node(expr.right,owner,depth+1,'int',active)};
+      case 'stringCompare':
+        record(expr,['kind','op','left','right'],'local string compare');
+        if(allowScalarWhile===true||expected!=='bool'||!['==','!='].includes(expr.op))
+          fail('invalid local string comparison');
+        return {kind:'stringCompare',op:expr.op,
+          left:node(expr.left,owner,depth+1,'string',active),
+          right:node(expr.right,owner,depth+1,'string',active)};
+      case 'boolCompare':
+        record(expr,['kind','op','left','right'],'Boolean compare');
+        if(expected!=='bool'||!['==','!='].includes(expr.op))
+          fail('unsupported Boolean comparison');
+        return {kind:'boolCompare',op:expr.op,
+          left:node(expr.left,owner,depth+1,'bool',active),
+          right:node(expr.right,owner,depth+1,'bool',active)};
       case 'symbolCompare':
         record(expr,['kind','op','left','right'],'Symbol compare');
         if(expected!=='bool')fail('Symbol comparison outside bool context');
@@ -401,6 +773,48 @@ export function validateProgramIRV2(input) {
         return {kind:'if',condition:node(expr.condition,owner,depth+1,'bool',active),
           yes:node(expr.yes,owner,depth+1,expected,active),
           no:node(expr.no,owner,depth+1,expected,active)};
+      case 'taskScope':{
+        record(expr,['kind','body'],'inline sync task');
+        if(taskDepth||allowScalarWhile||owner>=headers.length||expected!=='int')fail('E_SYNC_TASK_PROFILE: invalid task boundary');
+        taskDepth++;try{return {kind:'taskScope',body:node(expr.body,owner,depth+1,'int',active)};}finally{taskDepth--;}
+      }
+      case 'taskDeferInt':{
+        record(expr,['kind','slot','value','body'],'inline task lexical cleanup');
+        if(!taskDepth||expected!=='int'||!Number.isSafeInteger(expr.slot)||Object.is(expr.slot,-0)||!active.includes(expr.slot)||!mutableTaskSlots[owner].has(expr.slot))fail('E_SYNC_TASK_PROFILE: invalid mutable cleanup capture');
+        const value=node(expr.value,owner,depth+1,'int',active);
+        if(!['int','capture','param'].includes(value.kind))fail('E_SYNC_TASK_PROFILE: cleanup requires pure int read');
+        return {kind:'taskDeferInt',slot:expr.slot,value,body:node(expr.body,owner,depth+1,'int',active)};
+      }
+      case 'taskSet':{
+        record(expr,['kind','slot','value','body'],'inline task assignment');
+        if(!taskDepth||expected!=='int'||!Number.isSafeInteger(expr.slot)||Object.is(expr.slot,-0)||!active.includes(expr.slot)||!mutableTaskSlots[owner].has(expr.slot))fail('E_SYNC_TASK_PROFILE: invalid mutable capture');
+        return {kind:'taskSet',slot:expr.slot,value:node(expr.value,owner,depth+1,'int',active),body:node(expr.body,owner,depth+1,'int',active)};
+      }
+      case 'taskDefer':{
+        record(expr,['kind','message','body'],'inline task cleanup');
+        if(!taskDepth||expected!=='int'||allowStdout!==true||moduleNames.length||classHeaders.length||generatorHeaders.length||headers.some(f=>f.name==='stdio'||f.name==='process'||f.params.includes('stdio')||f.params.includes('process'))||!validLocalString(expr.message))fail('E_SYNC_TASK_PROFILE: invalid cleanup capability');
+        return {kind:'taskDefer',message:expr.message,body:node(expr.body,owner,depth+1,'int',active)};
+      }
+      case 'rootStdoutDefer': {
+        record(expr,['kind','message','body'],'root stdout cleanup');
+        if(taskDepth||expected!=='int'||allowStdout!==true||allowScalarWhile===true||owner>=headers.length||moduleNames.length||classHeaders.length||generatorHeaders.length||headers.some(f=>f.name==='stdio'||f.name==='process'||f.params.includes('stdio')||f.params.includes('process'))||!validLocalString(expr.message))fail('E_STDOUT_PROFILE: invalid root cleanup capability');
+        return {kind:'rootStdoutDefer',message:expr.message,body:node(expr.body,owner,depth+1,'int',active)};
+      }
+      case 'stdoutSeq': {
+        record(expr,['kind','message','body'],'stdout sequence');
+        if(allowStdout!==true||allowScalarWhile===true||owner>=headers.length||moduleNames.length||classHeaders.length||generatorHeaders.length||headers.some(f=>f.name==='stdio'||f.name==='process'||f.params.includes('stdio')||f.params.includes('process'))||!validLocalString(expr.message))fail('E_STDOUT_PROFILE: explicit bounded stdout capability required');
+        return {kind:'stdoutSeq',message:expr.message,body:node(expr.body,owner,depth+1,expected,active)};
+      }
+      case 'seqVoidCall': {
+        record(expr,['kind','call','value'],'void-call sequence');
+        const effectKind=expr.call&&typeof expr.call==='object'&&
+          Object.getOwnPropertyDescriptor(expr.call,'kind')?.value;
+        if(effectKind!=='call'&&effectKind!=='namedCall')
+          fail('void-call sequence requires a direct call');
+        return {kind:'seqVoidCall',
+          call:node(expr.call,owner,depth+1,'void',active),
+          value:node(expr.value,owner,depth+1,expected,active)};
+      }
       case 'call': {
         record(expr,['kind','target','args'],'call');
         if(!Number.isSafeInteger(expr.target)||Object.is(expr.target,-0)||expr.target<0||expr.target>=headers.length)
@@ -445,10 +859,20 @@ export function validateProgramIRV2(input) {
         const signatures={
           'Option.some':[['int'],'option<int>'],
           'Option.none':[[],'option<int>'],
+          'Option.boolSome':[['bool'],'option<bool>'],
+          'Option.boolNone':[[],'option<bool>'],
+          'Option.boolUnwrap':[['option<bool>'],'bool'],
           'Option.is_some':[['option<int>'],'bool'],
           'Option.unwrap_or':[['option<int>','int'],'int'],
+          'Option.unwrap':[['option<int>'],'int'],
+          'Result.unwrap':[['result<int,int>'],'int'],
+          'Option.expect':[['option<int>','string'],'int'],
+          'Result.expect':[['result<int,int>','string'],'int'],
           'Result.ok':[['int'],'result<int,int>'],
           'Result.err':[['int'],'result<int,int>'],
+          'Result.stringOk':[['int'],'result<int,string>'],
+          'Result.stringErr':[['string'],'result<int,string>'],
+          'Result.stringUnwrap':[['result<int,string>'],'int'],
           'Result.is_ok':[['result<int,int>'],'bool'],
           'Result.unwrap_or':[['result<int,int>','int'],'int'],
           'Result.unwrap_err_or':[['result<int,int>','int'],'int']
@@ -464,10 +888,10 @@ export function validateProgramIRV2(input) {
       }
       case 'adtMatch': {
         record(expr,['kind','adt','subject','arms'],'ADT match');
-        if(expr.adt!=='option<int>'&&expr.adt!=='result<int,int>')
+        if(!['option<int>','option<bool>','result<int,int>','result<int,string>','trapResult'].includes(expr.adt))
           fail('unknown ADT match type');
         const subject=node(expr.subject,owner,depth+1,expr.adt,active);
-        const variants=expr.adt==='option<int>'?['Some','None']:['Ok','Err'];
+        const variants=expr.adt.startsWith('option<')?['Some','None']:['Ok','Err'];
         const arms=sequence(expr.arms,2,'ADT match arms');
         if(arms.length!==2)fail('non-exhaustive ADT match');
         const seen=new Set(),checked=[];
@@ -476,13 +900,21 @@ export function validateProgramIRV2(input) {
           if(!variants.includes(arm.tag)||seen.has(arm.tag))
             fail('ADT match has duplicate or inappropriate variant');
           seen.add(arm.tag);
-          const payload=arm.tag!=='None';
+          const errorArm=expr.adt==='trapResult'&&arm.tag==='Err';
+          if(errorArm&&arm.slot!==null&&!(subject.kind==='trap'&&subject.operandType==='int'))
+            fail('E_ERROR_BINDING: mixed returned Err payload cannot be bound as Error');
+          // Null denotes a tag-only arm, not a capture with an invalid slot.
+          // None is the only variant that cannot bind at all.
+          const payload=arm.tag!=='None'&&arm.slot!==null;
           if(payload) {
             if(!Number.isSafeInteger(arm.slot)||Object.is(arm.slot,-0)||arm.slot<0||
                arm.slot>=LIMIT_NODES||captureSlots[owner].has(arm.slot)||active.includes(arm.slot))
               fail('invalid or repeated ADT payload slot');
             captureSlots[owner].add(arm.slot);
-          } else if(arm.slot!==null)fail('None arm cannot bind a payload');
+            if(errorArm)errorSlots[owner].add(arm.slot);
+            else if(expr.adt==='option<bool>')boolSlots[owner].add(arm.slot);
+            else if(expr.adt==='result<int,string>'&&arm.tag==='Err')stringSlots[owner].add(arm.slot);
+          } else if(arm.slot!==null)fail('discarded variant cannot bind a payload');
           const scopes=payload?[...active,arm.slot]:active;
           checked.push({tag:arm.tag,slot:arm.slot,
             body:node(arm.body,owner,depth+1,expected,scopes)});
@@ -491,28 +923,54 @@ export function validateProgramIRV2(input) {
         return {kind:'adtMatch',adt:expr.adt,subject,arms:checked};
       }
       case 'match': {
-        record(expr,['kind','subject','arms'],'match');
-        const subject=node(expr.subject,owner,depth+1,'int',active);
+        const typed=Object.hasOwn(expr,'subjectType');
+        record(expr,typed?['kind','subjectType','subject','arms']:['kind','subject','arms'],'match');
+        if(typed&&expr.subjectType!=='bool')fail('invalid explicit match domain');
+        const domain=typed?'bool':'int';
+        const scalar=v=>{if(domain==='int')return int(v);if(typeof v!=='boolean')fail('invalid boolean pattern');return v;};
+        const subject=node(expr.subject,owner,depth+1,domain,active);
         const arms=sequence(expr.arms,256,'match arms');
         if(!arms.length)fail('empty match');
         let wildcard=false;
         const literals=new Set();
         const checked=arms.map(arm=>{
-          record(arm,['value','body'],'match arm');
+          const disabled=Object.hasOwn(arm,'guardFalse');
+          record(arm,disabled?['value','body','guardFalse']:['value','body'],'match arm');
+          if(disabled){
+            if(arm.guardFalse!==true||arm.value!==null||domain!=='int'||wildcard)
+              fail('invalid or unreachable disabled scalar type arm');
+            return {value:null,body:node(arm.body,owner,depth+1,expected,active),guardFalse:true};
+          }
           let value;
           if(arm.value===null) {
             if(wildcard)fail('duplicate wildcard');
+            if(domain==='bool'&&literals.size===2)fail('unreachable wildcard after complete bool coverage');
             wildcard=true;value=null;
           } else {
             if(wildcard)fail('unreachable arm after wildcard');
-            value=int(arm.value);
-            if(literals.has(value))fail('duplicate scalar pattern');
-            literals.add(value);
+            if(Array.isArray(arm.value)){
+              const items=sequence(arm.value,64,'membership alternatives');
+              if(!items.length)fail('empty membership alternatives');
+              value=[];
+              const local=new Set();
+              for(const item of items){
+                const canonical=scalar(item);
+                if(local.has(canonical))fail('duplicate membership alternative');
+                local.add(canonical);
+                if(!literals.has(canonical))value.push(canonical);
+              }
+              if(!value.length)fail('unreachable membership arm');
+              for(const item of value)literals.add(item);
+            } else {
+              value=scalar(arm.value);
+              if(literals.has(value))fail('duplicate scalar pattern');
+              literals.add(value);
+            }
           }
           return {value,body:node(arm.body,owner,depth+1,expected,active)};
         });
-        if(!wildcard)fail('non-exhaustive int match');
-        return {kind:'match',subject,arms:checked};
+        if(!wildcard&&!(domain==='bool'&&literals.size===2))fail('non-exhaustive scalar match');
+        return {kind:'match',...(typed?{subjectType:'bool'}:{}),subject,arms:checked};
       }
       default:fail('unsupported expression kind');
     }
@@ -551,7 +1009,7 @@ export function validateProgramIRV2(input) {
         return {kind:'not',inner:methodNode(expr.inner,method,depth+1,'bool')};
       case 'binary':
         record(expr,['kind','op','left','right'],'method binary');
-        if(expected!=='int'||!['+','-','*','%','mod','^'].includes(expr.op))
+        if(expected!=='int'||!['+','-','*','/','%','mod','^','&','|','<<<','>>>','ashr'].includes(expr.op))
           fail('unsupported method arithmetic');
         return {kind:'binary',op:expr.op,
           left:methodNode(expr.left,method,depth+1,'int'),
@@ -563,6 +1021,13 @@ export function validateProgramIRV2(input) {
         return {kind:'compare',op:expr.op,
           left:methodNode(expr.left,method,depth+1,'int'),
           right:methodNode(expr.right,method,depth+1,'int')};
+      case 'boolCompare':
+        record(expr,['kind','op','left','right'],'method Boolean compare');
+        if(expected!=='bool'||!['==','!='].includes(expr.op))
+          fail('unsupported method Boolean comparison');
+        return {kind:'boolCompare',op:expr.op,
+          left:methodNode(expr.left,method,depth+1,'bool'),
+          right:methodNode(expr.right,method,depth+1,'bool')};
       case 'symbolCompare':
         record(expr,['kind','op','left','right'],'method Symbol compare');
         if(expected!=='bool'||(expr.op!=='=='&&expr.op!=='!='))
@@ -618,6 +1083,45 @@ export function validateProgramIRV2(input) {
     color[i]=1;for(const j of graph[i])visit(j);color[i]=2;
   }
   functions.forEach((_,i)=>visit(i));
+  // Conservative ordinary guest effect analysis, independent of source AST.
+  // The existing closed IR has no recursion. Memoization bounds transitive
+  // analysis; legacy declarations are inferred, not treated as pure.
+  const effects=new Map(),visiting=new Set();
+  function escapes(i){
+    if(effects.has(i))return effects.get(i);
+    if(visiting.has(i))fail('E_EFFECT: recursive effect graph unsupported');
+    visiting.add(i);
+    const fn=functions[i];
+    // Checked integer parameter admission can signal arithmetic overflow.
+    // For well-typed guest arguments this check cannot fail; do not treat
+    // malformed host arguments as a guest source effect.
+    const result=ordinary(fn.body);
+    visiting.delete(i);effects.set(i,result);return result;
+  }
+  function ordinary(n){
+    if(n===null||typeof n!=='object')return false;
+    switch(n.kind){
+      case 'trap':return false;
+      case 'tryCatch':return ordinary(n.handler);
+      case 'guestEffect':return n.effect==='throw';
+      case 'rethrow':case 'throwError':return true;
+      case 'call':case 'namedCall':return n.args.some(ordinary)||escapes(n.target);
+      case 'trapMethod':case 'trapOptionMethod':case 'trapBoolMethod':return n.name==='unwrap'||ordinary(n.receiver);
+      case 'intrinsic':return ['Option.unwrap','Option.boolUnwrap','Result.unwrap','Result.stringUnwrap'].includes(n.name)||n.args.some(ordinary);
+      case 'methodCall':case 'namedMethodCall':return true; // no method effect summaries yet
+      case 'binary':return ['+','-','*','/','%','mod','<<','>>','<<<','>>>','ashr'].includes(n.op)||ordinary(n.left)||ordinary(n.right);
+      case 'neg':case 'i32Check':case 'refinementCheck':return true;
+      default:return Object.values(n).some(v=>Array.isArray(v)?v.some(ordinary):ordinary(v));
+    }
+  }
+  for(let i=0;i<functions.length;i++){
+    const fn=functions[i];
+    if(fn.throws?.length===0&&escapes(i))
+      fail('E_EFFECT: undeclared escaping ordinary throw in '+fn.name);
+    // A declared Error must not resolve to a shadowed nominal type.
+    if((fn.throws?.length||fn.paramTypes?.includes('error'))&&([...headers,...generatorHeaders,...classHeaders].some(h=>h.name==='Error')||seenModules.has('Error')||fn.params.includes('Error')))
+      fail('E_EFFECT: throws(Error) requires unshadowed core Error');
+  }
   return {
     schemaVersion:PROGRAM_IR_VERSION,dialect:PROGRAM_IR_DIALECT,
     integerModel:PROGRAM_IR_INT_MODEL,sourceNamespace:namespace,

@@ -1,0 +1,45 @@
+name: Actor trace lifecycle reference
+on:
+  pull_request:
+    paths:
+      - 'tests/actor_trace_typed_lifecycle_model.rs'
+      - 'tools/actor-trace-v2/**'
+      - 'contracts/actor-trace-v2.json'
+      - '.github/workflows/actor-trace-lifecycle-reference.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tests/actor_trace_typed_lifecycle_model.rs'
+      - 'tools/actor-trace-v2/**'
+      - 'contracts/actor-trace-v2.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Exact head lifecycle oracle
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(git hash-object contracts/actor-trace-v2.json)" = "732cf613c10a49bc75280f31ecfe6559614d4702"
+          git rev-parse HEAD 'HEAD^{tree}'
+          git hash-object tests/actor_trace_typed_lifecycle_model.rs tools/actor-trace-v2/src/main.rs tools/actor-trace-v2/Cargo.lock
+          rustc --version
+          cargo --version
+          model_dir="$(mktemp -d)"
+          trap 'rm -rf "$model_dir"' EXIT
+          rustc --edition=2021 --test tests/actor_trace_typed_lifecycle_model.rs -o "$model_dir/lifecycle-debug"
+          "$model_dir/lifecycle-debug" --nocapture
+          rustc --edition=2021 --test -C opt-level=3 tests/actor_trace_typed_lifecycle_model.rs -o "$model_dir/lifecycle-release"
+          "$model_dir/lifecycle-release" --nocapture
+          cargo test --locked --manifest-path tools/actor-trace-v2/Cargo.toml -- --nocapture
+          cargo test --release --locked --manifest-path tools/actor-trace-v2/Cargo.toml -- --nocapture

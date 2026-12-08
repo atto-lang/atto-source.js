@@ -120,3 +120,7 @@ Until the source-org runner allocates and executes the exact PR head's test
 steps, do not promote any of these independent checks to compiler release
 acceptance. Keep the old .ores numeric fixture syntax solely for explicit
 compatibility; use .atto for new AttoLang programs as the migration lands.
+
+## Actual-main transitive receipt integration
+
+The receipt links 17 exact-blob compiler modules in memory using Node 22 experimental vm modules, with a maximum of 32 modules, 512 KiB per module and 2 MiB total. The loader is independently pinned. This is trusted compiler linkage, not a sandbox or production parity claim; all source and graph changes require review and repinning.

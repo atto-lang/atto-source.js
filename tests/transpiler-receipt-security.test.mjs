@@ -8,15 +8,32 @@ import {execFileSync,spawnSync} from 'node:child_process';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const inputs=[
-  'src/program-v2.mjs','src/program-ir-v2.mjs','src/parity-json-strict.mjs',
-  'src/execution-domain-admission.mjs',
-  'scripts/transpiler-parity-receipt.mjs',
-  'contracts/v1/transpiler-parity-candidates.json',
-  'tests/transpiler-admission-audit.test.mjs',
-  'tests/transpiler-strict-ir-matrix.test.mjs',
-  'tests/transpiler-program-v2-matrix.test.mjs',
-  'tests/transpiler-parity-candidates.test.mjs',
-  'tests/transpiler-receipt-security.test.mjs'
+  "src/program-v2.mjs",
+  "src/parity-json-strict.mjs",
+  "src/shared-return-lifetime-v1.mjs",
+  "src/contextual-scalar-v1.mjs",
+  "src/portable-unicode-identifier-v1.mjs",
+  "src/closed-named-stage.mjs",
+  "src/verified-quantity-source.mjs",
+  "src/measure-prelude.mjs",
+  "src/bang-keyword-separator.mjs",
+  "src/program-ir-v2.mjs",
+  "src/compiler-owned-testing-scalar.mjs",
+  "src/execution-domain-admission.mjs",
+  "src/http-actor-admission.mjs",
+  "src/automatic-prelude.mjs",
+  "src/core-boolean-intrinsics.mjs",
+  "src/lifetime-regions-v1.mjs",
+  "src/ir-data-snapshot.mjs",
+  "scripts/transpiler-parity-receipt.mjs",
+  "scripts/sealed-module-graph.mjs",
+  "verification/sealed-module-graph.test.mjs",
+  "contracts/v1/transpiler-parity-candidates.json",
+  "tests/transpiler-admission-audit.test.mjs",
+  "tests/transpiler-strict-ir-matrix.test.mjs",
+  "tests/transpiler-program-v2-matrix.test.mjs",
+  "tests/transpiler-parity-candidates.test.mjs",
+  "tests/transpiler-receipt-security.test.mjs"
 ];
 const git=(cwd,...args)=>execFileSync('/usr/bin/git',args,{
   cwd,encoding:'utf8',env:{PATH:'/usr/bin:/bin',HOME:cwd,LANG:'C'}
@@ -35,7 +52,7 @@ async function fixture(){
   return dir;
 }
 const receipt=dir=>spawnSync(process.execPath,
-  ['scripts/transpiler-parity-receipt.mjs'],{
+  ['--experimental-vm-modules','scripts/transpiler-parity-receipt.mjs'],{
     cwd:dir,encoding:'utf8',timeout:60000,maxBuffer:4*1024*1024,
     env:{PATH:'/usr/bin:/bin',HOME:dir,LANG:'C'}
   });
@@ -150,7 +167,7 @@ test('committed oversized compiler is rejected before any module evaluation',
     const input=join(dir,'src/program-v2.mjs');
     const payload="import {writeFileSync} from 'node:fs';\n"+
       "writeFileSync('OVERSIZED_COMPILER_EXECUTED','bad');\n"+
-      "//"+'x'.repeat(262144);
+      "//"+'x'.repeat(524288);
     await writeFile(input,payload);
     git(dir,'add','--','src/program-v2.mjs');
     git(dir,'-c','user.name=JS Receipt Test','-c','user.email=receipt@example.invalid',
@@ -175,5 +192,20 @@ test('committed execution-domain dependency substitution is refused before evalu
     assert.notEqual(r.status,0);
     assert.match(r.stderr,/approved dependency graph/);
     await assert.rejects(access(join(dir,'UNAPPROVED_DOMAIN_EXECUTED')));
+  }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('transitive leaf substitution is rejected before evaluation', {skip:!supported},async()=>{
+  const dir=await fixture();
+  try {
+    const path=join(dir,'src/lifetime-regions-v1.mjs');
+    await writeFile(path,(await readFile(path,'utf8'))+
+      "\nimport {writeFileSync} from 'node:fs';\nwriteFileSync('UNAPPROVED_LEAF_EXECUTED','bad');\n");
+    git(dir,'add','--','src/lifetime-regions-v1.mjs');
+    git(dir,'-c','user.name=JS Receipt Test','-c','user.email=receipt@example.invalid','commit','-qm','transitive leaf negative fixture');
+    const r=receipt(dir);
+    assert.notEqual(r.status,0);
+    assert.match(r.stderr,/approved dependency graph/);
+    await assert.rejects(access(join(dir,'UNAPPROVED_LEAF_EXECUTED')));
   }finally{await rm(dir,{recursive:true,force:true});}
 });
