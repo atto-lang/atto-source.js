@@ -134,6 +134,7 @@ export function compileIntConstLambdaDirect(tokens) {
     if (block) expect('return');
     // Resolve parameters before preceding immutable literal bindings. Never
     // splice source identifiers into emitted code. At most one operation.
+    const bodyStart = i;
     let body;
     if (has('-') || peek().kind === 'int') {
       body = {kind:'literal',value:number()};
@@ -169,6 +170,36 @@ export function compileIntConstLambdaDirect(tokens) {
         ? {kind:'param',index,times,subtract,operand,rhsIndex}
         : {kind:'capture',value:captures.get(identifier),times,subtract,operand,rhsIndex};
     } else fail('E_SYNTAX', 'only a bounded scalar lambda body is lowered');
+    // Only the explicitly typed, plain local leading-result subset admits
+    // compound bodies. Preserve the legacy one-operation parser and its
+    // diagnostics; replay from the first atom when a second operator appears.
+    if (leadingResult && !moduleScope && !explicit && !explicitFnc &&
+        params.every(p => p.type === 'int') && ['+','-','*'].includes(peek().value)) {
+      i = bodyStart;
+      let operations = 0;
+      const precedence = () => has('*') ? 20 : has('+') || has('-') ? 10 : -1;
+      const atom = () => {
+        if (has('-') || peek().kind === 'int') return '('+number()+'n)';
+        const identifier = name();
+        if (identifier === '_') fail('E_CONST', 'discarded parameter cannot be read');
+        const slot = params.findIndex(p => p.name === identifier);
+        if (slot >= 0) return '_p'+slot;
+        if (!captures.has(identifier)) fail('E_CONST', 'unknown or unsupported capture');
+        return '('+captures.get(identifier)+'n)';
+      };
+      const expression = (min=0,depth=0) => {
+        if (depth > 8) fail('E_UNSUPPORTED', 'compound lambda body depth');
+        let left = atom();
+        while (precedence() >= min) {
+          if (++operations > 8) fail('E_UNSUPPORTED', 'compound lambda body operation budget');
+          const op = peek().value, bp = precedence(); i++;
+          const right = expression(bp+1,depth+1);
+          left = '_checked(('+left+')'+op+'('+right+'))';
+        }
+        return left;
+      };
+      body = {kind:'compound',expression:expression()};
+    }
     if (block) { expect(';'); expect('}'); }
     if (take('as')) {
       if (declared) fail('E_SYNTAX', 'duplicate lambda result annotation');
@@ -229,6 +260,22 @@ export function compileIntConstLambdaDirect(tokens) {
   }
   // Scalarize only literal, immutable tuples in this closed source profile.
   // No general tuple object, ownership-sensitive projection or adapter ABI.
+  const explicitlyTyped = binding.params.every(p => p.type !== null);
+  let calls = 0;
+  const normalizeArgs = args => {
+    if (args.length !== binding.params.length) fail('E_ARITY', 'missing lambda arguments');
+    for (let k = 0; k < args.length; k++) {
+      const p = binding.params[k];
+      if (p.type !== null && p.type !== args[k].type) fail('E_TYPE', 'lambda argument type mismatch');
+      if (p.type === null) p.type = args[k].type;
+    }
+    return args;
+  };
+  const renderArgs = args => args.map(arg => arg.type === 'int' && typeof arg.value === 'bigint' ? `${arg.value}n` : String(arg.value)).join(',');
+  const directCall = args => {
+    if (++calls > 16) fail('E_UNSUPPORTED', 'too many direct invocations');
+    return `_lambda(${renderArgs(normalizeArgs(args))})`;
+  };
   let computedArithmetic = false;
   let argumentOps = 0;
   const computedArg = (min=0,depth=0) => {
@@ -237,6 +284,12 @@ export function compileIntConstLambdaDirect(tokens) {
     if (take('(')) {
       left=computedArg(0,depth+1);
       expect(')');
+    } else if (has(binding.functionName)) {
+      // Only the leading-result, explicitly typed direct-call profile admits
+      // nested calls. No inference from an unfinished outer invocation.
+      if (!explicitlyTyped || !binding.leadingResult) fail('E_UNSUPPORTED','nested call requires explicit types');
+      i++;
+      left=directCall(parseArgs(false,true,depth+1));
     } else left=`${number()}n`;
     while (true) {
       const bp=has('*')?20:has('+')||has('-')?10:-1;
@@ -248,7 +301,7 @@ export function compileIntConstLambdaDirect(tokens) {
       computedArithmetic=true;
     }
   };
-  const parseArgs = (tupleSyntax = false, computed = false) => {
+  const parseArgs = (tupleSyntax = false, computed = false, depth = 0) => {
     const args = [];
     let separated = false;
     expect('(');
@@ -259,8 +312,8 @@ export function compileIntConstLambdaDirect(tokens) {
         let value; let type;
         if (take('true')) { value = true; type = 'bool'; }
         else if (take('false')) { value = false; type = 'bool'; }
-        else if (computed && (has('(') || has('-') || token.kind === 'int')) {
-          value = computedArg(); type = 'int';
+        else if (computed && (has('(') || has('-') || token.kind === 'int' || has(binding.functionName))) {
+          value = computedArg(0,depth); type = 'int';
         } else if (has('-') || token.kind === 'int') { value = number(); type = 'int'; }
         else fail('E_TYPE', 'direct lambda arguments must be scalar literals');
         const p = binding.params[args.length];
@@ -322,23 +375,11 @@ export function compileIntConstLambdaDirect(tokens) {
       direct = true;
     }
   }
-  const normalizeArgs = args => {
-    if (args.length !== binding.params.length) fail('E_ARITY', 'missing lambda arguments');
-    for (let k = 0; k < args.length; k++) {
-      const p = binding.params[k];
-      if (p.type !== null && p.type !== args[k].type) fail('E_TYPE', 'lambda argument type mismatch');
-      if (p.type === null) p.type = args[k].type;
-    }
-    return args;
-  };
-  const renderArgs = args => args.map(arg => arg.type === 'int' && typeof arg.value === 'bigint' ? `${arg.value}n` : String(arg.value)).join(',');
-  const directCall = args => `_lambda(${renderArgs(normalizeArgs(args))})`;
   let answer = directCall(args);
   let terminalArithmetic = false;
   if (direct && binding.leadingResult && ['+','-','*'].includes(peek().value)) {
     // Only explicit leading result heads opt into this bounded terminal
     // direct-call grammar. Do not broaden tuple, member or legacy admission.
-    let calls = 1;
     let operations = 0;
     const precedence = () => has('*') ? 20 : has('+') || has('-') ? 10 : -1;
     const atom = depth => {
@@ -349,8 +390,7 @@ export function compileIntConstLambdaDirect(tokens) {
         return value;
       }
       requireCallable();
-      if (++calls > 16) fail('E_UNSUPPORTED', 'too many direct invocations');
-      return directCall(parseArgs(false,true));
+      return directCall(parseArgs(false,true,depth+1));
     };
     const rest = (left,min,depth) => {
       if (depth > 16) fail('E_UNSUPPORTED', 'terminal expression depth');
@@ -377,15 +417,17 @@ export function compileIntConstLambdaDirect(tokens) {
   const checks = binding.params.map((p,k) => p.type === 'int'
     ? `if(typeof _p${k}!=="bigint"||_p${k}<-(1n<<63n)||_p${k}>(1n<<63n)-1n)throw new TypeError("E_TYPE: int argument");`
     : `if(typeof _p${k}!=="boolean")throw new TypeError("E_TYPE: bool argument");`);
-  const expr = binding.body.kind === 'literal'
+  const expr = binding.body.kind === 'compound' ? binding.body.expression : binding.body.kind === 'literal'
     ? `${binding.body.value}n`
     : `${binding.body.kind === 'capture' ? '('+binding.body.value+'n)' : '_p'+binding.body.index}${binding.body.times ? '*' : binding.body.subtract ? '-' : '+'}(${binding.body.rhsIndex >= 0 ? '_p'+binding.body.rhsIndex : binding.body.operand+'n'})`;
   const checkedReturn = `const _result=${expr};if(_result<-(1n<<63n)||_result>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW: checked signed i64");return _result;`;
   return [
     '// Checked, nonescaping scalar const fnc. No closure environment or host imports.',
-    'export function main(){',
+    // Both helpers reference only parameters and literal constants. Keep them
+    // module-scoped so repeated guest entry does not instantiate nested functions.
     `function _lambda(${paramNames.join(',')}){${checks.join('')}${checkedReturn}}`,
-    ...(terminalArithmetic || computedArithmetic ? ['function _checked(v){if(v<-(1n<<63n)||v>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW: checked signed i64");return v;}'] : []),
+    ...(terminalArithmetic || computedArithmetic || binding.body.kind === 'compound' ? ['function _checked(v){if(v<-(1n<<63n)||v>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW: checked signed i64");return v;}'] : []),
+    'export function main(){',
     `return ${answer};`,
     '}',
     ''

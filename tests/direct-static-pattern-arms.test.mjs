@@ -83,6 +83,30 @@ test('discard cannot grant capture authority or relax constructor arity',()=>{
   assert.throws(()=>compileProgramIRV2(forgedNone),/error: program IR:/);
 });
 
+test('closed matcher equality union erases to checked scalar dispatch',async()=>{
+  for(const [subject,arms] of [['5','p -> 42, _ -> 0'],['4294967301','p -> 42, _ -> 0'],['6','p -> 0, _ -> 42']]){
+    const src=source('const Pattern p = match |x| -> x eq 5 || x eq 4294967301;',subject,arms);
+    assert.equal((await load(src)).main(),42n);
+  }
+  const src=source('const Pattern[] ps = [on 1, match |x| -> x eq -9223372036854775808 || x eq 7];','7','ps[0] -> 0, ps[1] -> 42, _ -> 0');
+  assert.equal((await load(src)).main(),42n);
+});
+test('closed matcher cannot capture, invoke, allocate or bypass exact type admission',()=>{
+  for(const expr of ['match |x| -> y eq 5','match |x| -> x eq y','match |x| -> call(x)','match |x| -> x eq 1 || y eq 2','match |x| -> x eq 1 || x eq 1','match |x| -> x eq 9223372036854775808','match |x| -> x eq 1 && x eq 2','match |x| -> x eq true','match |x,y| -> x eq 1','match fn_name']){
+    assert.throws(()=>compileProgramV2(source('const Pattern p = '+expr+';','5','p -> 42, _ -> 0')),/error:/i,expr);
+  }
+  assert.throws(()=>compileProgramV2(source('const Pattern p = match |x| -> x eq 5;','true','p -> 42, _ -> 0')),/error:/i);
+});
+
+test('finite matcher admits exactly 64 full-width alternatives and rejects 65',async()=>{
+  const values=[...Array.from({length:62},(_,i)=>BigInt(i)), -9223372036854775808n,9223372036854775807n];
+  const def=(xs)=>'const Pattern p = match |v| -> '+xs.map(x=>'v eq '+x).join(' || ')+';';
+  const fn=(xs,x)=>def(xs)+' fnc classify(int v): int { return match<int> v over p -> 42, _ -> 17 end; } pub fnc main(): int { return classify('+x+'); }';
+  for(const x of values) assert.equal((await load(fn(values,x))).main(),42n,String(x));
+  for(const x of [-1n,62n,4294967296n]) assert.equal((await load(fn(values,x))).main(),17n,String(x));
+  for(const xs of [[...values,62n],[...values.slice(0,-1),0n]]) assert.throws(()=>compileProgramV2(fn(xs,0n)),/error:/i);
+});
+
 // Cross-backend candidate: exact i64 equality and semantic coverage of distinct slots.
 test('direct descriptors retain i64 width and prove coverage by predicate, not slot identity',async()=>{
   for(const src of ["const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967297); }","const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(1); }"]) assert.equal((await load(src)).main(),42n,src);

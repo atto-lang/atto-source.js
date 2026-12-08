@@ -94,11 +94,12 @@ test('match else, lazy branches, and negative validations',async()=>{
   const ns=await execute('pub fnc pick(int n): int {return match n on 1 -> {42;} else -> {Integer.rem(1, 0);} end;}');
   assert.equal(ns.pick(1n),42n);
   assert.throws(()=>ns.pick(2n),RangeError);
-  // Braced arm-local return is an admitted expression result on both
-  // baseline and named-pattern candidates, not an enclosing transfer.
-  const braced=await execute('pub fnc f(int x): int {return match x over on _ -> {return 1;} end;}');
-  assert.equal(braced.f(42n),1n);
-  assert.equal(braced.f(-5n),1n);
+  // Merged #453 admits a final return in a closed scalar match arm.
+  const returning=await execute('pub fnc f(int x): int {return match x over on _ -> {return 1;} end;}');
+  assert.equal(returning.f(0n),1n);
+  assert.equal(returning.f(9223372036854775807n),1n);
+  assert.equal(returning.f(42n),1n);
+  assert.equal(returning.f(-5n),1n);
   const typed=await execute('pub fnc f(int x): int {return match x over on 1 -> {return 42;} on _ -> {return 0;} end;}');
   assert.equal(typed.f(1n),42n);
   assert.equal(typed.f(2n),0n);
@@ -107,7 +108,6 @@ test('match else, lazy branches, and negative validations',async()=>{
     'pub fnc f(int x): int {return match x over on 0 -> {1;} end;}',
     'pub fnc f(int x): int {return match x over on 1 -> {1;} on 1 -> {2;} on _ -> {3;} end;}',
     'pub fnc f(int x): int {return match x over on _ -> {1;} on 2 -> {2;} end;}',
-
     'pub fnc f(int x): int {return match x over on 9223372036854775808 -> {1;} on _ -> {2;} end;}'
   ])assert.throws(()=>compileProgramV2(source),/error: program v2:/,source);
 });
