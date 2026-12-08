@@ -1,0 +1,29 @@
+name: Actual JS bounded vision scalar guest
+on:
+  pull_request:
+    paths: ['src/**', 'tests/vision-scalar.test.mjs', '.github/workflows/vision-scalar.yml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Execute exact head generated JS against BigInt oracle
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git write-tree)" = "$(git rev-parse 'HEAD^{tree}')"
+          node --test tests/vision-scalar.test.mjs | tee "$RUNNER_TEMP/vision.log"
+          grep -F 'JS_VISION_ESM_PASS cases=30758 wrong_oracle=1' "$RUNNER_TEMP/vision.log"
+          grep -Fx '# pass 1' "$RUNNER_TEMP/vision.log"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/vision.log"
