@@ -106,3 +106,9 @@ test('finite matcher admits exactly 64 full-width alternatives and rejects 65',a
   for(const x of [-1n,62n,4294967296n]) assert.equal((await load(fn(values,x))).main(),17n,String(x));
   for(const xs of [[...values,62n],[...values.slice(0,-1),0n]]) assert.throws(()=>compileProgramV2(fn(xs,0n)),/error:/i);
 });
+
+// Cross-backend candidate: exact i64 equality and semantic coverage of distinct slots.
+test('direct descriptors retain i64 width and prove coverage by predicate, not slot identity',async()=>{
+  for(const src of ["const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967297); }","const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(1); }"]) assert.equal((await load(src)).main(),42n,src);
+  for(const src of ["const Pattern[] ps = [on 5,on 5]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(5); }","const Pattern[] ps = [on 5,on 7]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0 end; } pub fnc main(): int { return classify(5); }"]) assert.throws(()=>compileProgramV2(src),/error:/i,src);
+});
