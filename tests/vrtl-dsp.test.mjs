@@ -44,4 +44,34 @@ test(profile+' independent signed division and boundary differential',async()=>{
   console.log('VRTL_DSP_JS profile='+profile+' differential='+count+' failures=0');
 });
 
+if(profile==='canonical-const-set')test('canonical DSP complete count boundaries and quotient classes',async()=>{
+  const m=await guest();
+  const invalid=-9223372036854775807n;
+  assert.equal(m.vrtl_dsp_fixture(),42n);
+  let classes=0,windows=0,cases=0;
+  for(let q=0n;q<=32768n;q++){
+    assert.equal(m.vrtl_dsp_quotient(q,1n),q);
+    classes++;
+  }
+  for(let n=1n;n<=65536n;n++){
+    for(const s of [-32768n*n,-32768n*n+1n,-1n,0n,32767n*n-1n,32767n*n]){
+      assert.equal(m.vrtl_dsp_average(s,n),s/n,`valid sum=${s} count=${n}`);
+      cases++;
+    }
+    for(const s of [-32768n*n-1n,32767n*n+1n]){
+      assert.equal(m.vrtl_dsp_average(s,n),invalid,`invalid sum=${s} count=${n}`);
+      cases++;
+    }
+    windows++;
+  }
+  // Independent negative control: omitting the highest quotient bit loses 32768.
+  let witnesses=0;
+  for(let q=0n;q<=32768n;q++)if((q&32767n)!==q)witnesses++;
+  assert.equal(witnesses,1);
+  assert.equal(classes,32769);
+  assert.equal(windows,65536);
+  assert.equal(cases,524288);
+  console.log('DSP_COMPLETE_COUNT_BOUNDARIES|classes='+classes+'|counts='+windows+'|cases='+cases+'|negative_witnesses='+witnesses);
+});
+
 }

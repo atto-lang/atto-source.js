@@ -162,3 +162,34 @@ test("actor ECS hot path bypasses frozen diagnostic address records",()=>{
     q.retire();
   }
 });
+
+test("append-only worker storage fences unused capacity in every layout",()=>{
+  const fields=[{name:"id",type:"u32"},{name:"x",type:"f64"},{name:"flag",type:"bool"}];
+  for(const [layout,opts] of [
+    ["aos",{}],["soa",{}],["aosoa",{tileWidth:4}],
+    ["soaos",{groups:[["id","flag"],["x"]]}]
+  ]){
+    const store=new WorkerMixedLayout({fields,rows:8193,initialLength:0,layout,...opts});
+    assert.equal(store.rows,0);
+    assert.equal(store.capacity,8193);
+    for(const fn of [()=>store.read(0,"id"),()=>store.write(0,"id",1),()=>store.address(0,"id")])
+      assert.throws(fn,/initialized length/);
+    for(let i=0;i<8193;i++){
+      assert.equal(store.appendZeroedRow(),i);
+      assert.equal(store.read(i,"id"),0);
+      assert.equal(store.read(i,"flag"),false);
+      store.write(i,"id",i+1);
+      store.write(i,"x",i===0?-0:i+0.25);
+      store.write(i,"flag",i%2===0);
+    }
+    assert.equal(store.rows,8193);
+    assert.equal(Object.is(store.read(0,"x"),-0),true);
+    for(let i=0;i<16384;i++)assert.equal(store.read(i%8193,"id"),i%8193+1);
+    assert.throws(()=>store.appendZeroedRow(),/capacity exceeded/);
+    assert.equal(store.rows,8193);
+    assert.throws(()=>store.read(8193,"id"),/bounds/);
+    store.retire();
+    assert.throws(()=>store.appendZeroedRow(),/retired/);
+  }
+  assert.throws(()=>new WorkerMixedLayout({fields,rows:2,layout:"aos",initialLength:3}),RangeError);
+});
