@@ -1,0 +1,30 @@
+name: Queue delivery shared scalar guard
+on:
+  pull_request:
+    paths: ['contracts/queue-delivery-v1/**', '.github/workflows/queue-delivery-v1.yml', 'tests/queue-delivery-v1.test.mjs']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Bind source and fixture to exact commit
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto
+          sha256sum contracts/queue-delivery-v1/lease-guards.atto
+      - name: Execute emitted ESM and serialized IR parity, kill five gate mutants
+        run: |
+          set -euo pipefail
+          node --test tests/queue-delivery-v1.test.mjs | tee "$RUNNER_TEMP/attoxp-delivery.log"
+          grep -F 'QUEUE_DELIVERY_SCALAR_PASS cases=27 mutants=5' "$RUNNER_TEMP/attoxp-delivery.log"
