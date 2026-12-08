@@ -1,0 +1,27 @@
+name: Checked atomic mixed history
+on:
+  pull_request:
+    paths:
+      - 'src/checked-atomic-i64-cell-v1.mjs'
+      - 'tests/checked-atomic-i64-mixed-history.mjs'
+      - '.github/workflows/checked-atomic-mixed-history.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run actual host cell history checker
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git hash-object src/checked-atomic-i64-cell-v1.mjs
+          node tests/checked-atomic-i64-mixed-history.mjs

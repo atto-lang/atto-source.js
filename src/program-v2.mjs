@@ -146,7 +146,10 @@ function normalizeProcessSymbolName(input) {
 export function tokenizeCountedProfileSource(source) { return tokenize(source); }
 // Separate opt-in lexer entry: only the closed scheduled profile consumes take! formals.
 export function tokenizeScheduledUnwindSource(source) { return tokenize(source,true); }
-function tokenize(source, scheduledFutureFormals=false) {
+// Explicit metadata lexer entry preserves source locations and ordinary
+// trivia; default compiler tokenization still rejects annotation markers.
+export function tokenizeClosedMetadataProfileSource(source) { return tokenize(source,false,true); }
+function tokenize(source, scheduledFutureFormals=false, metadataProfile=false) {
   validateSourceText(source);
   if (new TextEncoder().encode(source).length > MAX_BYTES) fail('oversized or invalid source');
   requireWellFormedCheckedI64Header(source);
@@ -364,6 +367,8 @@ function tokenize(source, scheduledFutureFormals=false) {
       for(let n=0;n<marker.length;n++)advance();
     } else if (source.startsWith('^^',pos)) {
       emit('sym','^^',start); advance(); advance();
+    } else if (c==='@' && metadataProfile===true) {
+      emit('sym',c,start); advance();
     } else if ('(){}[]:,;+-*/=.<>!¬?^&|'.includes(c)) {
       emit('sym',c,start); advance();
     } else fail('unsupported character',start);
