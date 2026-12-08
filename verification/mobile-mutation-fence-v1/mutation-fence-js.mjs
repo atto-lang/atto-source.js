@@ -1,12 +1,12 @@
 // Independent serialized host reference. No external effects or durable storage.
 const MAX=256, LIMIT=9007199254740991n, UINT64=(1n<<64n)-1n, GENMAX=(1n<<63n)-1n;
 const validId=x=>typeof x==='bigint'&&x>=0n&&x<=UINT64;
-const validScope=x=>x&&x.domain instanceof Uint8Array&&x.domain.length===16&&x.domain.some(v=>v!==0)&&typeof x.generation==='bigint'&&x.generation>0n&&x.generation<=GENMAX;
+const validScope=x=>x&&x.domain instanceof Uint8Array&&x.domain.length===16&&typeof x.generation==='bigint'&&x.generation>0n&&x.generation<=GENMAX;
 export function createMutationFence(){
  let scope=null,owner=0n,ownerHigh=0n,next=0n,high=0n,phase=0,capacity=0,grants=0;
  const actor=new Map(),resources=new Map();
  const ret=(status,...words)=>[status,words];
- function bind(x){if(!validScope(x))return -1;if(scope||high)return 0;scope={domain:x.domain.slice(),generation:x.generation};return 1;}
+ function bind(x){if(!validScope(x)||!x.domain.some(v=>v!==0))return -1;if(scope||high)return 0;scope={domain:x.domain.slice(),generation:x.generation};return 1;}
  function cancel(cap){const ids=[];for(const [t,q] of actor){if(cap!==5&&q.cap!==cap)continue;switch(q.state){case 'ready':actor.delete(t);break;case 'starting':q.state='stop-start';break;case 'early-ready':q.state='early-stop';break;case 'active':q.state='retiring';ids.push(t);break;}}return ids;}
  function settle(t,v){const q=actor.get(t);if(!q)return 0;switch(q.state){case 'starting':q.state='early-ready';q.value=v;return 1;case 'stop-start':q.state='early-stop';return 1;case 'retiring':actor.delete(t);return 1;case 'active':if(phase)return 0;q.state='ready';q.value=v;return 1;default:return 0;}}
  function call(x,op,args){
