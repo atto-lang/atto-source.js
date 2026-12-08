@@ -7,6 +7,9 @@ on:
       - 'tests/unwind-runtime-lexical-refinement.test.mjs'
       - 'tests/unwind-runtime-scheduled-refinement.test.mjs'
       - 'tests/unwind-capture-slot-recovery-refinement.test.mjs'
+      - 'src/select-continuation-fence.mjs'
+      - 'tests/scheduled-cleanup-cancellation-refinement.test.mjs'
+      - 'tests/scheduled-cleanup-progress-refinement.test.mjs'
       - '.github/workflows/unwind-runtime-scheduled-refinement.yml'
   push:
     branches: [main]
@@ -16,6 +19,9 @@ on:
       - 'tests/unwind-runtime-lexical-refinement.test.mjs'
       - 'tests/unwind-runtime-scheduled-refinement.test.mjs'
       - 'tests/unwind-capture-slot-recovery-refinement.test.mjs'
+      - 'src/select-continuation-fence.mjs'
+      - 'tests/scheduled-cleanup-cancellation-refinement.test.mjs'
+      - 'tests/scheduled-cleanup-progress-refinement.test.mjs'
       - '.github/workflows/unwind-runtime-scheduled-refinement.yml'
 permissions:
   contents: read
@@ -39,7 +45,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          node --test tests/unwind-runtime-lexical-refinement.test.mjs tests/unwind-runtime-scheduled-refinement.test.mjs tests/unwind-capture-slot-recovery-refinement.test.mjs
+          node --test tests/unwind-runtime-lexical-refinement.test.mjs tests/unwind-runtime-scheduled-refinement.test.mjs tests/unwind-capture-slot-recovery-refinement.test.mjs tests/scheduled-cleanup-cancellation-refinement.test.mjs tests/scheduled-cleanup-progress-refinement.test.mjs
           npm test
           npm run check
           test -z "$(git status --porcelain)"
