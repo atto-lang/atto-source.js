@@ -64,6 +64,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
+      - name: Test sealed transitive module graph prototype
+        run: |
+          set -euo pipefail
+          test "$(git hash-object --no-filters scripts/sealed-module-graph.mjs)" = c30c43c2a58b577eb0c6d2e3c2974ce627b7923f
+          test "$(git hash-object --no-filters verification/sealed-module-graph.test.mjs)" = 8bbcc20f271e84fb9594b41e4551098433aa8b40
+          node --experimental-vm-modules --test verification/sealed-module-graph.test.mjs
       - name: Execute pinned Java/LLVM canonical scalar source through JS ESM
         run: npm run test:atto-canonical
       - name: Execute checked-i64 guest differential suite
