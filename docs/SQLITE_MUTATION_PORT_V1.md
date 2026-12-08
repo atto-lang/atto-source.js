@@ -1,0 +1,3 @@
+# SQLite capability mutation port v1
+
+Node-only independent SQLite reference with fixed trusted path/owner/capability and persisted count/payload retention bounds; distinct database format from atto-db, no synchronization or receipt compaction. Replay before quota; atomic fence and publication; strict UTF-8 and private-memory bounds for narrow Wasm import. Test fixture is hand-encoded actual Wasm, NOT Atto compiler output. No browser storage, network, async scheduling or zero-GC claim. Host must authorize path and identity and not expose port or capability object to guest JS. This is distinct from refund ledger PR #860/#855/#863. Proposed profile, not normative contract.
