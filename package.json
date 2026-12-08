@@ -15,9 +15,39 @@
     "test:transpiler-hardening": "node --test tests/transpiler-admission-audit.test.mjs tests/transpiler-strict-ir-matrix.test.mjs tests/transpiler-program-v2-matrix.test.mjs tests/transpiler-parity-candidates.test.mjs tests/transpiler-receipt-security.test.mjs",
     "check": "node bin/oreslang-jsc.mjs --check tests/fixtures/arithmetic.ores",
     "parity:js": "node bin/js-semantic-parity-report.mjs",
-    "parity:numeric-js": "node bin/js-numeric-boundary-report.mjs"
+    "parity:numeric-js": "node bin/js-numeric-boundary-report.mjs",
+    "parity:transpiler-receipt": "node scripts/transpiler-parity-receipt.mjs"
   },
   "exports": {
+    ".": "./src/compiler.mjs",
+    "./build-package": "./src/build-package.mjs",
+    "./host-bridge": "./src/host-bridge.mjs",
+    "./host-bridge.node": "./src/host-bridge.node.mjs",
+    "./package-admission": "./src/package-admission.mjs",
+    "./load-trusted-package.node": "./src/load-trusted-package.node.mjs",
+    "./scalar-ir": "./src/scalar-ir.mjs",
+    "./program-v2": "./src/program-v2.mjs",
+    "./class-methods-v1": "./src/class-methods-v1.mjs",
+    "./class-method-ir-v1": "./src/class-method-ir-v1.mjs",
+    "./symbol-wire-v1": "./src/symbol-wire-v1.mjs",
+    "./multiple-inheritance": "./src/multiple-inheritance.mjs",
+    "./program-ir-v2": "./src/program-ir-v2.mjs",
+    "./java-js-parity-v1": "./src/java-js-parity-v1.mjs",
+    "./js-numeric-boundary-v1": "./src/js-numeric-boundary-v1.mjs",
+    "./static-facts-v0.node": "./src/static-facts-v0.node.mjs",
+    "./actor-host.browser": "./src/actor-host.browser.mjs",
+    "./actor-host.node": "./src/actor-host.node.mjs",
+    "./tenant-isolation-policy": "./src/tenant-isolation-policy.mjs",
+    "./worker-actor-client": "./src/worker-actor-client.mjs",
+    "./freestanding-core": "./src/freestanding-core.mjs",
+    "./freestanding-core-link": "./src/freestanding-core-link.mjs",
+    "./select-runtime": "./src/select-runtime.mjs",
+    "./selectable-i64-channel": "./src/selectable-i64-channel.mjs",
+    "./selectable-i64-future": "./src/selectable-i64-future.mjs",
+    "./select-continuation-fence": "./src/select-continuation-fence.mjs",
     "./structural-runtime": "./src/structural-runtime.mjs"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

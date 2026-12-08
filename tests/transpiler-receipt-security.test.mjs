@@ -9,6 +9,7 @@ import {execFileSync,spawnSync} from 'node:child_process';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const inputs=[
   'src/program-v2.mjs','src/program-ir-v2.mjs','src/parity-json-strict.mjs',
+  'src/execution-domain-admission.mjs',
   'scripts/transpiler-parity-receipt.mjs',
   'contracts/v1/transpiler-parity-candidates.json',
   'tests/transpiler-admission-audit.test.mjs',
@@ -159,5 +160,20 @@ test('committed oversized compiler is rejected before any module evaluation',
     assert.match(r.stderr,/unbounded or nonregular receipt input/);
     await assert.rejects(access(join(dir,'OVERSIZED_COMPILER_EXECUTED')),
       'oversized compiler must never execute');
+  }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('committed execution-domain dependency substitution is refused before evaluation', {skip:!supported},async()=>{
+  const dir=await fixture();
+  try {
+    const path=join(dir,'src/execution-domain-admission.mjs');
+    await writeFile(path,(await readFile(path,'utf8'))+
+      "\nimport {writeFileSync} from 'node:fs';\nwriteFileSync('UNAPPROVED_DOMAIN_EXECUTED','bad');\n");
+    git(dir,'add','--','src/execution-domain-admission.mjs');
+    git(dir,'-c','user.name=JS Receipt Test','-c','user.email=receipt@example.invalid','commit','-qm','unapproved dependency fixture');
+    const r=receipt(dir);
+    assert.notEqual(r.status,0);
+    assert.match(r.stderr,/approved dependency graph/);
+    await assert.rejects(access(join(dir,'UNAPPROVED_DOMAIN_EXECUTED')));
   }finally{await rm(dir,{recursive:true,force:true});}
 });

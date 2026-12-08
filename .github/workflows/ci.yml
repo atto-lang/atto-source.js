@@ -30,6 +30,7 @@ jobs:
             src/program-v2.mjs
             src/program-ir-v2.mjs
             src/parity-json-strict.mjs
+            src/execution-domain-admission.mjs
             scripts/transpiler-parity-receipt.mjs
             contracts/v1/transpiler-parity-candidates.json
             tests/transpiler-admission-audit.test.mjs

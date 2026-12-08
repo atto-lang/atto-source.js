@@ -15,6 +15,7 @@ const ROOT=resolve(fileURLToPath(new URL('../',import.meta.url)));
 const INPUTS=Object.freeze([
   'src/program-v2.mjs','src/program-ir-v2.mjs',
   'src/parity-json-strict.mjs',
+  'src/execution-domain-admission.mjs',
   'scripts/transpiler-parity-receipt.mjs',
   'contracts/v1/transpiler-parity-candidates.json',
   'tests/transpiler-admission-audit.test.mjs',
@@ -23,20 +24,34 @@ const INPUTS=Object.freeze([
   'tests/transpiler-parity-candidates.test.mjs',
   'tests/transpiler-receipt-security.test.mjs'
 ]);
+// Explicit review boundary: changing a compiler module requires re-pinning the entire approved graph.
+const APPROVED_COMPILER_BLOBS=Object.freeze({
+  "src/program-v2.mjs": "cdd68f1acdb4e2bb7c4e5617d193c1bff8d7f196",
+  "src/program-ir-v2.mjs": "09213d1d90ebd0b09fc1fa525ed4a2f0acd50454",
+  "src/parity-json-strict.mjs": "d5f6697c663913232eb346fd5a2ae65d526b4035",
+  "src/execution-domain-admission.mjs": "e1ac9a3ace91e3f319af62f46b0b2f64221dc416"
+});
 const sha256 = input=>createHash('sha256').update(input).digest('hex');
 // Load the exact verified in-memory bytes rather than reopening source files
 // after integrity admission. Node's module loader must never have the chance
 // to run modified on-disk compiler code between verification and import.
 const verifiedModuleUrl = bytes =>
   'data:text/javascript;base64,'+bytes.toString('base64');
-function sealedCompilerSource(programBytes,irBytes) {
+function sealedCompilerSource(programBytes,irBytes,domainBytes) {
   const source=new TextDecoder('utf-8',{fatal:true}).decode(programBytes);
-  const dependency="from './program-ir-v2.mjs';";
-  if(source.split(dependency).length!==2 ||
-     source.split('\n').filter(line=>/^\s*import\s/.test(line)).length!==1 ||
-     !/^\s*import \{validateProgramIRV2,PROGRAM_IR_VERSION,PROGRAM_IR_DIALECT,PROGRAM_IR_INT_MODEL\} from '\.\/program-ir-v2\.mjs';/m.test(source))
+  const approved=[
+    ["import {validateProgramIRV2,PROGRAM_IR_VERSION,PROGRAM_IR_DIALECT,PROGRAM_IR_INT_MODEL} from './program-ir-v2.mjs';",irBytes],
+    ["import {rejectExecutionDomains} from './execution-domain-admission.mjs';",domainBytes]
+  ];
+  const lines=source.split('\n');
+  const imports=lines.filter(line=>/^\s*import\s/.test(line));
+  if(imports.length!==approved.length ||
+     approved.some(([line])=>imports.filter(x=>x===line).length!==1))
     throw Error('program-v2 verified module imports differ from approved dependency graph');
-  return source.replace(dependency,'from '+JSON.stringify(verifiedModuleUrl(irBytes))+';');
+  return approved.reduce((text,[line,bytes])=>{
+    const prefix=line.slice(0,line.indexOf(" from "));
+    return text.replace(line,prefix+' from '+JSON.stringify(verifiedModuleUrl(bytes))+';');
+  },source);
 }
 
 // Do not trust PATH-provided Git binaries, inherited Git directories,
@@ -156,11 +171,13 @@ async function main(){
   // Verify all source inputs before importing any repository-owned module.
   for(const file of INPUTS){
     const {sha,bytes}=await verifyPhysicalBlob(file);
+    if(Object.hasOwn(APPROVED_COMPILER_BLOBS,file)&&APPROVED_COMPILER_BLOBS[file]!==sha)
+      throw Error('verified compiler blob differs from approved dependency graph: '+file);
     physicalBlobs[file]=sha;
     if(file==='contracts/v1/transpiler-parity-candidates.json')
       manifestBytes=bytes;
     if(file==='src/program-v2.mjs'||file==='src/program-ir-v2.mjs'||
-       file==='src/parity-json-strict.mjs')
+       file==='src/parity-json-strict.mjs'||file==='src/execution-domain-admission.mjs')
       verifiedModules[file]=bytes;
   }
   if(manifestBytes[0]===0xef&&manifestBytes[1]===0xbb&&manifestBytes[2]===0xbf)
@@ -172,7 +189,8 @@ async function main(){
   requireCorpus(manifest);
   const compilerSource=sealedCompilerSource(
     verifiedModules['src/program-v2.mjs'],
-    verifiedModules['src/program-ir-v2.mjs']);
+    verifiedModules['src/program-ir-v2.mjs'],
+    verifiedModules['src/execution-domain-admission.mjs']);
   const {compileToProgramIRV2,compileProgramIRV2}
     =await import(verifiedModuleUrl(Buffer.from(compilerSource,'utf8')));
   const results=[];
