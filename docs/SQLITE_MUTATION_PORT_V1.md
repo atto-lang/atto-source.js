@@ -9,3 +9,5 @@ Direct C/Node differential compares actual status/version/sequence over every le
 ## Dispatcher admission profile
 
 A separate trusted admission function checks a host grant, module budget, exact import names/kinds and absence of start section, then links with private bounded memory before opening/claiming SQLite. Revocation disables the import before closing. This is a narrow fixture ABI, not a general Wasm sandbox or compiler lowering; function signature validation, full module resource/fuel limits and real actor dispatcher wiring remain future work. Tests require denied grants/link/start to create no database and retained exports to fail after revocation.
+
+The typed import trampoline enforces exactly (i32,i32,i32,i32,i32,i64,i32,i32,i32)->i32 through engine linking. Incompatible revision or return types are rejected before opening SQLite. General module resource/fuel and actor dispatcher remain outside this profile.
