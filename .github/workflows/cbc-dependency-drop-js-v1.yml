@@ -6,6 +6,7 @@ on:
       - 'verification/drop-executor-v1.mjs'
       - 'verification/cooperative-drop-v1.mjs'
       - 'verification/owned-drop-v1.mjs'
+      - 'verification/cleanup-registry-v1.mjs'
       - '.github/workflows/cbc-dependency-drop-js-v1.yml'
 permissions:
   contents: read
@@ -36,4 +37,7 @@ jobs:
           node verification/owned-drop-v1.mjs > "$RUNNER_TEMP/owned.tsv"
           test "$(wc -l < "$RUNNER_TEMP/owned.tsv")" -eq 32768
           printf '%s  %s\n' 1aa88874ad5f13e884e26dda34971c82153f1cc90d00a91dd5db17a7a9b7ad94 "$RUNNER_TEMP/owned.tsv" | sha256sum -c -
+          node verification/cleanup-registry-v1.mjs > "$RUNNER_TEMP/registry.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/registry.tsv")" -eq 160
+          printf '%s  %s\n' ed29d99ea6214c4e780c4bbee32b9229a59bd7cd9e4f78a9da8d9ab184863f07 "$RUNNER_TEMP/registry.tsv" | sha256sum -c -
           git diff --exit-code HEAD --
