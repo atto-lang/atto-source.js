@@ -56,3 +56,42 @@ for (const [id, source, , expected] of positives) test('shared Rust/JS '+id, asy
   const guest=await import('data:text/javascript;base64,'+Buffer.from(esm).toString('base64')+'#'+(++seq));
   assert.equal(guest.main(),expected);
 });
+
+
+// Mirror Rust #1731 and LLVM #1984's diagnostic-specific exact-pair rejection
+// corpus. The JS frontend uses E_ATTACHED_STRUCT instead of E_TYPE.
+const oneSignature = 'define struct Exact { int marker; } with { constructor(int x, bool b) { self.marker = x; } mtd value(): int { return self.marker; } }';
+for (const [a,b] of [['int','int'],['bool','int'],['bool','bool']]) {
+  for (const explicit of [false,true]) {
+    const id = 'exact-pair-reject-'+a+'-'+b+'-'+(explicit?'make':'bare');
+    const source = oneSignature+'\npub fnc main(): int { let p = '+(explicit?'make ':'')+'Exact('+pairArgs[a]+','+pairArgs[b]+'); return p.value(); }';
+    test('shared Rust/LLVM/JS '+id,()=>assert.throws(()=>compileAttachedStruct(source),/E_ATTACHED_STRUCT: constructor identity/));
+  }
+}
+
+// Constructor spelling, rebinding permission, and referent permission are
+// independent. Replacement reads the old value before publication.
+const compositionDecl = 'define struct Cell { int value; } with { constructor(int x) { self.value=x; } mtd read():int {return self.value;} mut mtd add(int x):void {self.value=self.value+x;} } define struct Other { int value; } with {constructor(int x){self.value=x;}}';
+for (const kind of ['let','let mut','val','val mut']) {
+  for (const explicit of [false,true]) {
+    for (const replacement of [false,true]) {
+      const form=explicit?'make Cell':'Cell';
+      const body=kind+' p = '+form+'(40); '+(replacement?'p = '+form+'(p.read()+2); ':'')+'return p.read();';
+      const source=compositionDecl+'\npub fnc main():int {'+body+'}';
+      test('constructor binding composition '+[kind,explicit,replacement].join('/'),async()=>{
+        if(replacement&&kind.startsWith('val')) {
+          assert.throws(()=>compileAttachedStruct(source),/E_ATTACHED_STRUCT: immutable or unknown binding/);
+          return;
+        }
+        const esm=compileAttachedStruct(source);
+        assert.equal(esm,compileAttachedStruct(source));
+        const guest=await import('data:text/javascript;base64,'+Buffer.from(esm).toString('base64')+'#'+(++seq));
+        for(let i=0;i<2;i++)assert.equal(guest.main(),replacement?42n:40n);
+      });
+    }
+  }
+}
+for (const form of ['Cell','make Cell']) {
+  const source=compositionDecl+'\npub fnc main():int {let p=Other(0);p='+form+'(42);return 0;}';
+  test('constructor replacement nominal rejection '+form,()=>assert.throws(()=>compileAttachedStruct(source),/E_ATTACHED_STRUCT: replacement nominal identity/));
+}
