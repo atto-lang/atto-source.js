@@ -33,12 +33,18 @@ jobs:
           test ! -s "$RUNNER_TEMP/errors"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat sat sat | diff - "$RUNNER_TEMP/actual"
           cat "$RUNNER_TEMP/actual"
-          test "$(git hash-object verification/checked_scalar_initializer_mutations.rs)" = 31c286e7fbe2883264d0cdae2c4b48e3f87d9ab9
+          test "$(git hash-object verification/checked_scalar_initializer_mutations.rs)" = adc34f4cdf0043598b77b8543e287c45cc3c8509
           rustc --version
-          rustc --edition=2021 -D warnings verification/checked_scalar_initializer_mutations.rs -o "$RUNNER_TEMP/checked-scalar-debug"
-          rustc --edition=2021 -D warnings -O verification/checked_scalar_initializer_mutations.rs -o "$RUNNER_TEMP/checked-scalar-release"
-          "$RUNNER_TEMP/checked-scalar-debug"
-          "$RUNNER_TEMP/checked-scalar-release"
+          for mode in debug release; do
+            opts=()
+            if [ "$mode" = release ]; then opts+=(-O); fi
+            rustc --edition=2021 -D warnings "${opts[@]}" --test verification/checked_scalar_initializer_mutations.rs -o "$RUNNER_TEMP/scalar-tests"
+            "$RUNNER_TEMP/scalar-tests"
+            rustc --edition=2021 -D warnings "${opts[@]}" verification/checked_scalar_initializer_mutations.rs -o "$RUNNER_TEMP/scalar-replay"
+            scratch="$(mktemp -d "$RUNNER_TEMP/scalar-proof.XXXXXXXX")"
+            "$RUNNER_TEMP/scalar-replay" "$scratch"
+            rmdir "$scratch"
+          done
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           echo CHECKED_SCALAR_SEQUENCE_INDUCTION_PASS
