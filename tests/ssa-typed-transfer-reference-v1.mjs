@@ -15,3 +15,8 @@ function runTypedTransfer(){
 const result=runTypedTransfer();
 if(JSON.stringify(result)!=="{\"configurations\":9408,\"accepted\":2784,\"rejected\":6624,\"stackPairs\":288,\"operations\":2688,\"mutants\":4800}")throw Error('census changed');
 console.log(JSON.stringify(result));
+
+for(const [s,d,ai,af] of [["m32","i0",true,true],["m00","i0",true,true],[null,"i0",true,true],["m0","i0",1,true],["m0","i0",true,null]]) {
+ if(typedTransfer("i64",s,d,ai,af)!==null||verifyTypedTransfer("i64",s,d,[],ai,af,0n))throw Error("malformed transfer admitted");
+}
+if(verifyTypedTransfer("i64","i0","i1",[null],true,true,0n))throw Error("malformed instruction admitted");
