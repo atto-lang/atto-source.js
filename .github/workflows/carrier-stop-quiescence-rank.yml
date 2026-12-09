@@ -1,10 +1,10 @@
 name: Carrier STOP quiescence ranking
 on:
   pull_request:
-    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.py', 'verification/bounded_stop.py', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
+    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.py', 'verification/bounded_stop.mjs', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
   push:
     branches: [main]
-    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.py', 'verification/bounded_stop.py', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
+    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.py', 'verification/bounded_stop.mjs', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -37,9 +37,12 @@ jobs:
           test "$(git hash-object verification/carrier_stop_rank_mutations.py)" = f631462c662ded1716e38664f7fa80cbb80d7ab5
           python3 -I verification/carrier_stop_rank_mutations.py
           python3 -I -O verification/carrier_stop_rank_mutations.py
-          test "$(git hash-object verification/bounded_stop.py)" = e295d419bd3f5064af0afca9f3f5d09fbf07d2ce
-          python3 -I verification/bounded_stop.py
-          python3 -I -O verification/bounded_stop.py
+          test "$(git hash-object verification/bounded_stop.mjs)" = 48ed356cc88a7931d363d0bfe076dcaca9ce5357
+          node verification/bounded_stop.mjs | tee "$RUNNER_TEMP/bounded-stop-default"
+          node --jitless verification/bounded_stop.mjs | tee "$RUNNER_TEMP/bounded-stop-jitless"
+          diff -u "$RUNNER_TEMP/bounded-stop-default" "$RUNNER_TEMP/bounded-stop-jitless"
+          grep -Fx 'STOP_BOUNDED_PASS states=255826 transitions=995310 returned_not_physical=35716 kinds=9' "$RUNNER_TEMP/bounded-stop-default"
+          grep -Fx '{"abandon":139218,"claim":62986,"exit":139218,"finish":88818,"remove-other":114974,"remove-own":114974,"return-own":36436,"settle-other":162303,"settle-own":136383}' "$RUNNER_TEMP/bounded-stop-default"
           test "$(git hash-object formal/CarrierStopExactLength.smt2)" = 02084952b8f2c4ab2fb78623ccaa054f929b5147
           timeout 60s z3 -smt2 formal/CarrierStopExactLength.smt2 > "$RUNNER_TEMP/stop-length.log" 2> "$RUNNER_TEMP/stop-length.err"
           test ! -s "$RUNNER_TEMP/stop-length.err"
