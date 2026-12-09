@@ -1,0 +1,53 @@
+name: JS scalar CFG exact receipt budget
+on:
+  pull_request:
+    paths:
+      - 'src/index-facts-v1.node.mjs'
+      - 'src/index-unit-path-v1.mjs'
+      - 'src/index-cfg-receipt-budget*.mjs'
+      - 'tests/index-cfg-v1.test.mjs'
+      - 'formal/quoted-unit-json.smt2'
+      - '.github/workflows/js-cfg-receipt-budget.yml'
+permissions:
+  contents: read
+jobs:
+  budget:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact source, native JSON oracle and SMT replay
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/index-cfg-receipt-budget.mjs)" = 6a3e796c74a4e63ba4e92e9efaa9e086f7452ae6
+          test "$(git hash-object src/index-cfg-receipt-budget-oracle.mjs)" = 3eb93b682a4a430856c04f01a6e67a794be301ca
+          test "$(git hash-object formal/quoted-unit-json.smt2)" = d3722766f2191db2f25bd3f8f0ea60b2f034efe6
+          test "$(git hash-object src/index-facts-v1.node.mjs)" = 25aaa1c0224ae559b298e2feec7235194a28ef80
+          test "$(git hash-object src/index-unit-path-v1.mjs)" = b5654db34d3e513c2ab47ac9c3960ac8e093f741
+          test "$(git hash-object tests/index-cfg-v1.test.mjs)" = 912de2291ae03b08b5ccf17d12f99d29509cdb5c
+          node --version
+          test "$(node -p 'Number(process.versions.node.split(".")[0]) >= 22')" = true
+          actual=$(timeout 90s node src/index-cfg-receipt-budget-oracle.mjs)
+          test "$actual" = 'JS_CFG_KEY_ORACLE_PASS comparisons=3346329 raw_only_mutant=3277 unit_only_mutant=1115322 boundaries=11'
+          printf '%s\n' "$actual"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf '%s\n' unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"
+          timeout 60s z3 -smt2 formal/quoted-unit-json.smt2 > "$RUNNER_TEMP/actual" 2> "$RUNNER_TEMP/errors"
+          test ! -s "$RUNNER_TEMP/errors"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+      - name: Actual compiler projection and checked ESM guest regression
+        run: |
+          set -euo pipefail
+          timeout 300s node --test tests/index-cfg-v1.test.mjs | tee "$RUNNER_TEMP/receipt"
+          grep -F 'JS_CFG_RECEIPT_BOUNDARY_PASS exact=2 one_over=2 preflight=3' "$RUNNER_TEMP/receipt"
+          git diff --exit-code HEAD --
