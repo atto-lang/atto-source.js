@@ -204,13 +204,16 @@ class Reader{
   // Shared value construction and copy semantics for declaration and replacement.
   bindingValue(annotation){
     const copy=this.eat('copy!');let type,code;
+    // Contextual make before an explicit nominal owner and parenthesized arguments.
+    // Keep make(...) as an ordinary owner spelling and make {...} as the legacy profile.
+    const explicitMake=this.peek()==='make'&&/^[A-Za-z_][A-Za-z0-9_]*$/.test(this.t[this.i+1]??'')&&this.t[this.i+2]==='(';
     const prior=this.values.get(this.peek());
     if(this.peek()==='new')fail('reference construction cannot initialize an attached value struct');
     if(this.peek()==='make' && (this.t[this.i+1]==='{' || this.t[this.i+2]==='{')){
       demand(!copy,'copy operand');const made=this.makeValue(annotation);type=made.type;code=made.code;
     }
-    else if(prior&&this.t[this.i+1]!=='.'){this.i++;type=prior.type;code=prior.code+'.slice()'}
-    else{demand(!copy,'copy operand');type=this.name();const o=this.owners.get(type);demand(o,'unknown owner');this.need('(');const arity=this.constructorArity(),args=[];if(!this.eat(')')){do{demand(args.length<8,'argument limit');args.push(this.constructorOperand(o,args,arity))}while(this.eat(','));this.need(')')}const c=o.ctors.find(c=>c.formals.length===args.length&&c.formals.every((x,i)=>x.type===args[i].type));demand(c,'constructor identity');code=c.id+'('+args.map(a=>a.code).join(',')+')'}
+    else if(!explicitMake&&prior&&this.t[this.i+1]!=='.'){this.i++;type=prior.type;code=prior.code+'.slice()'}
+    else{demand(!copy,'copy operand');if(explicitMake)this.need('make');type=this.name();const o=this.owners.get(type);demand(o,'unknown owner');this.need('(');const arity=this.constructorArity(),args=[];if(!this.eat(')')){do{demand(args.length<8,'argument limit');args.push(this.constructorOperand(o,args,arity))}while(this.eat(','));this.need(')')}const c=o.ctors.find(c=>c.formals.length===args.length&&c.formals.every((x,i)=>x.type===args[i].type));demand(c,'constructor identity');code=c.id+'('+args.map(a=>a.code).join(',')+')'}
     return {type,code};
   }
   reassign(){
