@@ -1,0 +1,41 @@
+name: Checked i32 short circuit effect reference
+on:
+  pull_request:
+    paths:
+      - 'verification/checked-i32-short-circuit-reference.mjs'
+      - 'formal/CheckedI32ShortCircuitEffects.smt2'
+      - '.github/workflows/checked-i32-short-circuit-effects.yml'
+permissions:
+  contents: read
+jobs:
+  host-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute reference at exact head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/checked-i32-short-circuit-reference.mjs)" = b44f8f47823617b46efcf894c7f17445aa378e87
+          node --version
+          node verification/checked-i32-short-circuit-reference.mjs | tee "$RUNNER_TEMP/short-circuit.log"
+          grep -Fx 'SHORT_CIRCUIT_REFERENCE_PASS cases=3240 traps=1786 skipped=7602 eager_detected=3120 omitted_detected=930' "$RUNNER_TEMP/short-circuit.log"
+      - name: Replay abstract effects contract
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/CheckedI32ShortCircuitEffects.smt2)" = e40d196c2785ea45b056ed1f6c23d5949fffc8d4
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          timeout 60s z3 formal/CheckedI32ShortCircuitEffects.smt2 > "$RUNNER_TEMP/proof.log" 2> "$RUNNER_TEMP/proof.err"
+          test ! -s "$RUNNER_TEMP/proof.err"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/proof.log"
+          git diff --exit-code HEAD --
+          echo HOST_REFERENCE_ONLY_NOT_ATTO_GUEST
