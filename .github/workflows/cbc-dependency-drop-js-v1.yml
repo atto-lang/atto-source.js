@@ -5,6 +5,7 @@ on:
       - 'verification/drop-order-v1.mjs'
       - 'verification/drop-executor-v1.mjs'
       - 'verification/cooperative-drop-v1.mjs'
+      - 'verification/owned-drop-v1.mjs'
       - '.github/workflows/cbc-dependency-drop-js-v1.yml'
 permissions:
   contents: read
@@ -32,4 +33,7 @@ jobs:
           node verification/cooperative-drop-v1.mjs > "$RUNNER_TEMP/coop.tsv"
           test "$(wc -l < "$RUNNER_TEMP/coop.tsv")" -eq 122880
           printf '%s  %s\n' 71cff4db7af0c3442f5ee995fd71716c1ffbff3758794293b2123a632b5b0af5 "$RUNNER_TEMP/coop.tsv" | sha256sum -c -
+          node verification/owned-drop-v1.mjs > "$RUNNER_TEMP/owned.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/owned.tsv")" -eq 32768
+          printf '%s  %s\n' 1aa88874ad5f13e884e26dda34971c82153f1cc90d00a91dd5db17a7a9b7ad94 "$RUNNER_TEMP/owned.tsv" | sha256sum -c -
           git diff --exit-code HEAD --
