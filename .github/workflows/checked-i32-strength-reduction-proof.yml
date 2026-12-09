@@ -7,6 +7,8 @@ on:
       - '.github/workflows/checked-i32-strength-reduction-proof.yml'
       - 'src/checked-i32-guarded-v1.mjs'
       - 'tests/checked-i32-strength-reduction.test.mjs'
+      - 'tests/checked-i32-shift-emission.test.mjs'
+      - 'formal/checked-i32-strength-reduction-factor.smt2'
 permissions:
   contents: read
 jobs:
@@ -39,11 +41,21 @@ jobs:
       - name: Execute generated checked i32 ESM guests
         run: |
           set -euo pipefail
-          test "$(git hash-object src/checked-i32-guarded-v1.mjs)" = b0ecc001f201b2e18c882fc24bb2e7c8e4bbfaab
+          test "$(git hash-object src/checked-i32-guarded-v1.mjs)" = fa7da080498489c3e023c2c32091a43db56358c0
           test "$(git hash-object tests/checked-i32-strength-reduction.test.mjs)" = ced19ef39b9be18d871abfaabd65ce5e2d1d6b19
           node --version
           node --test tests/checked-i32-strength-reduction.test.mjs | tee "$RUNNER_TEMP/scale.log"
           grep -F 'JS_I32_SCALE_PASS programs=122 values=728 shift_witnesses=428 traps=60 static_denials=60' "$RUNNER_TEMP/scale.log"
+      - name: Qualify opt-in actual shift emission and factor classification
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/checked-i32-shift-emission.test.mjs)" = be31d86337ccce14bf4f034e68ef332590e41b14
+          test "$(git hash-object formal/checked-i32-strength-reduction-factor.smt2)" = 6c877ac5af0e931582d561142e477eb36ea70f42
+          timeout 60s z3 formal/checked-i32-strength-reduction-factor.smt2 > "$RUNNER_TEMP/factor.log" 2> "$RUNNER_TEMP/factor.err"
+          test ! -s "$RUNNER_TEMP/factor.err"
+          printf '%s\n' unsat unsat sat sat sat | diff - "$RUNNER_TEMP/factor.log"
+          node --test tests/checked-i32-shift-emission.test.mjs | tee "$RUNNER_TEMP/shift.log"
+          grep -F 'JS_I32_SHIFT_EMISSION_PASS programs=130 values=769 static_denials=120 controls=128' "$RUNNER_TEMP/shift.log"
       - name: Record final exact revision
         run: |
           git diff --exit-code HEAD --
