@@ -4,6 +4,8 @@ on:
     paths:
       - 'verification/cbc_pending_rank_v1.mjs'
       - 'verification/cbc_pending_rank_v1.test.mjs'
+      - 'verification/cbc_rank_wire_v1.mjs'
+      - 'verification/cbc_rank_wire_v1.test.mjs'
       - '.github/workflows/cbc-js-pending-rank-v1.yml'
 permissions:
   contents: read
@@ -29,4 +31,7 @@ jobs:
           node verification/cbc_pending_rank_v1.test.mjs --reuse-trace > "$RUNNER_TEMP/reuse.tsv"
           test "$(wc -l < "$RUNNER_TEMP/reuse.tsv")" -eq 294849
           printf '%s  %s\n' b276af1c2ad7acbe7531b72abd23283640f6858cf96c5cc65bb516ee978e6f68 "$RUNNER_TEMP/reuse.tsv" | sha256sum -c -
+          node verification/cbc_rank_wire_v1.test.mjs > "$RUNNER_TEMP/wire.bin"
+          test "$(wc -c < "$RUNNER_TEMP/wire.bin")" -eq 1369676
+          printf '%s  %s\n' 34115186a855e49e5ae656585ca257304f07e2e520e2856f486d17d96ce4601b "$RUNNER_TEMP/wire.bin" | sha256sum -c -
           git diff --exit-code HEAD --
