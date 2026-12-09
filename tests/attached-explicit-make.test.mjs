@@ -30,3 +30,29 @@ test('make remains a legal nominal identifier',async()=>{
   const guest=await import('data:text/javascript;base64,'+Buffer.from(esm).toString('base64')+'#'+(++seq));
   assert.equal(guest.main(),42n);
 });
+
+// Byte-identical positive source generator from Rust #1731 at 6aa3d2c4805af77452c3662e36fb39980a3096a8.
+const positives = [];
+const pairTypes = ['int','bool'];
+const pairArgs = {int:'7', bool:'true'};
+const signatures = pairTypes.flatMap((a,i)=>pairTypes.map((b,j)=>({a,b,marker:11+10*i+j})));
+for (const reversed of [false,true]) {
+    const ordered = reversed ? [...signatures].reverse() : signatures;
+    const owner = 'define struct Pick { int marker; } with { ' +
+        ordered.map(({a,b,marker})=>`constructor(${a} x, ${b} y, int p, int q, int r, int s) { self.marker = ${{11:'p',12:'q',21:'r',22:'s'}[marker]}; }`).join(' ') +
+        ' mtd value(): int { return self.marker; } }';
+    for (const {a,b,marker} of signatures) {
+        for (const explicit of [false,true]) {
+            const id = 'exact-pair-'+(reversed?'reverse':'forward')+'-'+a+'-'+b+'-'+(explicit?'make':'bare');
+            const source = owner + '\npub fnc main(): int { let p = ' +
+                (explicit?'make ':'') + 'Pick('+pairArgs[a]+','+pairArgs[b]+',11,12,21,22); return p.value(); }';
+            positives.push([id,source,'',BigInt(marker)]);
+        }
+    }
+}
+
+for (const [id, source, , expected] of positives) test('shared Rust/JS '+id, async()=>{
+  const esm=compileAttachedStruct(source);
+  const guest=await import('data:text/javascript;base64,'+Buffer.from(esm).toString('base64')+'#'+(++seq));
+  assert.equal(guest.main(),expected);
+});
