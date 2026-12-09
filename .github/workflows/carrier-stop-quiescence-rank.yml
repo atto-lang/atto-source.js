@@ -1,10 +1,10 @@
 name: Carrier STOP quiescence ranking
 on:
   pull_request:
-    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.py', 'verification/bounded_stop.mjs', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
+    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'formal/CarrierStopRankBound.smt2', 'verification/carrier_stop_rank_mutations.py', 'verification/bounded_stop.mjs', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
   push:
     branches: [main]
-    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.py', 'verification/bounded_stop.mjs', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
+    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'formal/CarrierStopRankBound.smt2', 'verification/carrier_stop_rank_mutations.py', 'verification/bounded_stop.mjs', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -51,5 +51,9 @@ jobs:
           test "$(git hash-object verification/carrier_stop_exact_length_mutations.rs)" = '112c7888204f688576d755582279880c5cb46946'
           rustc --edition=2021 -D warnings verification/carrier_stop_exact_length_mutations.rs -o "$RUNNER_TEMP/stop-length-mutants"
           timeout 90s "$RUNNER_TEMP/stop-length-mutants"
+          test "$(git hash-object formal/CarrierStopRankBound.smt2)" = bfab1dc1b491a3f9f88bfc832672d1c7836fab1a
+          timeout 60s z3 -smt2 formal/CarrierStopRankBound.smt2 > "$RUNNER_TEMP/stop-bound.log" 2> "$RUNNER_TEMP/stop-bound.err"
+          test ! -s "$RUNNER_TEMP/stop-bound.err"
+          printf 'unsat\nunsat\nunsat\nsat\nsat\n' | diff - "$RUNNER_TEMP/stop-bound.log"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
