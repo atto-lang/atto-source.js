@@ -9,6 +9,7 @@ on:
       - 'verification/cleanup-registry-v1.mjs'
       - 'verification/synchronized-cleanup-registry-v1.mjs'
       - 'verification/inflight-cleanup-v1.mjs'
+      - 'verification/shutdown-v1.mjs'
       - '.github/workflows/cbc-dependency-drop-js-v1.yml'
 permissions:
   contents: read
@@ -48,4 +49,7 @@ jobs:
           node verification/inflight-cleanup-v1.mjs > "$RUNNER_TEMP/inflight.tsv"
           test "$(wc -l < "$RUNNER_TEMP/inflight.tsv")" -eq 256
           printf '%s  %s\n' 216f66ea8c40fb6ff0bb6120227ab50081275a7e8c703292418c205c7ccd8246 "$RUNNER_TEMP/inflight.tsv" | sha256sum -c -
+          node verification/shutdown-v1.mjs > "$RUNNER_TEMP/shutdown.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/shutdown.tsv")" -eq 360
+          printf '%s  %s\n' bf71839caa40661ec4970004b6ac0e64c2ab83e3e8ca0a98d9447819741991f1 "$RUNNER_TEMP/shutdown.tsv" | sha256sum -c -
           git diff --exit-code HEAD --
