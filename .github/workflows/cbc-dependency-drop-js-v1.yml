@@ -13,6 +13,7 @@ on:
       - 'verification/deadline-v1.mjs'
       - 'verification/accounting-v1.mjs'
       - 'verification/concurrent-accounting-model-v1.mjs'
+      - 'verification/hierarchical-accounting-model-v1.mjs'
       - '.github/workflows/cbc-dependency-drop-js-v1.yml'
 permissions:
   contents: read
@@ -63,4 +64,6 @@ jobs:
           printf '%s  %s\n' 4be1226d4267b313b82364f490cab167725d56611a2c3dc17bd1b15fa2b21a7b "$RUNNER_TEMP/accounting.tsv" | sha256sum -c -
           node verification/concurrent-accounting-model-v1.mjs > "$RUNNER_TEMP/concurrent-accounting.json"
           node --input-type=module -e 'import fs from "node:fs"; import assert from "node:assert/strict"; const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); assert.deepEqual(r.map(x=>[x.mode,x.ok]),[["correct",true],["early-refund",false],["omit-second-bound",false],["stale-release",false],["duplicate-refund",false]]); assert.deepEqual([r[0].states,r[0].edges,r[0].denials,r[0].stale],[2028,40560,192,10752]);' "$RUNNER_TEMP/concurrent-accounting.json"
+          node verification/hierarchical-accounting-model-v1.mjs > "$RUNNER_TEMP/hierarchy.json"
+          node --input-type=module -e 'import fs from "node:fs"; import assert from "node:assert/strict"; const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); assert.deepEqual(r.map(x=>[x.mode,x.ok]),[["correct",true],["stale",false],["destination",false],["root-transfer",false]]); assert.deepEqual([r[0].states,r[0].edges,r[0].transfers,r[0].denials],[257,15420,108,13076]);' "$RUNNER_TEMP/hierarchy.json"
           git diff --exit-code HEAD --
