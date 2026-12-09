@@ -51,3 +51,25 @@ test('failure and close release logical records even with retained tickets',()=>
     while(turns.length)turns.shift()();
   }
 });
+
+test('ticket registry holds primitive identities rather than callback records',()=>{
+  // Synchronous constructor-only instrumentation; restore the intrinsic
+  // before issuing any tickets. This avoids nondeterministic GC timing.
+  const Original=globalThis.WeakMap;
+  const observed=[];
+  class ObservedWeakMap extends Original {
+    set(key,value){observed.push(typeof value);return super.set(key,value);}
+  }
+  let loop;
+  try{
+    globalThis.WeakMap=ObservedWeakMap;
+    loop=createWorkerControlLoop({postTurn:()=>assert.fail('unexpected scheduling')});
+  }finally{globalThis.WeakMap=Original;}
+  assert.equal(loop.attachOwner('owner',1),true);
+  const ticket=loop.beginSuspension('owner',1,()=>assert.fail('retired callback'));
+  assert.ok(ticket);
+  assert.equal(loop.cancel(ticket),true);
+  assert.equal(loop.complete(ticket,1),false);
+  assert.deepEqual(observed,['number']);
+  loop.close();
+});
