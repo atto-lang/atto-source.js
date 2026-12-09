@@ -9,6 +9,8 @@ export function typedTransfer(k,s,d,allowInt,allowFloat){
 }
 export function verifyTypedTransfer(k,s,d,ops,allowInt,allowFloat,payload){
  if(!Array.isArray(ops)||!["bool","i64","f64"].includes(k)||typeof allowInt!=="boolean"||typeof allowFloat!=="boolean"||typeof s!=="string"||typeof d!=="string")return false;
+ // Payloads are canonical unsigned bit patterns, including opaque f64 bits.
+ if(typeof payload!=="bigint"||payload<0n||payload>(k==="bool"?1n:0xffffffffffffffffn))return false;
  const width=k==="bool"?1:8,mem=p=>typeof p==="string"&&["m0","m8","m16","m24"].includes(p),off=p=>Number(p.slice(1)),temp=k==="f64"?"ft":"it";
  const valid=p=>mem(p)&&[0,8,16,24].includes(off(p)) || (k==="f64"?/^f[0-3]$/.test(p):/^i[0-3]$/.test(p));
  if(!valid(s)||!valid(d))return false;
