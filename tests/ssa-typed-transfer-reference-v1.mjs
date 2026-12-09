@@ -20,3 +20,17 @@ for(const [s,d,ai,af] of [["m32","i0",true,true],["m00","i0",true,true],[null,"i
  if(typedTransfer("i64",s,d,ai,af)!==null||verifyTypedTransfer("i64",s,d,[],ai,af,0n))throw Error("malformed transfer admitted");
 }
 if(verifyTypedTransfer("i64","i0","i1",[null],true,true,0n))throw Error("malformed instruction admitted");
+
+let malformedPayloads=0;
+for(const k of ["bool","i64","f64"]){
+ const bank=k==="f64"?["f0","f1","f2","f3"]:["i0","i1","i2","i3"];
+ const places=[...bank,"m0","m8","m16","m24"];
+ const bad=[null,undefined,42,"1",{},-1n,1n<<64n,...(k==="bool"?[2n,255n]:[])];
+ for(const s of places)for(const d of places)for(const payload of bad){
+  const ops=typedTransfer(k,s,d,true,true);
+  if(ops===null||verifyTypedTransfer(k,s,d,ops,true,true,payload)!==false)throw Error("invalid payload admitted");
+  malformedPayloads++;
+ }
+}
+if(malformedPayloads!==1472)throw Error("malformed payload census changed");
+console.log("TYPED_PAYLOAD_REJECTION_PASS cases=1472");
