@@ -3,6 +3,7 @@
 import {createHash} from 'node:crypto';
 import {projectBody} from './index-scalar-body-v1.mjs';
 import {validIndexUnitPath} from './index-unit-path-v1.mjs';
+import {fitsQuotedCfgUnit,CFG_RECEIPT_BYTE_LIMIT} from './index-cfg-receipt-budget.mjs';
 import {compileToAttoScalarIRV1,compileToProgramIRV2,compileProgramIRV2,tokenizeCountedProfileSource} from './program-v2.mjs';
 
 const nameOK=s=>typeof s==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}(?![\s\S])/.test(s);
@@ -107,6 +108,8 @@ export function indexCallGraphV1(source,unit){
 // Canonical CFG projection of the same checked program-v2 IR used by the
 // declaration exporter. Legacy scalar-v1 wrapping arithmetic is not used.
 export function indexCfgV1(source,unit){
+  if(typeof unit!=='string')throw Error('invalid CFG logical unit');
+  if(!fitsQuotedCfgUnit(unit))throw Error('CFG output budget');
   if(!validIndexUnitPath(unit))
     throw Error('invalid CFG logical unit');
   const {ir,records}=checkedIndexProjection(source,unit,{allowPublic:true,cfg:true});
@@ -250,6 +253,6 @@ export function indexCfgV1(source,unit){
   });
   const output=JSON.stringify({schema:'atto-index-scalar-cfg-v1',producer:'atto-source.js',
     unit,source_sha256:records[0].source_sha256,scope:'normal-flow-scalar-ssa',functions})+'\n';
-  if(Buffer.byteLength(output,'utf8')>1048576)throw Error('CFG output budget');
+  if(Buffer.byteLength(output,'utf8')>CFG_RECEIPT_BYTE_LIMIT)throw Error('CFG output budget');
   return output;
 }
