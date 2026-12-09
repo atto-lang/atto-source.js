@@ -10,6 +10,7 @@ on:
       - 'verification/synchronized-cleanup-registry-v1.mjs'
       - 'verification/inflight-cleanup-v1.mjs'
       - 'verification/shutdown-v1.mjs'
+      - 'verification/deadline-v1.mjs'
       - '.github/workflows/cbc-dependency-drop-js-v1.yml'
 permissions:
   contents: read
@@ -52,4 +53,7 @@ jobs:
           node verification/shutdown-v1.mjs > "$RUNNER_TEMP/shutdown.tsv"
           test "$(wc -l < "$RUNNER_TEMP/shutdown.tsv")" -eq 360
           printf '%s  %s\n' bf71839caa40661ec4970004b6ac0e64c2ab83e3e8ca0a98d9447819741991f1 "$RUNNER_TEMP/shutdown.tsv" | sha256sum -c -
+          node verification/deadline-v1.mjs > "$RUNNER_TEMP/deadline.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/deadline.tsv")" -eq 8
+          printf '%s  %s\n' e5eea3f0ade8491c8071896facfe37bf9ffff27e39260fa6faa20e57257156e6 "$RUNNER_TEMP/deadline.tsv" | sha256sum -c -
           git diff --exit-code HEAD --
