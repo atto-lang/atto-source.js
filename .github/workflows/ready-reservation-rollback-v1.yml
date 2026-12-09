@@ -25,4 +25,5 @@ jobs:
           git hash-object "$src"
           node --version
           node "$src"
+          node experiments/ready-reservation-v1/partial_write_cursor.mjs
           test -z "$(git status --porcelain --untracked-files=all)"
