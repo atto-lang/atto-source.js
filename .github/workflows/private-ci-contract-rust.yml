@@ -1,0 +1,26 @@
+name: Source-free Rust private CI contract migration
+on:
+  pull_request:
+    paths:
+      - 'tools/private-ci-contract-v3/**'
+      - 'tools/private-ci-admission-v3.rs'
+      - 'scripts/private-ci-carrier-contracts.json'
+      - '.github/workflows/private-ci-contract-rust.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Locked source-free Rust tests
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path tools/private-ci-contract-v3/Cargo.toml
+          cargo test --locked --release --manifest-path tools/private-ci-contract-v3/Cargo.toml
+          cargo clippy --locked --manifest-path tools/private-ci-contract-v3/Cargo.toml --all-targets -- -D warnings

@@ -6,4 +6,4 @@ Assumptions: each retry is attributable to one independently charged interferenc
 
 Forge and Rust strengthen requests to SC strong CAS; Java uses strong CAS for RMW; LLVM native host uses weak CAS with explicit ordering. Mapping implementation observations to charges and proving scheduling or memory-model assumptions are separate obligations. The model does not impose finite interference on general concurrent programs.
 
-Run `python3 formal/replay_checked_atomic_cas_rank.py` and `python3 -O formal/replay_checked_atomic_cas_rank.py` with Z3. Eight UNSAT obligations and five SAT witnesses (including two mutation controls) are required. No backend certification status is changed.
+Compile `rustc --edition=2021 -D warnings formal/replay_abstract_model_suite.rs -o /tmp/atto-replay` and run `/tmp/atto-replay cas-rank` with Z3. CI executes both optimization levels. Eight UNSAT obligations and five SAT witnesses (including two mutation controls) are required. No backend certification status is changed.
