@@ -62,6 +62,8 @@ jobs:
         run: npm run test:atto-scalar-v1
       - name: Verify pinned source corpus and emitted ESM
         run: npm run test:final-esm
+      - name: Execute attached struct explicit make and binding parity
+        run: node --test tests/attached-explicit-make.test.mjs tests/attached-fixed-binding.test.mjs tests/attached-binding-replacement.test.mjs tests/contextual-constructor-plan-exhaustive.test.mjs
       - run: npm test
       - run: npm run check
       - run: npm run parity:js
