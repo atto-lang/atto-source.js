@@ -45,16 +45,29 @@ function parse(source){
   need('}');if(at!==ts.length)bad('trailing source');
   return {locals,guard,yes,no};
 }
-function range(n,e){
+function strengthCandidate(n){
+  if(n.k!=='mul')return null;
+  const leaf=n.a.k==='var'&&n.b.k==='lit'?n.a:n.b.k==='var'&&n.a.k==='lit'?n.b:null;
+  if(!leaf)return null;
+  const factor=leaf===n.a?n.b.n:n.a.n;
+  if(factor<2n||factor>HI||(factor&(factor-1n))!==0n)return null;
+  let k=0n;for(let f=factor;f>1n;f>>=1n)k++;
+  return {leaf,k};
+}
+function range(n,e,shifts){
   if(!e)return full();
   if(n.k==='lit')return [n.n,n.n];
   if(n.k==='var')return e[n.i];
-  const [a,b]=range(n.a,e),[c,d]=range(n.b,e);
+  const [a,b]=range(n.a,e,shifts),[c,d]=range(n.b,e,shifts);
   let r;
   if(n.k==='add')r=[a+c,b+d];
   else if(n.k==='sub')r=[a-d,b-c];
   else {const p=[a*c,a*d,b*c,b*d];r=[p.reduce(min),p.reduce(max)];}
-  if(r[0]<LO||r[1]>HI)deny();return r;
+  if(r[0]<LO||r[1]>HI)deny();
+  // Record only reached and already admitted nodes. A literal and local read
+  // are total; retaining check() also preserves the runtime overflow boundary.
+  if(shifts){const candidate=strengthCandidate(n);if(candidate)shifts.set(n,candidate);}
+  return r;
 }
 function possible(op,[a,b],[c,d]){
   switch(op){
@@ -79,27 +92,31 @@ function refine(e,n,op,a,b){
   return e;
 }
 function join(a,b){if(!a)return b;if(!b)return a;return a.map(([l,h],i)=>[min(l,b[i][0]),max(h,b[i][1])]);}
-function paths(n,e){
+function paths(n,e,shifts){
   if(!e)return [null,null];
-  if(n.k==='cmp'){const a=range(n.a,e),b=range(n.b,e);return [refine(e,n,n.op,a,b),refine(e,n,opposite[n.op],a,b)];}
-  const [y,no]=paths(n.a,e);
-  if(n.k==='and'){const [ry,rn]=paths(n.b,y);return [ry,join(no,rn)];}
-  const [ry,rn]=paths(n.b,no);return [join(y,ry),rn];
+  if(n.k==='cmp'){const a=range(n.a,e,shifts),b=range(n.b,e,shifts);return [refine(e,n,n.op,a,b),refine(e,n,opposite[n.op],a,b)];}
+  const [y,no]=paths(n.a,e,shifts);
+  if(n.k==='and'){const [ry,rn]=paths(n.b,y,shifts);return [ry,join(no,rn)];}
+  const [ry,rn]=paths(n.b,no,shifts);return [join(y,ry),rn];
 }
-function admit(p){const e=[full()];for(const l of p.locals)e.push(range(l.a,e));if(p.guard){const [y,n]=paths(p.guard,e);range(p.yes,y);range(p.no,n);}else range(p.yes,e);}
-function emit(n){
+function admit(p,shifts){const e=[full()];for(const l of p.locals)e.push(range(l.a,e,shifts));if(p.guard){const [y,n]=paths(p.guard,e,shifts);range(p.yes,y,shifts);range(p.no,n,shifts);}else range(p.yes,e,shifts);}
+function emit(n,shifts){
+  const candidate=shifts?.get(n);
+  if(candidate)return 'check('+emit(candidate.leaf,shifts)+'<<'+candidate.k+'n)';
   if(n.k==='lit')return '('+n.n+'n)';
   if(n.k==='var')return 'v'+n.i;
-  if(n.k==='cmp')return '('+emit(n.a)+({eq:'===',neq:'!=='}[n.op]??n.op)+emit(n.b)+')';
-  if(n.k==='and'||n.k==='or')return '('+emit(n.a)+(n.k==='and'?'&&':'||')+emit(n.b)+')';
-  return 'check('+emit(n.a)+({add:'+',sub:'-',mul:'*'}[n.k])+emit(n.b)+')';
+  if(n.k==='cmp')return '('+emit(n.a,shifts)+({eq:'===',neq:'!=='}[n.op]??n.op)+emit(n.b,shifts)+')';
+  if(n.k==='and'||n.k==='or')return '('+emit(n.a,shifts)+(n.k==='and'?'&&':'||')+emit(n.b,shifts)+')';
+  return 'check('+emit(n.a,shifts)+({add:'+',sub:'-',mul:'*'}[n.k])+emit(n.b,shifts)+')';
 }
-export function compileCheckedI32GuardedV1(source,{staticAdmission=false}={}){
-  if(typeof staticAdmission!=='boolean')bad('profile selector');
-  const p=parse(source);if(staticAdmission)admit(p);
+export function compileCheckedI32GuardedV1(source,{staticAdmission=false,optimizeStrengthReduction=false}={}){
+  if(typeof staticAdmission!=='boolean'||typeof optimizeStrengthReduction!=='boolean')bad('profile selector');
+  if(optimizeStrengthReduction&&!staticAdmission)bad('strength reduction requires static admission');
+  const p=parse(source),shifts=optimizeStrengthReduction?new WeakMap():null;
+  if(staticAdmission)admit(p,shifts);
   // Only generated numeric slot names and validated decimal BigInt constants
   // enter output; no original source snippets are interpolated.
   return 'function check(v){if(typeof v!=="bigint")throw new TypeError("E_I32_TYPE");if(v< -2147483648n||v>2147483647n)throw new RangeError("E_I32_OVERFLOW");return v;}\n'+
-    'export function main(v0){check(v0);'+p.locals.map(l=>'const v'+l.i+'='+emit(l.a)+';').join('')+
-    (p.guard?'if('+emit(p.guard)+'){return '+emit(p.yes)+';}return '+emit(p.no)+';':'return '+emit(p.yes)+';')+'}\n';
+    'export function main(v0){check(v0);'+p.locals.map(l=>'const v'+l.i+'='+emit(l.a,shifts)+';').join('')+
+    (p.guard?'if('+emit(p.guard,shifts)+'){return '+emit(p.yes,shifts)+';}return '+emit(p.no,shifts)+';':'return '+emit(p.yes,shifts)+';')+'}\n';
 }
