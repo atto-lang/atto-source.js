@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'verification/drop-order-v1.mjs'
+      - 'verification/drop-executor-v1.mjs'
       - '.github/workflows/cbc-dependency-drop-js-v1.yml'
 permissions:
   contents: read
@@ -24,4 +25,7 @@ jobs:
           node verification/drop-order-v1.mjs --trace > "$RUNNER_TEMP/drop.tsv"
           test "$(wc -l < "$RUNNER_TEMP/drop.tsv")" -eq 1048576
           printf '%s  %s\n' c50b705c144533ee27088c2d0422aecaab64cf90f364d924528a28f8afee6e32 "$RUNNER_TEMP/drop.tsv" | sha256sum -c -
+          node verification/drop-executor-v1.mjs > "$RUNNER_TEMP/executor.tsv" 2> "$RUNNER_TEMP/executor.log"
+          grep -Fx 'CBC_JS_DROP_EXEC_PASS cases=1048576 accepted=88671 callbacks=32572 reentries=32572 controls=3' "$RUNNER_TEMP/executor.log"
+          cmp "$RUNNER_TEMP/drop.tsv" "$RUNNER_TEMP/executor.tsv"
           git diff --exit-code HEAD --
