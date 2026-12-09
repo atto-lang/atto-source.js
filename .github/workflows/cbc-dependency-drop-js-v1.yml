@@ -11,6 +11,7 @@ on:
       - 'verification/inflight-cleanup-v1.mjs'
       - 'verification/shutdown-v1.mjs'
       - 'verification/deadline-v1.mjs'
+      - 'verification/accounting-v1.mjs'
       - '.github/workflows/cbc-dependency-drop-js-v1.yml'
 permissions:
   contents: read
@@ -56,4 +57,7 @@ jobs:
           node verification/deadline-v1.mjs > "$RUNNER_TEMP/deadline.tsv"
           test "$(wc -l < "$RUNNER_TEMP/deadline.tsv")" -eq 8
           printf '%s  %s\n' e5eea3f0ade8491c8071896facfe37bf9ffff27e39260fa6faa20e57257156e6 "$RUNNER_TEMP/deadline.tsv" | sha256sum -c -
+          node verification/accounting-v1.mjs > "$RUNNER_TEMP/accounting.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/accounting.tsv")" -eq 32
+          printf '%s  %s\n' 4be1226d4267b313b82364f490cab167725d56611a2c3dc17bd1b15fa2b21a7b "$RUNNER_TEMP/accounting.tsv" | sha256sum -c -
           git diff --exit-code HEAD --
