@@ -1,0 +1,31 @@
+name: SSA typed transfer reference (not production parity)
+on:
+  pull_request:
+    paths:
+      - 'src/ssa-typed-transfer-reference-v1.mjs'
+      - 'tests/ssa-typed-transfer-reference-v1.mjs'
+      - '.github/workflows/ssa-typed-transfer-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay canonical payload admission
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters src/ssa-typed-transfer-reference-v1.mjs)" = 3ec67dde671c95a295ef033f38d8339e431a873e
+          test "$(git hash-object --no-filters tests/ssa-typed-transfer-reference-v1.mjs)" = 122d112f9f5d28cb4ace96fbbed0a69cc22d7056
+          node --version
+          node tests/ssa-typed-transfer-reference-v1.mjs | tee /tmp/ssa-transfer-reference.log
+          grep -Fx '{"configurations":9408,"accepted":2784,"rejected":6624,"stackPairs":288,"operations":2688,"mutants":4800}' /tmp/ssa-transfer-reference.log
+          grep -Fx 'TYPED_PAYLOAD_REJECTION_PASS cases=1472' /tmp/ssa-transfer-reference.log

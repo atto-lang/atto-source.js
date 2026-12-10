@@ -1,0 +1,27 @@
+name: JS error scope settlement parity
+on:
+  pull_request:
+    paths:
+      - 'runtime/error-root-arena-v1.mjs'
+      - 'tests/error-scope-settlement-parity-v1.mjs'
+      - '.github/workflows/error-scope-settlement-parity-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check exact head and run scope settlement profile
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node tests/error-scope-settlement-parity-v1.mjs
