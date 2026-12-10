@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 // the runtime must retain physical resources until cleanup actually succeeds.
 const MAX_EPISODE = (1n << 63n) - 1n;
 const Phase = Object.freeze({ UNCLAIMED: 0, RESERVING: 1, STAGED: 2, DISCARDING: 3, CLOSED: 4 });
+// Module-private registry state; only the claim transition replaces a view.
+const publicationViews = new WeakMap();
 class StagingClaim {
     #episode;
     #phase = Phase.UNCLAIMED;
@@ -40,9 +42,14 @@ class StagingClaim {
         return expected === this.#episode && this.#phase === Phase.STAGED
             && owned != null && owned === this.#reservation;
     }
-    finishPublished() {
+    commitPublication(expected, owned, registry, before, after) {
+        if (!this.ownsStaged(expected, owned) || !publicationViews.has(registry)
+                || before == null || after == null || before === after
+                || publicationViews.get(registry) !== before) return false;
+        publicationViews.set(registry, after);
         this.#reservation = undefined;
         this.#phase = Phase.CLOSED;
+        return true;
     }
     finishDiscard() {
         if (this.#phase !== Phase.DISCARDING) return false;
@@ -107,26 +114,24 @@ console.log('PASS EXACT_EPISODE_BOUNDARY invalid=6 valid=3');
 // Private prepared metadata prevents fabricated handles. Actual runtime
 // resource identity and cross-worker synchronization are not established here.
 class OwnedPublication {
-    #view = Object.freeze([0, 0]);
     #prepared = new WeakMap();
-    snapshot() { return this.#view; }
+    constructor() { publicationViews.set(this, Object.freeze([0, 0])); }
+    snapshot() { return publicationViews.get(this); }
     prepare(episode, claim, token, replacements) {
         if (!claim.ownsStaged(episode, token)) throw new Error('no staged ownership');
-        if (this.#view[0] !== 0 || this.#view[1] !== 0) throw new Error('not retired');
+        const before = this.snapshot();
+        if (before[0] !== 0 || before[1] !== 0) throw new Error('not retired');
         if (replacements.length !== 2 || replacements[0] <= 0 || replacements[1] <= 0
                 || replacements[0] === replacements[1]) throw new Error('invalid roster');
         const handle = Object.freeze({});
-        this.#prepared.set(handle, { episode, claim, token, before: this.#view,
+        this.#prepared.set(handle, { episode, claim, token, before,
             after: Object.freeze([...replacements]) });
         return handle;
     }
     commit(handle, episode, claim) {
         const p = this.#prepared.get(handle);
         if (!p || p.episode !== episode || p.claim !== claim) return false;
-        if (!claim.ownsStaged(episode, p.token) || this.#view !== p.before) return false;
-        this.#view = p.after;
-        claim.finishPublished();
-        return true;
+        return claim.commitPublication(episode, p.token, this, p.before, p.after);
     }
 }
 function staged(episode, token) {
@@ -187,3 +192,33 @@ for (let history = 0; history < 32768; ++history) {
     assert.equal(claim.takeForDiscard(17n), null);
 }
 console.log(`PASS OWNED_PUBLICATION_TRACES histories=32768 transitions=163840 accepted=${ownershipAccepted} denied=${ownershipDenied}`);
+
+// Both possible single-agent orderings of competing registry publication.
+for (const winner of [0, 1]) {
+    const registries = [new OwnedPublication(), new OwnedPublication()];
+    const before = registries.map(registry => registry.snapshot());
+    const token = Object.freeze({}), claim = staged(17n, token);
+    const handles = registries.map(registry => registry.prepare(17n, claim, token, [1, 2]));
+    const retry = registries[0].prepare(17n, claim, token, [1, 2]);
+    assert(registries[winner].commit(handles[winner], 17n, claim));
+    assert.equal(registries[1-winner].commit(handles[1-winner], 17n, claim), false);
+    assert.deepEqual(registries[winner].snapshot(), [1, 2]);
+    assert.equal(registries[1-winner].snapshot(), before[1-winner]);
+    assert.equal(registries[0].commit(retry, 17n, claim), false);
+    assert.equal(claim.takeForDiscard(17n), null);
+    assert.equal(claim.phase(), Phase.CLOSED);
+}
+{
+    const registry = new OwnedPublication(), before = registry.snapshot(), after = Object.freeze([1, 2]);
+    const token = Object.freeze({}), claim = staged(17n, token);
+    assert.equal(claim.commitPublication(18n, token, registry, before, after), false);
+    assert.equal(claim.commitPublication(17n, {}, registry, before, after), false);
+    assert.equal(claim.commitPublication(17n, token, registry, before, before), false);
+    assert.equal(claim.commitPublication(17n, token, registry, after, before), false);
+    assert.equal(claim.commitPublication(17n, token, registry, before, null), false);
+    assert.equal(registry.snapshot(), before);
+    assert(claim.ownsStaged(17n, token));
+    assert.equal(claim.takeForDiscard(17n), token);
+    assert(claim.finishDiscard());
+}
+console.log('PASS SHARED_CLAIM_PUBLICATION orderings=2 denied_transitions=5');
