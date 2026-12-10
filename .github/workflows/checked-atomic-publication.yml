@@ -1,0 +1,32 @@
+name: js atomic publication litmus
+on:
+  pull_request:
+    paths: ['tests/checked-atomic-publication.mjs','.github/workflows/checked-atomic-publication.yml','src/checked-atomic-i64-cell-v1.mjs']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute bounded publication litmus
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/checked-atomic-i64-cell-v1.mjs)" = a242c5b16c449bb26492acd57368267306adb210
+          test "$(git hash-object tests/checked-atomic-publication.mjs)" = 5ca1837a209356a867cb7ff93b57a4c8dd2efb7f
+          for mode in normal jitless; do
+            args=()
+            if [ "$mode" = jitless ]; then args+=(--jitless); fi
+            timeout 45 node "${args[@]}" tests/checked-atomic-publication.mjs | tee "$RUNNER_TEMP/pub.log"
+            grep -Fx 'JS_PUBLICATION_PASS mode=release_acquire rounds=4096' "$RUNNER_TEMP/pub.log"
+            grep -Fx 'JS_PUBLICATION_PASS mode=seq_cst rounds=4096' "$RUNNER_TEMP/pub.log"
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"

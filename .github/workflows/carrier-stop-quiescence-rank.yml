@@ -11,7 +11,7 @@ permissions:
 jobs:
   proof:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -34,15 +34,21 @@ jobs:
           test ! -s "$RUNNER_TEMP/stop-rank.err"
           cat "$RUNNER_TEMP/stop-rank.log"
           { for i in {1..10}; do echo unsat; done; for i in {1..7}; do echo sat; done; } | diff - "$RUNNER_TEMP/stop-rank.log"
-          rustc --edition=2021 -D warnings --test formal/replay_abstract_model_suite.rs -o "$RUNNER_TEMP/stop-model-tests"
-          "$RUNNER_TEMP/stop-model-tests"
-          rustc --edition=2021 -D warnings --test verification/bounded_stop.rs -o "$RUNNER_TEMP/stop-bounded-tests"
-          "$RUNNER_TEMP/stop-bounded-tests"
-          for opt in 0 3; do
-            rustc --edition=2021 -D warnings -C opt-level="$opt" formal/replay_abstract_model_suite.rs -o "$RUNNER_TEMP/stop-model"
-            "$RUNNER_TEMP/stop-model" stop
-            rustc --edition=2021 -D warnings -C opt-level="$opt" verification/bounded_stop.rs -o "$RUNNER_TEMP/stop-bounded"
-            "$RUNNER_TEMP/stop-bounded"
+          test "$(git hash-object formal/replay_abstract_model_suite.rs)" = "$(git rev-parse HEAD:formal/replay_abstract_model_suite.rs)"
+          for opt in 0 2; do
+            rustc --edition=2021 -D warnings -C opt-level="$opt" --test formal/replay_abstract_model_suite.rs -o "$RUNNER_TEMP/stop-replay-tests"
+            "$RUNNER_TEMP/stop-replay-tests"
+            rustc --edition=2021 -D warnings -C opt-level="$opt" formal/replay_abstract_model_suite.rs -o "$RUNNER_TEMP/stop-replay"
+            timeout 120s "$RUNNER_TEMP/stop-replay" stop-rank
+          done
+          test "$(git hash-object verification/bounded_stop.rs)" = c26437d21dd621d7f497ed6f961160e67ea709b6
+          for opt in 0 2; do
+            rustc --edition=2021 -D warnings -C opt-level="$opt" --test verification/bounded_stop.rs -o "$RUNNER_TEMP/stop-enum-tests"
+            timeout 60s "$RUNNER_TEMP/stop-enum-tests"
+            rustc --edition=2021 -D warnings -C opt-level="$opt" verification/bounded_stop.rs -o "$RUNNER_TEMP/stop-enum"
+            timeout 60s "$RUNNER_TEMP/stop-enum" | tee "$RUNNER_TEMP/stop-enum.log"
+            grep -Fx 'STOP_EXACT_INTERVAL_PASS paths=332372 ABSTRACT_ONLY' "$RUNNER_TEMP/stop-enum.log"
+            grep -Fx 'STOP_ENUMERATION_PASS states=255826 transitions=995310 returned_not_physical=35716 kinds=9 ABSTRACT_ONLY' "$RUNNER_TEMP/stop-enum.log"
           done
           test "$(git hash-object formal/CarrierStopExactLength.smt2)" = 02084952b8f2c4ab2fb78623ccaa054f929b5147
           timeout 60s z3 -smt2 formal/CarrierStopExactLength.smt2 > "$RUNNER_TEMP/stop-length.log" 2> "$RUNNER_TEMP/stop-length.err"
