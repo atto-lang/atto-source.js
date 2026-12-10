@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {checkPortableUnresolvedName as check,compileToIR} from '../src/compiler.mjs';
-import {mkdtempSync,writeFileSync,rmSync,readdirSync} from 'node:fs';
+import {mkdtempSync,writeFileSync,readFileSync,rmSync,readdirSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -57,4 +58,24 @@ test('bounded compiler coordinate and admission census',()=>{
     cases++;
   }
   assert.equal(cases,168);
+});
+
+test('shared fixture pair, exact source bytes and native CLI projection',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'atto-js-shared-diag-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const cli=fileURLToPath(new URL('../bin/oreslang-jsc.mjs',import.meta.url));
+  const pair=[
+    ['valid.atto',"pub fnc main(): int {\n  return 42;\n}\n",'91461e385533781a5fc596f5c6f75e963ff14a5d',0],
+    ['unresolved.atto',"pub fnc main(): int {\n  return nonexistent_symbol;\n}\n",'e65dd35a794dad4d27f853f4231ba9f7e76b0ece',1]
+  ];
+  for(const [file,source,blob,exit] of pair){
+    const bytes=Buffer.from(source,'utf8');
+    assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),blob);
+    const path=join(dir,file);writeFileSync(path,bytes);
+    const result=spawnSync(process.execPath,[cli,'--diagnostic-format=jsonl','--check',file],{cwd:dir,encoding:'utf8'});
+    assert.equal(result.status,exit,result.stderr);assert.equal(result.stdout,'');
+    if(exit===0)assert.equal(result.stderr,'');
+    else assert.deepEqual(JSON.parse(result.stderr),{"schemaVersion":1,"code":"ATTO-E-NAME-UNRESOLVED","severity":"error","phase":"resolve","message":"Cannot resolve name 'nonexistent_symbol'.","subject":"nonexistent_symbol","primary":{"file":"unresolved.atto","startByte":31,"endByte":49},"related":[],"fixes":[]});
+    assert.deepEqual(readFileSync(path),bytes);
+  }
+  assert.deepEqual(readdirSync(dir).sort(),['unresolved.atto','valid.atto']);
 });
