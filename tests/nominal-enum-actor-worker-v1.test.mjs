@@ -1,22 +1,10 @@
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {transpile_to_worker,TranspileError} from '../src/transpile-worker.mjs';
-const program=`
-define enum Work as
-  Ready = 1
-  Run: int = 2
-end
-define actor Worker receives Work sends never as
-  receive(ActorMail<Work> mail): void {
-    match mail.value over
-      on Work.Ready -> { stdio.println(-7); }
-      on Work.Run(number) -> { stdio.println(number); }
-    end
-    return;
-  }
-end
-pub fnc main(): int { val worker = spawn Worker(); return 0; }
-`;
+const program=readFileSync(new URL('./fixtures/nominal-enum-local-v1.atto',import.meta.url),'utf8');
+assert.equal(createHash('sha1').update('blob '+Buffer.byteLength(program)+'\0').update(program).digest('hex'),'f491f51d4d10f2092437f70ffababcbdc0b399aa');
 const frame=(tag,n)=>{
  const buf=new ArrayBuffer(n===undefined?1:9),view=new DataView(buf);
  view.setUint8(0,tag);if(n!==undefined)view.setBigInt64(1,n,true);return buf;
@@ -65,4 +53,9 @@ test('unproved declarations, foreign patterns, missing and duplicate arms never 
    program+' pub fnc extra(): int { return 1; }'
  ];
  for(const src of variants)assert.throws(()=>transpile_to_worker(src),e=>e instanceof TranspileError,src);
+});
+
+test('core nominal names cannot be rebound in the bounded profile',()=>{
+ for(const name of ['ActorRef','String','Object','Error','Future','Task','Channel','Array'])
+   assert.throws(()=>transpile_to_worker(program.replaceAll('Work',name)),e=>e instanceof TranspileError);
 });
