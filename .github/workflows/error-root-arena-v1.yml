@@ -6,6 +6,7 @@ on:
       - 'tests/error-root-arena-v1.mjs'
       - 'tests/error-root-scope-exit-v1.mjs'
       - 'tests/error-root-owned-message-v1.mjs'
+      - 'tests/error-exit-plan-replay-v1.mjs'
       - '.github/workflows/error-root-arena-v1.yml'
 permissions:
   contents: read
@@ -35,5 +36,8 @@ jobs:
           test "$(git hash-object tests/error-root-owned-message-v1.mjs)" = 0fc81669ad7980c8a8216deb3ceaef27be555338
           node tests/error-root-owned-message-v1.mjs | tee "$RUNNER_TEMP/error-owned.log"
           grep -Fx '{"checks":130015,"cycles":10000,"invalid":60014}' "$RUNNER_TEMP/error-owned.log"
+          test "$(git hash-object tests/error-exit-plan-replay-v1.mjs)" = 990d66e1f41702bd264f5ff8f82e59c5bd44035f
+          node tests/error-exit-plan-replay-v1.mjs | tee "$RUNNER_TEMP/error-exit-replay.log"
+          grep -Fx '{"histories":509,"exits":2545,"accepted":1677,"rejected":868,"checks":25430}' "$RUNNER_TEMP/error-exit-replay.log"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
