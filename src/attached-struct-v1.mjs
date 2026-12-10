@@ -25,6 +25,18 @@ function tokens(source){
 const scalar=t=>t==='int'||t==='bool';
 const val=(type,code)=>({type,code});
 const prec=new Map([['||',1],['&&',2],['==',3],['!=',3],['<',4],['<=',4],['>',4],['>=',4],['+',5],['-',5],['*',6]]);
+// Independent linear checker for compiler-owned functional graph certificates.
+// Exact ranks are distance to the terminal, not merely an ordering hint.
+export function validateDelegationRanks(edges,ranks){
+  demand(Array.isArray(edges)&&Array.isArray(ranks)&&edges.length===ranks.length&&edges.length>=1&&edges.length<=64,'invalid delegation certificate size');
+  const n=edges.length;
+  for(let i=0;i<n;i++){
+    const e=edges[i],r=ranks[i];
+    demand(Number.isInteger(e)&&e>=-1&&e<n&&Number.isInteger(r)&&r>=0&&r<n,'invalid delegation certificate entry');
+    if(e===-1)demand(r===0,'invalid delegation terminal rank');
+    else demand(Number.isInteger(ranks[e])&&ranks[e]>=0&&ranks[e]<n&&r===ranks[e]+1,'invalid delegation rank edge');
+  }
+}
 class Reader{
   constructor(source,delegation=false){this.delegation=delegation;this.t=tokens(source);this.i=0;this.owners=new Map();this.values=new Map();this.code=[];this.nodes=0;this.members=0;this.seed=null;this.capture=null;this.array=null;}
   peek(){return this.t[this.i]}
@@ -46,21 +58,30 @@ class Reader{
   }
   // Experimental opt-in v2 subset: one exact sibling edge, no extra body.
   resolveDelegates(o){
-    for(const c of o.ctors){
-      if(!c.delegate)continue;
-      const target=o.ctors.find(t=>t.formals.length===c.delegate.length&&t.formals.every((p,i)=>p.type===c.delegate[i].type));
-      demand(target,'unresolved constructor delegation');c.target=target;
-    }
-    const active=new Set(),done=new Set();
-    const visit=c=>{
-      demand(!active.has(c),'constructor delegation cycle');
-      if(done.has(c))return;
-      active.add(c);if(c.target)visit(c.target);active.delete(c);done.add(c);
+    if(!o.ctors.some(c=>c.delegate))return;
+    const edges=o.ctors.map(c=>{
+      if(!c.delegate)return -1;
+      const matches=o.ctors.map((t,i)=>({t,i})).filter(({t})=>t.formals.length===c.delegate.length&&t.formals.every((p,i)=>p.type===c.delegate[i].type));
+      demand(matches.length===1,'unresolved constructor delegation or ambiguous signature');
+      return matches[0].i;
+    });
+    const ranks=Array(edges.length).fill(-1),active=new Set();
+    const visit=i=>{
+      demand(!active.has(i),'constructor delegation cycle');
+      if(ranks[i]>=0)return ranks[i];
+      active.add(i);ranks[i]=edges[i]===-1?0:visit(edges[i])+1;active.delete(i);
+      return ranks[i];
     };
-    for(const c of o.ctors)visit(c);
-    for(const c of o.ctors)if(c.target){
+    for(let i=0;i<edges.length;i++)visit(i);
+    validateDelegationRanks(edges,ranks);
+    // Rebind every checked edge to its exact source signature before emission.
+    for(let i=0;i<o.ctors.length;i++){
+      const c=o.ctors[i],edge=edges[i];
+      if(edge===-1){demand(!c.delegate,'missing delegation edge');continue;}
+      const target=o.ctors[edge];
+      demand(c.delegate&&JSON.stringify(c.delegate.map(a=>a.type))===JSON.stringify(target.formals.map(p=>p.type)),'delegation signature certificate mismatch');
       const params=c.formals.map((_,i)=>'_a'+i);
-      this.code.push('function '+c.id+'('+params.join(',')+'){return '+c.target.id+'('+c.delegate.map(a=>a.code).join(',')+');}');
+      this.code.push('function '+c.id+'('+params.join(',')+'){return '+target.id+'('+c.delegate.map(a=>a.code).join(',')+');}');
     }
   }
   member(o){
