@@ -1,3 +1,4 @@
+import {projectedWrapperPlans,emitProjectedCall} from './projected-wrapper-v1.mjs';
 import {instantiateSharedReturnV1} from './shared-return-lifetime-v1.mjs';
 import {lowerContextualScalar} from './contextual-scalar-v1.mjs';
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
@@ -3626,7 +3627,7 @@ function resolveProgram(parsed, indexLocals) {
     ...(resolvedClasses.length?{classes:resolvedClasses}:{})
   };
 }
-function emitProgram(program) {
+function emitProgram(program, wrapperPlans = null) {
   const hosted=program.functions.some(f=>hasStdout(f.body));
   function hasStdout(n){return !!n&&typeof n==='object'&&(['rootStdoutDefer','stdoutSeq','taskDefer','loopStdoutDefer'].includes(n.kind)||Object.values(n).some(hasStdout));}
   const hostArgs=args=>hosted?['_stdout',...args]:args;
@@ -3778,7 +3779,12 @@ function emitProgram(program) {
         return '(()=>{'+declarations.join('')+'return _receiver['+
           JSON.stringify(method.name)+']('+formal.join(',')+');})()';
       }
-      case 'call':return '_f'+expr.target+'('+hostArgs(expr.args.map(x=>emitExpr(x,depth+1))).join(',')+')';
+      case 'call': {
+        const actuals=expr.args.map(x=>emitExpr(x,depth+1));
+        const plan=wrapperPlans?.get(expr.target);
+        if(plan)return emitProjectedCall(plan,actuals);
+        return '_f'+expr.target+'('+hostArgs(actuals).join(',')+')';
+      }
       case 'namedCall': {
         const declarations=expr.args.map((arg,i)=>
           'const _named'+i+'='+emitExpr(arg,depth+1)+';');
@@ -4316,6 +4322,12 @@ export function compileProgramIRV2(ir, options) {
 }
 export function compileProgramV2(source, options) {
   return emitProgram(compileToProgramIRV2(source,options));
+}
+// Source-only opt-in: validate ordinary IR before planning. No serialized
+// optimization metadata or untrusted plan admission.
+export function compileProjectedWrapperV1(source) {
+  const ir=compileToProgramIRV2(source);
+  return emitProgram(ir,projectedWrapperPlans(ir));
 }
 export function checkProgramV2(source) {
   compileProgramV2(source);
