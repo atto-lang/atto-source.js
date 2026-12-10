@@ -23,7 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object verification/supervisor-observation/staging-claim.mjs)" = 312390d1188ee359d98361b17242ace8aea59f7b
+          test "$(git hash-object verification/supervisor-observation/staging-claim.mjs)" = c9f045570358a38d53bcc25f122bfdb34e65bacd
           node --version
           node verification/supervisor-observation/reference.mjs
           work="$(mktemp -d)"
@@ -36,4 +36,5 @@ jobs:
           grep -Fxq 'PASS UNIQUE_RESERVATION histories=256 competitors=2048 winners=256 losers=1792 wrong_episode=256 replay_denials=640' "$work/staging"
           grep -Fxq 'PASS CLEANUP_FENCE publish_cleanup_orderings=256 issue_cleanup_orderings=256 forced_orderings=256' "$work/staging"
           grep -Fxq 'PASS RELEASE_RECEIPT reconciliation_orderings=256 foreign_receipts=256 unconfirmed_rejections=256 published_rejections=256' "$work/staging"
+          grep -Fxq 'PASS RESERVATION_ROSTER rounds=256 caller_roster_denials=256 raw_commit_denials=256 foreign_claim_denials=256' "$work/staging"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

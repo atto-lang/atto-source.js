@@ -6,12 +6,16 @@ const MAX_EPISODE = (1n << 63n) - 1n;
 const Phase = Object.freeze({ UNCLAIMED: 0, RESERVING: 1, STAGED: 2, DISCARDING: 3, CLOSED: 4 });
 // Module-private registry state; only the claim transition replaces a view.
 const publicationViews = new WeakMap();
+const preparedPublications = new WeakMap();
 // Reservation identity owns issuance and cleanup fencing; no strong retention.
 const reservationIssuance = new WeakMap();
-function reservation(episode) {
+function reservation(episode, replacements = [1, 2]) {
     if (typeof episode !== 'bigint' || episode <= 0n || episode > MAX_EPISODE) throw new RangeError('invalid reservation episode');
+    if (!Array.isArray(replacements) || replacements.length !== 2
+            || !replacements.every(x => Number.isSafeInteger(x) && x > 0)
+            || replacements[0] === replacements[1]) throw new RangeError('invalid reservation roster');
     const token = Object.freeze({});
-    reservationIssuance.set(token, { episode, state: 0 });
+    reservationIssuance.set(token, { episode, state: 0, roster: Object.freeze([...replacements]) });
     return token;
 }
 function fenceCleanup(token) {
@@ -67,11 +71,13 @@ class StagingClaim {
         return expected === this.#episode && this.#phase === Phase.STAGED
             && owned != null && owned === this.#reservation && reservationIssuance.get(owned).state === 1;
     }
-    commitPublication(expected, owned, registry, before, after) {
-        if (!this.ownsStaged(expected, owned) || !publicationViews.has(registry)
-                || before == null || after == null || before === after
-                || publicationViews.get(registry) !== before) return false;
-        publicationViews.set(registry, after);
+    commitPublication(expected, handle, registry) {
+        const p = preparedPublications.get(handle);
+        if (!p || p.registry !== registry || p.claim !== this || p.episode !== expected
+                || !this.ownsStaged(expected, p.token) || publicationViews.get(registry) !== p.before
+                || reservationIssuance.get(p.token).roster !== p.after) return false;
+        const owned = p.token;
+        publicationViews.set(registry, p.after);
         reservationIssuance.get(owned).state = 3;
         this.#reservation = undefined;
         this.#phase = Phase.CLOSED;
@@ -146,24 +152,20 @@ console.log('PASS EXACT_EPISODE_BOUNDARY invalid=6 valid=3');
 // Private prepared metadata prevents fabricated handles. Actual runtime
 // resource identity and cross-worker synchronization are not established here.
 class OwnedPublication {
-    #prepared = new WeakMap();
     constructor() { publicationViews.set(this, Object.freeze([0, 0])); }
     snapshot() { return publicationViews.get(this); }
-    prepare(episode, claim, token, replacements) {
+    prepare(episode, claim, token) {
         if (!claim.ownsStaged(episode, token)) throw new Error('no staged ownership');
         const before = this.snapshot();
         if (before[0] !== 0 || before[1] !== 0) throw new Error('not retired');
-        if (replacements.length !== 2 || replacements[0] <= 0 || replacements[1] <= 0
-                || replacements[0] === replacements[1]) throw new Error('invalid roster');
+        if (arguments.length !== 3) throw new Error('caller replacement roster forbidden');
+        const roster = reservationIssuance.get(token).roster;
         const handle = Object.freeze({});
-        this.#prepared.set(handle, { episode, claim, token, before,
-            after: Object.freeze([...replacements]) });
+        preparedPublications.set(handle, { registry: this, episode, claim, token, before, after: roster });
         return handle;
     }
     commit(handle, episode, claim) {
-        const p = this.#prepared.get(handle);
-        if (!p || p.episode !== episode || p.claim !== claim) return false;
-        return claim.commitPublication(episode, p.token, this, p.before, p.after);
+        return claim.commitPublication(episode, handle, this);
     }
 }
 function staged(episode, token) {
@@ -177,9 +179,9 @@ for (let history = 0; history < 32768; ++history) {
     const registry = new OwnedPublication();
     const oldView = registry.snapshot();
     const episodes = [9007199254740993n, 9007199254740994n];
-    const tokens = episodes.map(reservation);
+    const tokens = episodes.map((episode, i) => reservation(episode, [i * 2 + 1, i * 2 + 2]));
     const claims = episodes.map((episode, i) => staged(episode, tokens[i]));
-    const handles = claims.map((claim, i) => registry.prepare(episodes[i], claim, tokens[i], [i * 2 + 1, i * 2 + 2]));
+    const handles = claims.map((claim, i) => registry.prepare(episodes[i], claim, tokens[i]));
     let phases = [2, 2], winner = -1, encoded = history;
     for (let step = 0; step < 5; ++step) {
         const op = encoded & 7; encoded >>>= 3;
@@ -214,9 +216,9 @@ for (let history = 0; history < 32768; ++history) {
 }
 {
     const registry = new OwnedPublication(), foreign = new OwnedPublication();
-    const token = reservation(17n), claim = staged(17n, token);
-    assert.throws(() => registry.prepare(17n, claim, Object.freeze({}), [1, 2]));
-    const input = [1, 2], handle = registry.prepare(17n, claim, token, input);
+    const input = [1, 2], token = reservation(17n, input), claim = staged(17n, token);
+    assert.throws(() => registry.prepare(17n, claim, Object.freeze({})));
+    const handle = registry.prepare(17n, claim, token);
     input[0] = 99;
     assert.equal(foreign.commit(handle, 17n, claim), false);
     assert.equal(registry.commit(Object.freeze({}), 17n, claim), false);
@@ -231,8 +233,8 @@ for (const winner of [0, 1]) {
     const registries = [new OwnedPublication(), new OwnedPublication()];
     const before = registries.map(registry => registry.snapshot());
     const token = reservation(17n), claim = staged(17n, token);
-    const handles = registries.map(registry => registry.prepare(17n, claim, token, [1, 2]));
-    const retry = registries[0].prepare(17n, claim, token, [1, 2]);
+    const handles = registries.map(registry => registry.prepare(17n, claim, token));
+    const retry = registries[0].prepare(17n, claim, token);
     assert(registries[winner].commit(handles[winner], 17n, claim));
     assert.equal(registries[1-winner].commit(handles[1-winner], 17n, claim), false);
     assert.deepEqual(registries[winner].snapshot(), [1, 2]);
@@ -242,13 +244,14 @@ for (const winner of [0, 1]) {
     assert.equal(claim.phase(), Phase.CLOSED);
 }
 {
-    const registry = new OwnedPublication(), before = registry.snapshot(), after = Object.freeze([1, 2]);
+    const registry = new OwnedPublication(), before = registry.snapshot();
     const token = reservation(17n), claim = staged(17n, token);
-    assert.equal(claim.commitPublication(18n, token, registry, before, after), false);
-    assert.equal(claim.commitPublication(17n, {}, registry, before, after), false);
-    assert.equal(claim.commitPublication(17n, token, registry, before, before), false);
-    assert.equal(claim.commitPublication(17n, token, registry, after, before), false);
-    assert.equal(claim.commitPublication(17n, token, registry, before, null), false);
+    const handle = registry.prepare(17n, claim, token);
+    assert.equal(claim.commitPublication(18n, handle, registry), false);
+    assert.equal(claim.commitPublication(17n, {}, registry), false);
+    assert.equal(claim.commitPublication(17n, token, registry), false);
+    assert.equal(claim.commitPublication(17n, handle, new OwnedPublication()), false);
+    assert.equal(claim.commitPublication(17n, null, registry), false);
     assert.equal(registry.snapshot(), before);
     assert(claim.ownsStaged(17n, token));
     assert.equal(claim.takeForDiscard(17n), token);
@@ -283,7 +286,7 @@ for (let round = 0; round < 256; ++round) {
     denyReissue();
     if (round % 2 === 0) {
         const registry = new OwnedPublication();
-        const handle = registry.prepare(episode, claim, token, [1, 2]);
+        const handle = registry.prepare(episode, claim, token);
         assert(registry.commit(handle, episode, claim));
     } else {
         assert.equal(claim.takeForDiscard(episode), token);
@@ -302,7 +305,7 @@ console.log('PASS UNIQUE_RESERVATION histories=256 competitors=2048 winners=256 
 for (let round = 0; round < 256; ++round) {
     const episode = 9007199254740993n, token = reservation(episode);
     const claim = staged(episode, token), registry = new OwnedPublication(), before = registry.snapshot();
-    const prepared = registry.prepare(episode, claim, token, [1, 2]);
+    const prepared = registry.prepare(episode, claim, token);
     const published = round % 2 === 0;
     if (published) {
         assert(registry.commit(prepared, episode, claim));
@@ -325,14 +328,14 @@ for (let round = 0; round < 256; ++round) {
     if (round % 2 === 0) { assert(claim.finishReservation(token)); assert(fenceCleanup(token)); }
     else { assert(fenceCleanup(token)); assert.equal(claim.finishReservation(token), false); }
     assert.equal(claim.ownsStaged(episode, token), false);
-    assert.throws(() => new OwnedPublication().prepare(episode, claim, token, [1, 2]));
+    assert.throws(() => new OwnedPublication().prepare(episode, claim, token));
     const retry = new StagingClaim(episode);
     assert(retry.begin(episode)); assert.equal(retry.finishReservation(token), false);
 }
 for (let round = 0; round < 256; ++round) {
     const episode = 9007199254740993n, token = reservation(episode), claim = staged(episode, token);
     const registry = new OwnedPublication(), before = registry.snapshot();
-    const prepared = registry.prepare(episode, claim, token, [1, 2]);
+    const prepared = registry.prepare(episode, claim, token);
     if (round % 2 === 0) {
         assert(registry.commit(prepared, episode, claim));
         assert.equal(fenceCleanup(token), false);
@@ -360,8 +363,26 @@ for (let i=0; i<256; ++i) {
     assert.equal(confirmCleanupReleased(token), false);
     const retry=new StagingClaim(e); assert(retry.begin(e)); assert.equal(retry.finishReservation(token),false);
     const live=reservation(e), p=staged(e,live), r=new OwnedPublication();
-    assert(r.commit(r.prepare(e,p,live,[1,2]),e,p));
+    assert(r.commit(r.prepare(e,p,live),e,p));
     assert.equal(fenceCleanup(live),false); assert.equal(confirmCleanupReleased(live),false);
     assert.equal(p.reconcileReleased(e),false);
 }
 console.log('PASS RELEASE_RECEIPT reconciliation_orderings=256 foreign_receipts=256 unconfirmed_rejections=256 published_rejections=256');
+
+// A caller cannot select replacement contents after the reservation is issued.
+for (let i=0; i<256; ++i) {
+    const e=9007199254740993n, input=[i+1,i+257], token=reservation(e,input);
+    const claim=staged(e,token), r=new OwnedPublication(), before=r.snapshot();
+    input[0]=999999;
+    assert.throws(()=>r.prepare(e,claim,token,[7,8]));
+    assert.equal(claim.commitPublication(e,token,r,before,Object.freeze([7,8])),false);
+    const h=r.prepare(e,claim,token);
+    const foreign=reservation(e,[7,8]), f=staged(e,foreign);
+    assert.equal(f.commitPublication(e,h,r),false);
+    assert.equal(r.snapshot(),before);
+    assert(r.commit(h,e,claim));
+    assert.deepEqual(r.snapshot(),[i+1,i+257]);
+    assert(Object.isFrozen(r.snapshot()));
+    assert.equal(r.commit(h,e,claim),false);
+}
+console.log('PASS RESERVATION_ROSTER rounds=256 caller_roster_denials=256 raw_commit_denials=256 foreign_claim_denials=256');
