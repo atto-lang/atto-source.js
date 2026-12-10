@@ -63,7 +63,7 @@ jobs:
       - name: Verify pinned source corpus and emitted ESM
         run: npm run test:final-esm
       - name: Execute attached struct explicit make and binding parity
-        run: node --test tests/attached-explicit-make.test.mjs tests/attached-fixed-binding.test.mjs tests/attached-binding-replacement.test.mjs tests/contextual-constructor-plan-exhaustive.test.mjs
+        run: node --test tests/attached-explicit-make.test.mjs tests/attached-fixed-binding.test.mjs tests/attached-binding-replacement.test.mjs tests/contextual-constructor-plan-exhaustive.test.mjs tests/attached-constructor-delegation.test.mjs
       - run: npm test
       - run: npm run check
       - run: npm run parity:js
