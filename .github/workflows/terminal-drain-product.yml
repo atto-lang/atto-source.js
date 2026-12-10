@@ -10,6 +10,7 @@ on:
       - 'formal/terminal-drain-product.smt2'
       - 'formal/terminal-drain-n-lane.smt2'
       - 'formal/terminal-drain-generation.smt2'
+      - 'formal/terminal-drain-owner-identity.smt2'
       - '.github/workflows/terminal-drain-product.yml'
   workflow_dispatch:
 permissions:
@@ -60,3 +61,8 @@ jobs:
           test "$(git hash-object tests/actor-generation-replacement.test.mjs)" = 936731d77d5d19c6cbf6ceacda1aa3fd18cd4232
           node --test tests/actor-generation-replacement.test.mjs | tee "$RUNNER_TEMP/generation-replacement.txt"
           grep -Fxq '# PASS REPLACEMENT schedules=108 probes=1296 callbacks=216 denials=1080 equal_foreign=216' "$RUNNER_TEMP/generation-replacement.txt"
+          test "$(git hash-object formal/terminal-drain-owner-identity.smt2)" = 1edd63440a8bb7a74059fb85d38584e23d95e285
+          z3 formal/terminal-drain-owner-identity.smt2 > "$RUNNER_TEMP/owner-identity.txt"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/owner-identity-expected.txt"
+          diff -u "$RUNNER_TEMP/owner-identity-expected.txt" "$RUNNER_TEMP/owner-identity.txt"
+          cat "$RUNNER_TEMP/owner-identity.txt"
