@@ -4,9 +4,16 @@ on:
     paths:
       - 'formal/checked-i32-scalar-strength-reduction.smt2'
       - 'formal/checked-i32-strength-reduction-intervals.smt2'
+      - 'formal/checked-i32-strength-reduction-exact-guard.smt2'
+      - 'formal/checked-i32-signed-scale-exact-guard.smt2'
+      - 'formal/checked-i64-signed-scale-exact-guard.smt2'
       - '.github/workflows/checked-i32-strength-reduction-proof.yml'
       - 'src/checked-i32-guarded-v1.mjs'
       - 'tests/checked-i32-strength-reduction.test.mjs'
+      - 'tests/checked-i32-shift-emission.test.mjs'
+      - 'tests/checked-i32-scale-composition.test.mjs'
+      - 'formal/checked-i32-scale-subtract-composition.smt2'
+      - 'formal/checked-i32-strength-reduction-factor.smt2'
 permissions:
   contents: read
 jobs:
@@ -35,15 +42,50 @@ jobs:
             test ! -s "$RUNNER_TEMP/$model.err"
             diff -u "$RUNNER_TEMP/expected.log" "$RUNNER_TEMP/$model.log"
           done
-          echo 'ABSTRACT_I32_STRENGTH_REDUCTION_ONLY 66 outcomes; NOT_BACKEND_CERTIFIED'
+          test "$(git hash-object formal/checked-i32-strength-reduction-exact-guard.smt2)" = 78f6556f15ac23bf7f1f64b62483b678bd3dacaf
+          timeout 60s z3 formal/checked-i32-strength-reduction-exact-guard.smt2 > "$RUNNER_TEMP/guard.log" 2> "$RUNNER_TEMP/guard.err"
+          test ! -s "$RUNNER_TEMP/guard.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/guard.log"
+          test "$(git hash-object formal/checked-i32-signed-scale-exact-guard.smt2)" = 91495a20fe567b08449c166bb984aa22b32c8ab4
+          timeout 60s z3 formal/checked-i32-signed-scale-exact-guard.smt2 > "$RUNNER_TEMP/signed-scale-32.log" 2> "$RUNNER_TEMP/signed-scale-32.err"
+          test ! -s "$RUNNER_TEMP/signed-scale-32.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/signed-scale-32.log"
+          echo 'ABSTRACT_I32_SIGNED_SCALE_ONLY 66 outcomes; NOT_BACKEND_CERTIFIED'
+          test "$(git hash-object formal/checked-i64-signed-scale-exact-guard.smt2)" = fea14ed651c9805cb8c54a0dc0e3ed3ec0fba53f
+          timeout 60s z3 formal/checked-i64-signed-scale-exact-guard.smt2 > "$RUNNER_TEMP/signed-scale-64.log" 2> "$RUNNER_TEMP/signed-scale-64.err"
+          test ! -s "$RUNNER_TEMP/signed-scale-64.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/signed-scale-64.log"
+          echo 'ABSTRACT_I64_SIGNED_SCALE_ONLY 130 outcomes; NOT_BACKEND_CERTIFIED'
+          echo 'ABSTRACT_I32_STRENGTH_REDUCTION_ONLY 100 outcomes; NOT_BACKEND_CERTIFIED'
       - name: Execute generated checked i32 ESM guests
         run: |
           set -euo pipefail
-          test "$(git hash-object src/checked-i32-guarded-v1.mjs)" = b0ecc001f201b2e18c882fc24bb2e7c8e4bbfaab
+          test "$(git hash-object src/checked-i32-guarded-v1.mjs)" = 45f081ca8616ab55855fb1c12994738a023192f9
           test "$(git hash-object tests/checked-i32-strength-reduction.test.mjs)" = ced19ef39b9be18d871abfaabd65ce5e2d1d6b19
           node --version
           node --test tests/checked-i32-strength-reduction.test.mjs | tee "$RUNNER_TEMP/scale.log"
           grep -F 'JS_I32_SCALE_PASS programs=122 values=728 shift_witnesses=428 traps=60 static_denials=60' "$RUNNER_TEMP/scale.log"
+      - name: Qualify opt-in actual shift emission and factor classification
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/checked-i32-shift-emission.test.mjs)" = 1c6ad03be3d9fb794c2e64719beb7fce22fa23a5
+          test "$(git hash-object formal/checked-i32-strength-reduction-factor.smt2)" = 6c877ac5af0e931582d561142e477eb36ea70f42
+          timeout 60s z3 formal/checked-i32-strength-reduction-factor.smt2 > "$RUNNER_TEMP/factor.log" 2> "$RUNNER_TEMP/factor.err"
+          test ! -s "$RUNNER_TEMP/factor.err"
+          printf '%s\n' unsat unsat sat sat sat | diff - "$RUNNER_TEMP/factor.log"
+          node --test tests/checked-i32-shift-emission.test.mjs | tee "$RUNNER_TEMP/shift.log"
+          grep -F 'JS_I32_SHIFT_EMISSION_PASS programs=130 values=769 static_denials=120 controls=128' "$RUNNER_TEMP/shift.log"
+          grep -Fx 'JS_I32_NEGATIVE_SHIFT_PASS programs=128 values=682 static_denials=126 controls=131' "$RUNNER_TEMP/shift.log"
+      - name: Verify checked scale composition and actual guest execution
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/checked-i32-scale-composition.test.mjs)" = b2bb873392273ca8a6441f4d3d7e99df40f83adb
+          test "$(git hash-object formal/checked-i32-scale-subtract-composition.smt2)" = 46b2e3a5fd93f8ccc2f6be9b9b7acc31f9415ac9
+          timeout 120s z3 formal/checked-i32-scale-subtract-composition.smt2 > "$RUNNER_TEMP/scale-subtract.log" 2> "$RUNNER_TEMP/scale-subtract.err"
+          test ! -s "$RUNNER_TEMP/scale-subtract.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/scale-subtract.log"
+          node --test tests/checked-i32-scale-composition.test.mjs | tee "$RUNNER_TEMP/scale-composition.log"
+          grep -F 'JS_SCALE_COMPOSITION_PASS builds=120 values=676 static_denials=120 runtime_traps=60 named_literal_control=1' "$RUNNER_TEMP/scale-composition.log"
       - name: Record final exact revision
         run: |
           git diff --exit-code HEAD --
