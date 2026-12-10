@@ -50,9 +50,10 @@ function strengthCandidate(n){
   const leaf=n.a.k==='var'&&n.b.k==='lit'?n.a:n.b.k==='var'&&n.a.k==='lit'?n.b:null;
   if(!leaf)return null;
   const factor=leaf===n.a?n.b.n:n.a.n;
-  if(factor<2n||factor>HI||(factor&(factor-1n))!==0n)return null;
-  let k=0n;for(let f=factor;f>1n;f>>=1n)k++;
-  return {leaf,k};
+  const negative=factor<0n,magnitude=negative?-factor:factor;
+  if(factor<LO||factor>HI||magnitude===0n||(!negative&&magnitude===1n)||(magnitude&(magnitude-1n))!==0n)return null;
+  let k=0n;for(let f=magnitude;f>1n;f>>=1n)k++;
+  return {leaf,k,negative};
 }
 function range(n,e,shifts){
   if(!e)return full();
@@ -102,7 +103,11 @@ function paths(n,e,shifts){
 function admit(p,shifts){const e=[full()];for(const l of p.locals)e.push(range(l.a,e,shifts));if(p.guard){const [y,n]=paths(p.guard,e,shifts);range(p.yes,y,shifts);range(p.no,n,shifts);}else range(p.yes,e,shifts);}
 function emit(n,shifts){
   const candidate=shifts?.get(n);
-  if(candidate)return 'check('+emit(candidate.leaf,shifts)+'<<'+candidate.k+'n)';
+  if(candidate){
+    const shifted=emit(candidate.leaf,shifts)+'<<'+candidate.k+'n';
+    // BigInt intermediates are unbounded; check only the final signed result.
+    return candidate.negative?'check(-('+shifted+'))':'check('+shifted+')';
+  }
   if(n.k==='lit')return '('+n.n+'n)';
   if(n.k==='var')return 'v'+n.i;
   if(n.k==='cmp')return '('+emit(n.a,shifts)+({eq:'===',neq:'!=='}[n.op]??n.op)+emit(n.b,shifts)+')';
