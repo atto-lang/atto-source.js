@@ -59,20 +59,22 @@ class Reader{
   // Experimental opt-in v2 subset: one exact sibling edge, no extra body.
   resolveDelegates(o){
     if(!o.ctors.some(c=>c.delegate))return;
+    demand(o.ctors.length<=64,'invalid delegation certificate size');
     const edges=o.ctors.map(c=>{
       if(!c.delegate)return -1;
       const matches=o.ctors.map((t,i)=>({t,i})).filter(({t})=>t.formals.length===c.delegate.length&&t.formals.every((p,i)=>p.type===c.delegate[i].type));
       demand(matches.length===1,'unresolved constructor delegation or ambiguous signature');
       return matches[0].i;
     });
-    const ranks=Array(edges.length).fill(-1),active=new Set();
-    const visit=i=>{
-      demand(!active.has(i),'constructor delegation cycle');
-      if(ranks[i]>=0)return ranks[i];
-      active.add(i);ranks[i]=edges[i]===-1?0:visit(edges[i])+1;active.delete(i);
-      return ranks[i];
-    };
-    for(let i=0;i<edges.length;i++)visit(i);
+    const ranks=Array(edges.length).fill(0);
+    for(let start=0;start<edges.length;start++){
+      let current=start,distance=0;
+      while(edges[current]!==-1){
+        demand(++distance<edges.length,'constructor delegation cycle');
+        current=edges[current];
+      }
+      ranks[start]=distance;
+    }
     validateDelegationRanks(edges,ranks);
     // Rebind every checked edge to its exact source signature before emission.
     for(let i=0;i<o.ctors.length;i++){

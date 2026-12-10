@@ -79,3 +79,22 @@ test('rank certificate bounds and malformed metadata fail closed',()=>{
   [[-1,0],[0,0]],[[-1,0],[0,2]],[[1,0],[1,0]]
  ])assert.throws(()=>validateDelegationRanks(edges,ranks),/E_ATTACHED_STRUCT: invalid delegation/);
 });
+
+test('all bounded rank vectors agree with independent terminal elimination',()=>{
+ let checked=0,accepted=0;
+ for(let n=1;n<=4;n++)for(let g=0;g<(n+1)**n;g++){
+  let x=g;const edges=Array.from({length:n},()=>{const e=x%(n+1)-1;x=Math.floor(x/(n+1));return e});
+  const expected=Array(n).fill(-1);
+  for(let pass=0;pass<n;pass++)for(let i=0;i<n;i++){
+   const e=edges[i];if(e===-1)expected[i]=0;else if(expected[e]>=0)expected[i]=expected[e]+1;
+  }
+  for(let k=0;k<n**n;k++){
+   let y=k;const ranks=Array.from({length:n},()=>{const r=y%n;y=Math.floor(y/n);return r});
+   const ok=expected.every((r,i)=>r===ranks[i]);
+   if(ok){validateDelegationRanks(edges,ranks);accepted++;}
+   else assert.throws(()=>validateDelegationRanks(edges,ranks),/invalid delegation/);
+   checked++;
+  }
+ }
+ assert.equal(checked,161766);assert.equal(accepted,145);
+});
