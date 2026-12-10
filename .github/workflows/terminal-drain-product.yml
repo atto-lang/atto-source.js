@@ -6,6 +6,7 @@ on:
       - 'tests/terminal-drain-product.test.mjs'
       - 'formal/terminal-drain-product.smt2'
       - 'formal/terminal-drain-n-lane.smt2'
+      - 'formal/terminal-drain-generation.smt2'
       - '.github/workflows/terminal-drain-product.yml'
   workflow_dispatch:
 permissions:
@@ -44,3 +45,8 @@ jobs:
           z3 formal/terminal-drain-n-lane.smt2 > "$RUNNER_TEMP/n-lane-proof.txt"
           diff -u "$RUNNER_TEMP/product-expected.txt" "$RUNNER_TEMP/n-lane-proof.txt"
           cat "$RUNNER_TEMP/n-lane-proof.txt"
+          test "$(git hash-object formal/terminal-drain-generation.smt2)" = e9621a4ba128ec163cae4ddf2aebad8218cd5280
+          z3 formal/terminal-drain-generation.smt2 > "$RUNNER_TEMP/generation-proof.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/generation-expected.txt"
+          diff -u "$RUNNER_TEMP/generation-expected.txt" "$RUNNER_TEMP/generation-proof.txt"
+          cat "$RUNNER_TEMP/generation-proof.txt"
