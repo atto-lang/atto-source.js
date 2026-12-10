@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'src/incremental-declaration-id.mjs'
+      - 'tests/declaration-framing-model.test.mjs'
       - 'tests/declaration-identity-framing-model.test.mjs'
       - 'tests/declaration-identity-unicode-census.test.mjs'
       - '.github/workflows/declaration-identity-exhaustive.yml'
@@ -28,9 +29,12 @@ jobs:
           git hash-object --no-filters src/incremental-declaration-id.mjs
           test "$(git hash-object --no-filters tests/declaration-identity-framing-model.test.mjs)" = 987327a1608b084e81128d86eb733b281c24b845
           test "$(git hash-object --no-filters tests/declaration-identity-unicode-census.test.mjs)" = 3c7d4f4a23f643aecb36d445cec5dd133455276d
+          test "$(git hash-object --no-filters tests/declaration-framing-model.test.mjs)" = 02f8804c1d5428779afc504ad5ed114346fdd719
           node --version
           node -e 'if (typeof String.prototype.isWellFormed !== "function") process.exit(1)'
       - name: Execute finite framing model (MODEL_ONLY)
         run: node --test tests/declaration-identity-framing-model.test.mjs
+      - name: Execute extended framing census (MODEL_ONLY)
+        run: node --test tests/declaration-framing-model.test.mjs
       - name: Execute production encoder Unicode census
         run: node --test tests/declaration-identity-unicode-census.test.mjs
