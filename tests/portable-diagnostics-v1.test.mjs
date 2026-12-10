@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {checkPortableUnresolvedName as check,compileToIR} from '../src/compiler.mjs';
+import {mkdtempSync,writeFileSync,rmSync,readdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+const valid='pub fnc main(): int { return 42; }';
+const invalid='pub fnc main(): int { return missing; }';
+test('compiler-owned fact and closed portable outcome',()=>{
+  assert.throws(()=>compileToIR(invalid),e=>e.name==='CompileError'&&e.unresolvedName.subject==='missing'&&e.unresolvedName.kind==='value'&&/^error: unresolved identifier missing/.test(e.message));
+  assert.throws(()=>compileToIR('pub fnc main(): int { return missing(); }'),e=>e.unresolvedName.kind==='call');
+  assert.deepEqual(check(valid,'main.atto'),{exitCode:0,record:null});
+  for(const prefix of ['', '// missing é 😀\r\n','/* missing α 😀 */ ']) {
+    const source=prefix+invalid;
+    const r=check(source,'main.atto');
+    const startByte=Buffer.byteLength(source.slice(0,source.lastIndexOf('missing')));
+    assert.equal(r.exitCode,1);
+    assert.equal(r.record.code,'ATTO-E-NAME-UNRESOLVED');
+    assert.equal(r.record.subject,'missing');
+    assert.deepEqual(r.record.primary,{file:'main.atto',startByte,endByte:startByte+7});
+  }
+  for(const source of ['pub fnc main(): int { return missing(); }','pub fnc main(): int { return missing+1; }','pub fnc main(): int { return ; }'])
+    assert.equal(check(source,'main.atto').exitCode,2);
+  assert.equal(check(invalid,'../main.atto').exitCode,2);
+});
+test('actual CLI check has strict channel and outcome separation',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'atto-js-portable-diag-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const path=join(dir,'main.atto');
+  const cli=fileURLToPath(new URL('../bin/oreslang-jsc.mjs',import.meta.url));
+  for(const [source,status] of [[valid,0],[invalid,1],['pub fnc main(): int { return ; }',2]]) {
+    writeFileSync(path,source);
+    const r=spawnSync(process.execPath,[cli,'--diagnostic-format=jsonl','--check',path],{encoding:'utf8'});
+    assert.equal(r.status,status,r.stderr);assert.equal(r.stdout,'');
+    if(status===0)assert.equal(r.stderr,'');
+    else {assert.equal(r.stderr.split('\n').length,2);assert.equal(JSON.parse(r.stderr).schemaVersion,1);}
+    assert.deepEqual(readdirSync(dir),['main.atto']);
+  }
+});
