@@ -1,4 +1,4 @@
-//! Shared, fail-closed replay for twelve unchanged abstract conformance models.
+//! Shared, fail-closed replay for thirteen abstract conformance models.
 use std::{fs, io::Write, process::{Command, Stdio}};
 struct Mutation { name: &'static str, old: &'static str, new: &'static str, queries: &'static [usize] }
 struct Spec { key: &'static str, model: &'static str, hash: &'static str, expected: &'static [&'static str], first_only: bool, mutations: &'static [Mutation] }
@@ -76,6 +76,11 @@ const SPECS: &[Spec] = &[
         Mutation { name: "update_on_denial", old: "(ite ok (bvadd g one) g)", new: "(bvadd g one)", queries: &[8, 9] },
         Mutation { name: "reserve_exhausted", old: "(and (not a) (distinct g maxgen))", new: "(not a)", queries: &[11] },
         Mutation { name: "retain_active", old: "(and a (not ok))", new: "a", queries: &[12] },
+    ] },
+    Spec { key: "stop-interval", model: "formal/CarrierStopTraceInterval.smt2", hash: "f166af745724139190c167d17073c979c76b70f3", expected: &["unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat"], first_only: false, mutations: &[
+        Mutation { name: "omit_claim_saving", old: "(- (rank q r d o w p u) (m q p))", new: "(rank q r d o w p u)", queries: &[3] },
+        Mutation { name: "overcredit_claim", old: "(- (rank q r d o w p u) (m q p))", new: "(- (rank q r d o w p u) (* 2 (m q p)))", queries: &[3] },
+        Mutation { name: "stuck_precheck", old: "(- p 1) p))", new: "p p))", queries: &[5] },
     ] },
 ];
 fn rows<'a>(out: &'a [u8], err: &[u8], ok: bool) -> Result<Vec<&'a str>, &'static str> {
@@ -155,8 +160,8 @@ mod tests {
         assert!(change("a","","b",false).is_err());
     }
     #[test] fn census() {
-        assert_eq!(SPECS.len(),12);
-        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),68);
+        assert_eq!(SPECS.len(),13);
+        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),71);
         for s in SPECS { for m in s.mutations { for &n in m.queries { assert_eq!(s.expected[n-1],"unsat"); } } }
     }
 }

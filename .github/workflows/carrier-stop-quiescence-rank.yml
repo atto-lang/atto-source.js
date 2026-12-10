@@ -1,10 +1,10 @@
 name: Carrier STOP quiescence ranking
 on:
   pull_request:
-    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'formal/replay_abstract_model_suite.rs', 'verification/bounded_stop.rs', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
+    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'formal/CarrierStopTraceInterval.smt2', 'formal/replay_abstract_model_suite.rs', 'verification/bounded_stop.rs', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
   push:
     branches: [main]
-    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'formal/replay_abstract_model_suite.rs', 'verification/bounded_stop.rs', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
+    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'formal/CarrierStopTraceInterval.smt2', 'formal/replay_abstract_model_suite.rs', 'verification/bounded_stop.rs', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -40,6 +40,8 @@ jobs:
             "$RUNNER_TEMP/stop-replay-tests"
             rustc --edition=2021 -D warnings -C opt-level="$opt" formal/replay_abstract_model_suite.rs -o "$RUNNER_TEMP/stop-replay"
             timeout 120s "$RUNNER_TEMP/stop-replay" stop-rank
+            timeout 120s "$RUNNER_TEMP/stop-replay" stop-interval | tee "$RUNNER_TEMP/stop-interval.log"
+            grep -Fx 'PROOF_REPLAY_PASS stop-interval UNSAT=5 SAT=2 MUTANTS=3 ABSTRACT_ONLY' "$RUNNER_TEMP/stop-interval.log"
           done
           test "$(git hash-object verification/bounded_stop.rs)" = c26437d21dd621d7f497ed6f961160e67ea709b6
           for opt in 0 2; do
