@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'src/actor-terminal-drain.mjs'
+      - 'src/actor-generation-fence.mjs'
+      - 'tests/actor-generation-queued-replay.test.mjs'
       - 'tests/terminal-drain-product.test.mjs'
       - 'formal/terminal-drain-product.smt2'
       - 'formal/terminal-drain-n-lane.smt2'
@@ -50,3 +52,7 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/generation-expected.txt"
           diff -u "$RUNNER_TEMP/generation-expected.txt" "$RUNNER_TEMP/generation-proof.txt"
           cat "$RUNNER_TEMP/generation-proof.txt"
+          test "$(git hash-object src/actor-generation-fence.mjs)" = 13a75affc510f269c46dcfadf4215ff70885e629
+          test "$(git hash-object tests/actor-generation-queued-replay.test.mjs)" = 4dd05ca94e85c3a346978b744ca11a627a87b2b9
+          node --test tests/actor-generation-queued-replay.test.mjs | tee "$RUNNER_TEMP/queued-generation.txt"
+          grep -Fxq '# PASS QUEUED_GENERATION schedules=100 probes=320 callbacks=160 denials=160' "$RUNNER_TEMP/queued-generation.txt"
