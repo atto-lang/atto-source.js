@@ -25,8 +25,20 @@ function tokens(source){
 const scalar=t=>t==='int'||t==='bool';
 const val=(type,code)=>({type,code});
 const prec=new Map([['||',1],['&&',2],['==',3],['!=',3],['<',4],['<=',4],['>',4],['>=',4],['+',5],['-',5],['*',6]]);
+// Independent linear checker for compiler-owned functional graph certificates.
+// Exact ranks are distance to the terminal, not merely an ordering hint.
+export function validateDelegationRanks(edges,ranks){
+  demand(Array.isArray(edges)&&Array.isArray(ranks)&&edges.length===ranks.length&&edges.length>=1&&edges.length<=64,'invalid delegation certificate size');
+  const n=edges.length;
+  for(let i=0;i<n;i++){
+    const e=edges[i],r=ranks[i];
+    demand(Number.isInteger(e)&&e>=-1&&e<n&&Number.isInteger(r)&&r>=0&&r<n,'invalid delegation certificate entry');
+    if(e===-1)demand(r===0,'invalid delegation terminal rank');
+    else demand(Number.isInteger(ranks[e])&&ranks[e]>=0&&ranks[e]<n&&r===ranks[e]+1,'invalid delegation rank edge');
+  }
+}
 class Reader{
-  constructor(source){this.t=tokens(source);this.i=0;this.owners=new Map();this.values=new Map();this.code=[];this.nodes=0;this.members=0;this.seed=null;this.capture=null;this.array=null;}
+  constructor(source,delegation=false){this.delegation=delegation;this.t=tokens(source);this.i=0;this.owners=new Map();this.values=new Map();this.code=[];this.nodes=0;this.members=0;this.seed=null;this.capture=null;this.array=null;}
   peek(){return this.t[this.i]}
   eat(t){if(this.peek()===t){this.i++;return true}return false}
   need(t){demand(this.eat(t),'expected '+t)}
@@ -42,13 +54,51 @@ class Reader{
     while(!this.eat('}')){const type=this.type(),field=this.name();this.need(';');demand(!o.fields.some(f=>f.name===field),'duplicate field');o.fields.push({name:field,type});for(const l of this.leaves(type))o.leaves.push({path:field+(l.path?'.'+l.path:''),type:l.type});demand(o.leaves.length<=8,'leaf limit')}
     demand(o.fields.length,'empty struct');
     do{this.need('with');if(this.eat('{')){demand(this.peek()!=='}','empty attachment');while(!this.eat('}'))this.member(o)}else this.member(o)}while(this.peek()==='with');
-    demand(o.ctors.length,'constructor required');this.owners.set(name,o);
+    demand(o.ctors.length,'constructor required');this.resolveDelegates(o);this.owners.set(name,o);
+  }
+  // Experimental opt-in v2 subset: one exact sibling edge, no extra body.
+  resolveDelegates(o){
+    if(!o.ctors.some(c=>c.delegate))return;
+    demand(o.ctors.length<=64,'invalid delegation certificate size');
+    const edges=o.ctors.map(c=>{
+      if(!c.delegate)return -1;
+      const matches=o.ctors.map((t,i)=>({t,i})).filter(({t})=>t.formals.length===c.delegate.length&&t.formals.every((p,i)=>p.type===c.delegate[i].type));
+      demand(matches.length===1,'unresolved constructor delegation or ambiguous signature');
+      return matches[0].i;
+    });
+    const ranks=Array(edges.length).fill(0);
+    for(let start=0;start<edges.length;start++){
+      let current=start,distance=0;
+      while(edges[current]!==-1){
+        demand(++distance<edges.length,'constructor delegation cycle');
+        current=edges[current];
+      }
+      ranks[start]=distance;
+    }
+    validateDelegationRanks(edges,ranks);
+    // Rebind every checked edge to its exact source signature before emission.
+    for(let i=0;i<o.ctors.length;i++){
+      const c=o.ctors[i],edge=edges[i];
+      if(edge===-1){demand(!c.delegate,'missing delegation edge');continue;}
+      const target=o.ctors[edge];
+      demand(c.delegate&&JSON.stringify(c.delegate.map(a=>a.type))===JSON.stringify(target.formals.map(p=>p.type)),'delegation signature certificate mismatch');
+      const params=c.formals.map((_,i)=>'_a'+i);
+      this.code.push('function '+c.id+'('+params.join(',')+'){return '+target.id+'('+c.delegate.map(a=>a.code).join(',')+');}');
+    }
   }
   member(o){
     demand(++this.members<=64,'member limit');
     if(this.eat('constructor')){
       const f=this.formals(),assign=new Map();demand(!o.ctors.some(c=>c.formals.map(x=>x.type).join(',')===f.map(x=>x.type).join(',')),'duplicate constructor');
-      this.need('{');while(!this.eat('}')){this.need('self');this.need('.');const field=this.name();this.need('=');const param=this.name();this.need(';');const a=o.fields.find(x=>x.name===field),j=f.findIndex(x=>x.name===param);demand(a&&j>=0&&a.type===f[j].type&&!assign.has(field),'invalid initialization');assign.set(field,j)}
+      this.need('{');
+      if(this.eat('constructor')){
+        demand(this.delegation,'constructor delegation profile disabled');
+        this.need('(');const args=[],env={self:null,params:new Map(f.map((p,i)=>[p.name,val(p.type,'_a'+i)]))};
+        if(!this.eat(')')){do{demand(args.length<8,'argument limit');args.push(this.expr(env))}while(this.eat(','));this.need(')')}
+        this.need(';');demand(this.eat('}'),'delegation must be the only executable statement');
+        o.ctors.push({formals:f,id:'_c'+o.index+'_'+o.ctors.length,delegate:args});return;
+      }
+      while(!this.eat('}')){demand(this.peek()!=='constructor','delegation must be first');this.need('self');this.need('.');const field=this.name();this.need('=');const param=this.name();this.need(';');const a=o.fields.find(x=>x.name===field),j=f.findIndex(x=>x.name===param);demand(a&&j>=0&&a.type===f[j].type&&!assign.has(field),'invalid initialization');assign.set(field,j)}
       demand(assign.size===o.fields.length,'missing initialization');
       const id='_c'+o.index+'_'+o.ctors.length;
       const params=f.map((_,i)=>'_a'+i);
@@ -79,7 +129,7 @@ class Reader{
     if(this.eat('true'))return val('bool','true');if(this.eat('false'))return val('bool','false');
     if(/^[0-9]+$/.test(this.peek()??'')){const n=this.peek();this.i++;demand(n.length<=19&&BigInt(n)<=MAX,'integer range');return val('int',BigInt(n).toString()+'n')}
     if(env){
-      if(this.eat('self')){this.need('.');const path=this.path(),i=env.self.leaves.findIndex(l=>l.path===path);demand(i>=0,'unknown self leaf');return val(env.self.leaves[i].type,'_self['+i+']')}
+      if(this.eat('self')){demand(env.self,'self unavailable during constructor delegation');this.need('.');const path=this.path(),i=env.self.leaves.findIndex(l=>l.path===path);demand(i>=0,'unknown self leaf');return val(env.self.leaves[i].type,'_self['+i+']')}
       const n=this.name();demand(env.params.has(n),'unknown parameter');return env.params.get(n)
     }
     const n=this.name();
@@ -99,6 +149,7 @@ class Reader{
   }
   operand(){const v=this.values.get(this.peek());if(v&&this.t[this.i+1]!=='.'){this.i++;return val(v.type,v.code)}return this.expr(null)}
   makeValue(expected,depth=0,destination=false){
+    demand(!this.delegation,'contextual braces unavailable in constructor delegation profile');
     demand(depth<16&&++this.nodes<=1024,'contextual construction depth/node budget');
     this.need('make');const type=this.peek()==='{'?expected:this.name();
     const o=this.owners.get(type);demand(o&&(!expected||expected===type),'missing or incompatible expected nominal owner');
@@ -195,25 +246,44 @@ class Reader{
   mutateArray(){const a=this.array;this.need(a.name);const row=this.fixedIndex(a.size);this.need('.');const field=a.fields.indexOf(this.path());demand(field>=0,'unknown array field');this.need('+');this.need('=');const delta=this.expr(null);demand(delta.type==='int','array mutation type');this.need(';');const cell=a.id+'['+this.arrayOffset(field,row)+']';return cell+'=_checked('+cell+'+('+delta.code+'));'}
   bind(){
     if(this.t[this.i+2]===':'&&this.t[this.i+3]==='Array')return this.bindArray();
-    this.need('let');const mut=this.eat('mut');let name=this.name(),annotation=null;if(this.eat(':')){annotation=this.type();demand(this.owners.has(annotation),'expected nominal value type')}else if(this.owners.has(name)){annotation=name;name=this.name()}
-    demand(!this.values.has(name)&&!this.owners.has(name)&&name!==this.seed?.name&&name!==this.capture?.name&&name!==this.array?.name&&this.values.size<64,'binding identity/limit');this.need('=');const copy=this.eat('copy!');let type,code;
+    const rebind=!this.eat('val');if(rebind)this.need('let');const mut=this.eat('mut');let name=this.name(),annotation=null;if(this.eat(':')){annotation=this.type();demand(this.owners.has(annotation),'expected nominal value type')}else if(this.owners.has(name)){annotation=name;name=this.name()}
+    demand(!this.values.has(name)&&!this.owners.has(name)&&name!==this.seed?.name&&name!==this.capture?.name&&name!==this.array?.name&&this.values.size<64,'binding identity/limit');this.need('=');const rhs=this.bindingValue(annotation);
+    demand(!annotation||annotation===rhs.type,'binding nominal identity');this.need(';');
+    const id='_v'+this.values.size;this.values.set(name,{type:rhs.type,code:id,mut,rebind});
+    return (rebind?'let ':'const ')+id+'='+rhs.code+';'
+  }
+  // Shared value construction and copy semantics for declaration and replacement.
+  bindingValue(annotation){
+    const copy=this.eat('copy!');let type,code;
+    // Contextual make before an explicit nominal owner and parenthesized arguments.
+    // Keep make(...) as an ordinary owner spelling and make {...} as the legacy profile.
+    const explicitMake=this.peek()==='make'&&/^[A-Za-z_][A-Za-z0-9_]*$/.test(this.t[this.i+1]??'')&&this.t[this.i+2]==='(';
     const prior=this.values.get(this.peek());
     if(this.peek()==='new')fail('reference construction cannot initialize an attached value struct');
     if(this.peek()==='make' && (this.t[this.i+1]==='{' || this.t[this.i+2]==='{')){
       demand(!copy,'copy operand');const made=this.makeValue(annotation);type=made.type;code=made.code;
     }
-    else if(prior&&this.t[this.i+1]!=='.'){this.i++;type=prior.type;code=prior.code+'.slice()'}
-    else{demand(!copy,'copy operand');type=this.name();const o=this.owners.get(type);demand(o,'unknown owner');this.need('(');const arity=this.constructorArity(),args=[];if(!this.eat(')')){do{demand(args.length<8,'argument limit');args.push(this.constructorOperand(o,args,arity))}while(this.eat(','));this.need(')')}const c=o.ctors.find(c=>c.formals.length===args.length&&c.formals.every((x,i)=>x.type===args[i].type));demand(c,'constructor identity');code=c.id+'('+args.map(a=>a.code).join(',')+')'}
-    demand(!annotation||annotation===type,'binding nominal identity');this.need(';');const id='_v'+this.values.size;this.values.set(name,{type,code:id,mut});return 'const '+id+'='+code+';'
+    else if(!explicitMake&&prior&&this.t[this.i+1]!=='.'){this.i++;type=prior.type;code=prior.code+'.slice()'}
+    else{demand(!copy,'copy operand');if(explicitMake)this.need('make');type=this.name();const o=this.owners.get(type);demand(o,'unknown owner');this.need('(');const arity=this.constructorArity(),args=[];if(!this.eat(')')){do{demand(args.length<8,'argument limit');args.push(this.constructorOperand(o,args,arity))}while(this.eat(','));this.need(')')}const c=o.ctors.find(c=>c.formals.length===args.length&&c.formals.every((x,i)=>x.type===args[i].type));demand(c,'constructor identity');code=c.id+'('+args.map(a=>a.code).join(',')+')'}
+    return {type,code};
+  }
+  reassign(){
+    const name=this.name(),target=this.values.get(name);
+    demand(target?.rebind,'immutable or unknown binding');
+    this.need('=');const rhs=this.bindingValue(target.type);
+    demand(rhs.type===target.type,'replacement nominal identity');this.need(';');
+    // JS evaluates the complete RHS before publishing the replacement.
+    // Never mutate the existing row or install another binding's array.
+    return target.code+'='+rhs.code+';';
   }
   invoke(){const n=this.name(),v=this.values.get(n);demand(v?.mut,'immutable receiver');this.need('.');const name=this.name(),m=this.owners.get(v.type).methods.get(name);demand(m?.mut,'mutable method');this.need('(');const args=[];if(!this.eat(')')){do{demand(args.length<m.formals.length,'mutation arity');const a=this.expr(null);demand(a.type===m.formals[args.length].type,'mutation type');args.push(a.code)}while(this.eat(','));this.need(')')}demand(args.length===m.formals.length,'mutation arity');this.need(';');return m.id+'('+[v.code,...args].join(',')+');'}
   finish(){
     while(['define','type'].includes(this.peek())){if(this.peek()==='type'&&this.t[this.i+2]==='='&&this.t[this.i+3]==='<')this.seedBundle();else{demand(!this.seed,'nominal declarations must precede seed');this.decl()}}demand(this.owners.size,'owner required');this.eat('pub');this.need('fnc');this.need('main');this.need('(');this.need(')');demand(this.eat('->')||this.eat(':'),'main result');this.need('int');this.need('{');const statements=[];
-    while(this.peek()!=='return'){demand(statements.length<128,'statement limit');statements.push(this.peek()==='let'?this.bind():this.array&&this.peek()===this.array.name?this.mutateArray():this.invoke())}
+    while(this.peek()!=='return'){demand(statements.length<128,'statement limit');statements.push((this.peek()==='let'||this.peek()==='val')?this.bind():this.array&&this.peek()===this.array.name?this.mutateArray():this.t[this.i+1]==='='?this.reassign():this.invoke())}
     this.need('return');const e=this.expr(null);demand(e.type==='int','main result type');this.need(';');this.need('}');demand(this.i===this.t.length,'trailing source');
     return ['// Checked attached struct ESM v1; flattened private scalar values.',
       'function _checked(v){if(v<-(1n<<63n)||v>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW");return v;}',
       ...this.code,'export function main(){'+statements.join('')+'return '+e.code+';}'].join('\n')+'\n';
   }
 }
-export function compileAttachedStruct(source){return new Reader(source).finish()}
+export function compileAttachedStruct(source,{constructorDelegation=false}={}){return new Reader(source,constructorDelegation===true).finish()}
