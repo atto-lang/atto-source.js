@@ -6,13 +6,19 @@ const MAX_EPISODE = (1n << 63n) - 1n;
 const Phase = Object.freeze({ UNCLAIMED: 0, RESERVING: 1, STAGED: 2, DISCARDING: 3, CLOSED: 4 });
 // Module-private registry state; only the claim transition replaces a view.
 const publicationViews = new WeakMap();
-// Reservation identity owns issuance for its entire lifetime; no strong retention.
+// Reservation identity owns issuance and cleanup fencing; no strong retention.
 const reservationIssuance = new WeakMap();
 function reservation(episode) {
     if (typeof episode !== 'bigint' || episode <= 0n || episode > MAX_EPISODE) throw new RangeError('invalid reservation episode');
     const token = Object.freeze({});
-    reservationIssuance.set(token, { episode, issued: false });
+    reservationIssuance.set(token, { episode, state: 0 });
     return token;
+}
+function fenceCleanup(token) {
+    const record = reservationIssuance.get(token);
+    if (!record || record.state === 3) return false;
+    record.state = 2;
+    return true;
 }
 class StagingClaim {
     #episode;
@@ -30,8 +36,8 @@ class StagingClaim {
     }
     finishReservation(owned) {
         const issuance = reservationIssuance.get(owned);
-        if (this.#phase !== Phase.RESERVING || !issuance || issuance.issued || issuance.episode !== this.#episode) return false;
-        issuance.issued = true;
+        if (this.#phase !== Phase.RESERVING || !issuance || issuance.state !== 0 || issuance.episode !== this.#episode) return false;
+        issuance.state = 1;
         this.#reservation = owned;
         this.#phase = Phase.STAGED;
         return true;
@@ -44,19 +50,23 @@ class StagingClaim {
     takeForDiscard(expected) {
         if (expected !== this.#episode || this.#phase !== Phase.STAGED) return null;
         const owned = this.#reservation;
+        const record = reservationIssuance.get(owned);
+        if (record.state !== 1) return null;
+        record.state = 2;
         this.#reservation = undefined;
         this.#phase = Phase.DISCARDING;
         return owned;
     }
     ownsStaged(expected, owned) {
         return expected === this.#episode && this.#phase === Phase.STAGED
-            && owned != null && owned === this.#reservation;
+            && owned != null && owned === this.#reservation && reservationIssuance.get(owned).state === 1;
     }
     commitPublication(expected, owned, registry, before, after) {
         if (!this.ownsStaged(expected, owned) || !publicationViews.has(registry)
                 || before == null || after == null || before === after
                 || publicationViews.get(registry) !== before) return false;
         publicationViews.set(registry, after);
+        reservationIssuance.get(owned).state = 3;
         this.#reservation = undefined;
         this.#phase = Phase.CLOSED;
         return true;
@@ -272,3 +282,49 @@ for (let round = 0; round < 256; ++round) {
 assert.equal(duplicateDenials, 2432);
 assert.equal(wrongEpisodes, 256);
 console.log('PASS UNIQUE_RESERVATION histories=256 competitors=2048 winners=256 losers=1792 wrong_episode=256 replay_denials=640');
+
+// Single-agent linearization orders corresponding to Java's cleanup races.
+for (let round = 0; round < 256; ++round) {
+    const episode = 9007199254740993n, token = reservation(episode);
+    const claim = staged(episode, token), registry = new OwnedPublication(), before = registry.snapshot();
+    const prepared = registry.prepare(episode, claim, token, [1, 2]);
+    const published = round % 2 === 0;
+    if (published) {
+        assert(registry.commit(prepared, episode, claim));
+        assert.equal(fenceCleanup(token), false);
+    } else {
+        assert(fenceCleanup(token));
+        assert.equal(registry.commit(prepared, episode, claim), false);
+    }
+    assert.equal(registry.snapshot() === before, !published);
+    assert.equal(claim.ownsStaged(episode, token), false);
+    assert.equal(registry.commit(prepared, episode, claim), false);
+    assert.equal(claim.takeForDiscard(episode), null);
+    const retry = new StagingClaim(episode);
+    assert(retry.begin(episode)); assert.equal(retry.finishReservation(token), false);
+    assert.equal(fenceCleanup(token), !published);
+}
+for (let round = 0; round < 256; ++round) {
+    const episode = 9007199254740993n, token = reservation(episode), claim = new StagingClaim(episode);
+    assert(claim.begin(episode));
+    if (round % 2 === 0) { assert(claim.finishReservation(token)); assert(fenceCleanup(token)); }
+    else { assert(fenceCleanup(token)); assert.equal(claim.finishReservation(token), false); }
+    assert.equal(claim.ownsStaged(episode, token), false);
+    assert.throws(() => new OwnedPublication().prepare(episode, claim, token, [1, 2]));
+    const retry = new StagingClaim(episode);
+    assert(retry.begin(episode)); assert.equal(retry.finishReservation(token), false);
+}
+for (let round = 0; round < 256; ++round) {
+    const episode = 9007199254740993n, token = reservation(episode), claim = staged(episode, token);
+    const registry = new OwnedPublication(), before = registry.snapshot();
+    const prepared = registry.prepare(episode, claim, token, [1, 2]);
+    if (round % 2 === 0) {
+        assert(registry.commit(prepared, episode, claim));
+        assert.equal(fenceCleanup(token), false);
+    } else {
+        assert.equal(claim.takeForDiscard(episode), token); assert(fenceCleanup(token));
+        assert.equal(registry.commit(prepared, episode, claim), false);
+        assert.equal(registry.snapshot(), before); assert(claim.finishDiscard());
+    }
+}
+console.log('PASS CLEANUP_FENCE publish_cleanup_orderings=256 issue_cleanup_orderings=256 forced_orderings=256');
