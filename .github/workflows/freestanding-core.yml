@@ -41,7 +41,9 @@ jobs:
           CHROME_BIN: google-chrome
         run: npm run test:core-browser
       - name: Compile static core aliases and execute Node CLI
-        run: npm run test:core-linked
+        run: |
+          python3 tools/shared-stdlib.py check
+          npm run test:core-linked
       - name: Execute linked core in Chrome
         env:
           CHROME_BIN: google-chrome

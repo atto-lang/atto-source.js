@@ -13,8 +13,37 @@ import {compileProgramIRV2} from '../src/program-v2.mjs';
 
 const CORE=resolve('tests/fixtures/freestanding-core-java.ores');
 const APP=resolve('tests/fixtures/core-import-main.ores');
+const CMP_APP=resolve('tests/fixtures/core-cmp-main.atto');
 const load=async code=>import('data:text/javascript,'+encodeURIComponent(code));
 const paths=async()=>Promise.all([readFile(APP,'utf8'),readFile(CORE,'utf8')]);
+
+test('CLI compiles and executes the pinned shared comparison unit',async()=>{
+  const cli=resolve('bin/oreslang-jsc.mjs');
+  const run=(...args)=>spawnSync(process.execPath,[cli,'--core-linked',...args],{encoding:'utf8'});
+  const result=run(CMP_APP);
+  assert.equal(result.status,0,result.stderr);
+  assert.doesNotMatch(result.stdout,/\b(?:import|require|process|fetch)\b/);
+  const exports=await load(result.stdout);
+  assert.equal(exports.main(),42n);
+  assert.equal(run('--check',CMP_APP).stdout,'OK\n');
+  const shadow=run(CMP_APP,'--core-source='+CORE);
+  assert.equal(shadow.status,1,shadow.stderr);
+  assert.match(shadow.stderr,/atto\.core\/cmp uses compiler-owned source/);
+  assert.equal(shadow.stdout,'');
+});
+
+test('comparison selector keeps the same closed-world linking policy',async()=>{
+  const app=await readFile(CMP_APP,'utf8');
+  const cmp=await readFile('stdlib/core/cmp.atto','utf8');
+  const expected=compileCoreLinkedProgram(app,cmp);
+  for(const alias of ['atto.core/cmp.atto','core/cmp','core/cmp.atto']){
+    assert.equal(compileCoreLinkedProgram(app.replace('atto.core/cmp',alias),cmp),expected);
+  }
+  for(const selector of ['atto.core/../cmp','./atto.core/cmp','atto.std/cmp']){
+    assert.throws(()=>compileCoreLinkedProgram(app.replace('atto.core/cmp',selector),cmp),/error:/);
+  }
+  assert.throws(()=>compileCoreLinkedProgram(app,cmp.replace('module cmp','module other')),/requires one cmp module/);
+});
 
 test('core import is compiled into one portable ESM with no runtime host imports',async()=>{
   const [application,coreSource]=await paths();

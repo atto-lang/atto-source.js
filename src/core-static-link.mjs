@@ -15,11 +15,11 @@ export class CoreLinkError extends Error {
 
 // The directive must be the first non-comment source content. No arbitrary
 // path resolution or transitive package imports are admitted in this profile.
-// Canonical atto.core/numeric is a compiler-owned module name, never a
-// guest filesystem path. Legacy core and std/core remain source-only aliases.
-// This narrow integer compiler still resolves a single logical module "core";
-// it does not admit arbitrary atto.core modules, atto.alloc or atto.std.
+// Each compilation admits one registered core unit. Legacy core and std/core
+// remain input spellings for the numeric unit. The compiler consumes trusted
+// source bytes from its host and emits a guest without runtime imports.
 const CORE_DIRECTIVE=/^import[ \t]+module[ \t]+core[ \t]+from[ \t]+"(?:atto\.core\/numeric(?:\.atto)?|core|std\/core)"[ \t]*;/;
+const CMP_DIRECTIVE=/^import[ \t]+module[ \t]+cmp[ \t]+from[ \t]+"(?:atto\.)?core\/cmp(?:\.atto)?"[ \t]*;/;
 const DIRECTIVE_COUNT=262144;
 function leadingTrivia(source) {
   let i=0;
@@ -46,6 +46,20 @@ function leadingTrivia(source) {
   }
   return i;
 }
+function coreLinkedImport(source) {
+  const start=leadingTrivia(source);
+  const tail=source.slice(start);
+  const compare=CMP_DIRECTIVE.exec(tail);
+  if(compare) return {moduleName:'cmp',end:start+compare[0].length};
+  const core=CORE_DIRECTIVE.exec(tail);
+  if(core) return {moduleName:'core',end:start+core[0].length};
+  throw new CoreLinkError('expected leading compiler-owned core import (atto.core/numeric or atto.core/cmp);');
+}
+
+export function coreLinkedModuleName(source) {
+  return coreLinkedImport(source).moduleName;
+}
+
 export function compileToCoreLinkedIR(applicationSource,coreSource) {
   if(typeof applicationSource!=='string'||typeof coreSource!=='string')
     throw new CoreLinkError('source inputs must be strings');
@@ -53,14 +67,14 @@ export function compileToCoreLinkedIR(applicationSource,coreSource) {
   // signatures, duplicate-module rejection and typed call resolution.
   if(applicationSource.length+coreSource.length>DIRECTIVE_COUNT || new TextEncoder().encode(applicationSource).length+new TextEncoder().encode(coreSource).length>DIRECTIVE_COUNT)
     throw new CoreLinkError('combined source exceeds linker size budget');
-  const offset=leadingTrivia(applicationSource);
-  const match=CORE_DIRECTIVE.exec(applicationSource.slice(offset));
-  if(!match)throw new CoreLinkError('expected leading compiler-owned core import (atto.core/numeric);');
-  const body=applicationSource.slice(offset+match[0].length);
+  const {moduleName,end}=coreLinkedImport(applicationSource);
+  const body=applicationSource.slice(end);
   if(!body.trim())throw new CoreLinkError('application has no declarations');
 
   // Preserve the current stricter closed-world linker after normalizing the header.
-  return compileToLinkedFreestandingIR({coreSource,appSource:'import module core from "core";\n'+body});
+  return compileToLinkedFreestandingIR({
+    coreSource, moduleName, appSource:'import module '+moduleName+' from "'+moduleName+'";\n'+body
+  });
 }
 export function compileCoreLinkedProgram(applicationSource,coreSource) {
   return compileProgramIRV2(compileToCoreLinkedIR(applicationSource,coreSource));

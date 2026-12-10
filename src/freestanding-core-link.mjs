@@ -5,21 +5,24 @@ import {compileToProgramIRV2,compileProgramIRV2} from './program-v2.mjs';
 import {checkFreestandingCore,FreestandingCoreError} from './freestanding-core.mjs';
 
 const HEADER=/^import[ \t]+module[ \t]+core[ \t]+from[ \t]+"(core|std\/core)"[ \t]*;[ \t]*(?:\r?\n|$)/;
+const CMP_HEADER=/^import[ \t]+module[ \t]+cmp[ \t]+from[ \t]+"cmp"[ \t]*;[ \t]*(?:\r?\n|$)/;
 const MAX_COMBINED_BYTES=262144;
 
-export function compileToLinkedFreestandingIR({coreSource,appSource}) {
+export function compileToLinkedFreestandingIR({coreSource,appSource,moduleName='core'}) {
   if(typeof coreSource!=='string'||typeof appSource!=='string')
     throw new FreestandingCoreError('core and application sources must be strings');
   // One explicit import at the first byte, rather than magically importing
   // a standard library or scanning arbitrary comments for what looks like it.
-  const match=HEADER.exec(appSource);
+  if(moduleName!=='core' && moduleName!=='cmp')
+    throw new FreestandingCoreError('unsupported freestanding core unit');
+  const match=(moduleName==='core'?HEADER:CMP_HEADER).exec(appSource);
   if(!match)throw new FreestandingCoreError(
     'application must begin with import module core from "core"; (legacy "std/core" is accepted)');
   const userSource=appSource.slice(match[0].length);
   if(!userSource.trim())throw new FreestandingCoreError('empty application source');
   // All core source is independently checked before any application symbols
   // are admitted. Do not trust its name or directory path as proof of purity.
-  checkFreestandingCore(coreSource);
+  checkFreestandingCore(coreSource,moduleName);
   // Embed one already-validated core module in the same source compilation.
   // The standard program-v2 resolver now sees both sets of actual functions,
   // validates visibility, signature arities and call graph, and refuses host
@@ -28,11 +31,11 @@ export function compileToLinkedFreestandingIR({coreSource,appSource}) {
   if(new TextEncoder().encode(combined).length>MAX_COMBINED_BYTES)
     throw new FreestandingCoreError('combined source budget exceeded');
   const ir=compileToProgramIRV2(combined);
-  if(ir.sourceNamespace!==null||ir.modules.length!==1||ir.modules[0]!=='core')
+  if(ir.sourceNamespace!==null||ir.modules.length!==1||ir.modules[0]!==moduleName)
     throw new FreestandingCoreError('application may not declare another module or namespace');
   const coreIR=compileToProgramIRV2(coreSource);
   const count=coreIR.functions.length;
-  if(ir.functions.length<=count || ir.functions.slice(0,count).some(f=>f.module!=='core') ||
+  if(ir.functions.length<=count || ir.functions.slice(0,count).some(f=>f.module!==moduleName) ||
      ir.functions.slice(count).some(f=>f.module!==null))
     throw new FreestandingCoreError('application may only declare pure file functions');
   if(!ir.functions.slice(count).some(f=>f.pub))
