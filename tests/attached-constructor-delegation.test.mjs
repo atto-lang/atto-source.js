@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {compileAttachedStruct} from '../src/attached-struct-v1.mjs';
+import {compileAttachedStruct,validateDelegationRanks} from '../src/attached-struct-v1.mjs';
 const options={constructorDelegation:true};
 const source=(ctors,body)=>'define struct Cell { int x; } with { '+ctors+' mtd read():int { return self.x; } } pub fnc main():int { '+body+' }';
 const cases=[
@@ -49,4 +49,33 @@ test('complete bounded delegation graphs in both declaration orders',async()=>{
   }
  }
  assert.equal(accepted,290);assert.equal(rejected,1110);
+});
+
+test('rank certificate independently checks every bounded sibling graph',()=>{
+ let accepted=0,rejected=0,mutations=0;
+ for(let n=1;n<=4;n++)for(let mask=0;mask<(n+1)**n;mask++){
+  let x=mask;const edges=Array.from({length:n},()=>{const e=x%(n+1)-1;x=Math.floor(x/(n+1));return e});
+  const ranks=edges.map((_,i)=>{let k=0,j=i;while(j!==-1&&k<=n){j=edges[j];k++}return j===-1?k-1:-1});
+  if(ranks.includes(-1)){
+   assert.throws(()=>validateDelegationRanks(edges,ranks),/E_ATTACHED_STRUCT: invalid delegation/);rejected++;continue;
+  }
+  validateDelegationRanks(edges,ranks);accepted++;
+  for(let i=0;i<n;i++){
+   const bad=[...ranks];bad[i]=n===1?1:(bad[i]+1)%n;
+   assert.throws(()=>validateDelegationRanks(edges,bad),/E_ATTACHED_STRUCT: invalid delegation/);mutations++;
+  }
+ }
+ assert.equal(accepted,145);assert.equal(rejected,555);assert.equal(mutations,555);
+});
+test('rank certificate bounds and malformed metadata fail closed',()=>{
+ for(let n=1;n<=64;n++){
+  const edges=Array.from({length:n},(_,i)=>i-1),ranks=Array.from({length:n},(_,i)=>i);
+  validateDelegationRanks(edges,ranks);
+ }
+ for(const [edges,ranks] of [
+  [[],[]],[[ -1 ],[]],[Array(65).fill(-1),Array(65).fill(0)],
+  [Array(1),[0]],[[-1],Array(1)],[[1],[0]],[[0],[0]],
+  [[-1],[NaN]],[[-1],[Infinity]],[[-1],['0']],[[0.5],[0]],
+  [[-1,0],[0,0]],[[-1,0],[0,2]],[[1,0],[1,0]]
+ ])assert.throws(()=>validateDelegationRanks(edges,ranks),/E_ATTACHED_STRUCT: invalid delegation/);
 });
