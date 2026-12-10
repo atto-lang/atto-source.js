@@ -17,7 +17,13 @@ function reservation(episode) {
 function fenceCleanup(token) {
     const record = reservationIssuance.get(token);
     if (!record || record.state === 3) return false;
-    record.state = 2;
+    if (record.state !== 4) record.state = 2;
+    return true;
+}
+function confirmCleanupReleased(token) {
+    const record = reservationIssuance.get(token);
+    if (!record || record.state !== 2) return false;
+    record.state = 4;
     return true;
 }
 class StagingClaim {
@@ -53,7 +59,7 @@ class StagingClaim {
         const record = reservationIssuance.get(owned);
         if (record.state !== 1) return null;
         record.state = 2;
-        this.#reservation = undefined;
+        // Retain identity until physical release is confirmed.
         this.#phase = Phase.DISCARDING;
         return owned;
     }
@@ -72,7 +78,12 @@ class StagingClaim {
         return true;
     }
     finishDiscard() {
-        if (this.#phase !== Phase.DISCARDING) return false;
+        return this.#phase === Phase.DISCARDING && this.reconcileReleased(this.#episode);
+    }
+    reconcileReleased(expected) {
+        if (expected !== this.#episode || (this.#phase !== Phase.STAGED && this.#phase !== Phase.DISCARDING)
+                || reservationIssuance.get(this.#reservation)?.state !== 4) return false;
+        this.#reservation = undefined;
         this.#phase = Phase.CLOSED;
         return true;
     }
@@ -102,7 +113,7 @@ for (let history = 0; history < 32768; ++history) {
             case 4: ok = claim.failReservation(); break;
             case 5: { const owned = claim.takeForDiscard(17n); assert(owned === null || owned === token); ok = owned !== null; break; }
             case 6: ok = claim.takeForDiscard(18n) !== null; break;
-            case 7: ok = claim.finishDiscard(); break;
+            case 7: if (claim.phase() === Phase.DISCARDING) assert(confirmCleanupReleased(token)); ok = claim.finishDiscard(); break;
         }
         const next = table[state][op];
         assert.equal(ok, next >= 0);
@@ -124,6 +135,7 @@ for (const episode of [1n, (1n << 53n) + 1n, MAX_EPISODE]) {
     assert.equal(claim.finishReservation(token), true);
     assert.equal(claim.takeForDiscard(episode - 1n), null);
     assert.equal(claim.takeForDiscard(episode), token);
+    assert(confirmCleanupReleased(token));
     assert.equal(claim.finishDiscard(), true);
     assert.equal(claim.begin(episode), false);
 }
@@ -188,6 +200,7 @@ for (let history = 0; history < 32768; ++history) {
             } else {
                 expected = phases[slot] === 3;
                 if (expected) phases[slot] = 4;
+                if (expected) assert(confirmCleanupReleased(tokens[slot]));
                 actual = claim.finishDiscard();
             }
         } else if (op === 6) actual = registry.commit(handles[0], episodes[0], claims[1]);
@@ -239,6 +252,7 @@ for (const winner of [0, 1]) {
     assert.equal(registry.snapshot(), before);
     assert(claim.ownsStaged(17n, token));
     assert.equal(claim.takeForDiscard(17n), token);
+    assert(confirmCleanupReleased(token));
     assert(claim.finishDiscard());
 }
 console.log('PASS SHARED_CLAIM_PUBLICATION orderings=2 denied_transitions=5');
@@ -274,7 +288,8 @@ for (let round = 0; round < 256; ++round) {
     } else {
         assert.equal(claim.takeForDiscard(episode), token);
         denyReissue();
-        assert(claim.finishDiscard());
+        assert(confirmCleanupReleased(token));
+    assert(claim.finishDiscard());
     }
     denyReissue();
     assert.equal(claim.phase(), Phase.CLOSED);
@@ -324,7 +339,29 @@ for (let round = 0; round < 256; ++round) {
     } else {
         assert.equal(claim.takeForDiscard(episode), token); assert(fenceCleanup(token));
         assert.equal(registry.commit(prepared, episode, claim), false);
-        assert.equal(registry.snapshot(), before); assert(claim.finishDiscard());
+        assert.equal(registry.snapshot(), before); assert(confirmCleanupReleased(token)); assert(claim.finishDiscard());
     }
 }
 console.log('PASS CLEANUP_FENCE publish_cleanup_orderings=256 issue_cleanup_orderings=256 forced_orderings=256');
+
+for (let i=0; i<256; ++i) {
+    const e=9007199254740993n, token=reservation(e);
+    assert.equal(confirmCleanupReleased(token), false);
+    const c=staged(e, token);
+    assert.equal(confirmCleanupReleased(token), false);
+    if (i%2===0) assert.equal(c.takeForDiscard(e), token); else assert(fenceCleanup(token));
+    assert.equal(c.reconcileReleased(e), false); assert.equal(c.finishDiscard(), false);
+    const before=c.phase(), foreign=reservation(e);
+    assert(fenceCleanup(foreign)); assert(confirmCleanupReleased(foreign));
+    assert.equal(c.reconcileReleased(e), false); assert.equal(c.phase(), before);
+    assert(confirmCleanupReleased(token)); assert.equal(c.reconcileReleased(e+1n), false);
+    assert(c.reconcileReleased(e)); assert.equal(c.reconcileReleased(e), false);
+    assert.equal(c.phase(), Phase.CLOSED); assert(fenceCleanup(token));
+    assert.equal(confirmCleanupReleased(token), false);
+    const retry=new StagingClaim(e); assert(retry.begin(e)); assert.equal(retry.finishReservation(token),false);
+    const live=reservation(e), p=staged(e,live), r=new OwnedPublication();
+    assert(r.commit(r.prepare(e,p,live,[1,2]),e,p));
+    assert.equal(fenceCleanup(live),false); assert.equal(confirmCleanupReleased(live),false);
+    assert.equal(p.reconcileReleased(e),false);
+}
+console.log('PASS RELEASE_RECEIPT reconciliation_orderings=256 foreign_receipts=256 unconfirmed_rejections=256 published_rejections=256');
