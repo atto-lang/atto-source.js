@@ -14,6 +14,15 @@ function resolve(edges,root){
   }
   return root;
 }
+// Independent finite fixed-point model: propagate terminal types for at most N rounds.
+function fixedPoint(edges){
+  let state=edges.map(t=>names.includes(t)?null:t);
+  for(let round=0;round<names.length;round++){
+    state=state.map((value,i)=>value ?? state[names.indexOf(edges[i])]);
+  }
+  return state.map(t=>t ?? 'cycle');
+}
+const orders=[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]];
 const main=(type,literal,body)=>`pub fnc main(): int { val ${type} item = ${literal}; ${body} }`;
 const profiles=[
   ['int','42','return item;'],
@@ -31,13 +40,14 @@ test('all three-node scalar graphs agree with independent whole-file admission o
   for(const a of targets)for(const b of targets)for(const c of targets){
     const edges=[a,b,c];
     const resolved=names.map(n=>resolve(edges,n));
+    assert.deepEqual(fixedPoint(edges),resolved,'fixed-point and path oracles disagree');
     const decls=names.map((n,i)=>`denote type ${n} = ${edges[i]};`);
     graphs++;
-    // Forward and reverse order, including invalid UNUSED aliases.
-    for(const order of [decls,[...decls].reverse()]){
-      const prefix=order.join(' ')+' ';
+    // All six declaration permutations, including invalid UNUSED aliases.
+    for(const order of orders){
+      const prefix=order.map(i=>decls[i]).join(' ')+' ';
       if(resolved.some(t=>t==='Missing'||t==='cycle')){
-        const firstBad=(order===decls?resolved:[...resolved].reverse()).find(t=>t==='Missing'||t==='cycle');
+        const firstBad=order.map(i=>resolved[i]).find(t=>t==='Missing'||t==='cycle');
         assert.throws(()=>compileProgramV2(prefix+'pub fnc main(): int { return 42; }'),
           firstBad==='cycle'?/cyclic type denotation/:/unresolved denotation target/);
         rejected++;
@@ -61,9 +71,9 @@ test('all three-node scalar graphs agree with independent whole-file admission o
     }
   }
   assert.equal(graphs,216);
-  assert.equal(accepted,100);
-  assert.equal(rejected,332);
-  assert.equal(executions,450);
-  assert.equal(mismatches,300);
+  assert.equal(accepted,300);
+  assert.equal(rejected,996);
+  assert.equal(executions,1350);
+  assert.equal(mismatches,900);
   console.log('DENOTE_GRAPH_PARITY graphs=%d accepted_orders=%d rejected_orders=%d guest_calls=%d initializer_rejects=%d',graphs,accepted,rejected,executions,mismatches);
 });
