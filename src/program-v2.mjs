@@ -2226,6 +2226,7 @@ class Parser {
     if(this.eat('(')) {
       const e=this.expression();this.expect(')'); return e;
     }
+    if(this.eat('switch')) return this.typedSwitchExpression();
     if(this.eat('match')) return this.matchExpression();
     if(this.peek().kind==='int') return {kind:'int',value:this.integer()};
     if(this.peek().kind==='float')return {kind:'float',value:this.tokens[this.i++].value};
@@ -2629,6 +2630,76 @@ class Parser {
       body={kind:'if',condition,yes:typedBody(a.body,i),no:body};
     }
     return {kind:'local',name:slot,localType:'int',init:subject,body};
+  }
+  // Restricted explicit int-result switch: reuse checked local/if IR.
+  // Only literal scalar labels and literal Boolean guards are admitted.
+  // Guarded labels do not contribute to definite coverage, including true.
+  typedSwitchExpression() {
+    const slot='@typed-switch:'+this.i;
+    this.expect('<');this.expect('int');this.expect('>');
+    const subject=this.expression();this.expect('over');
+    const arms=[],seen=new Set();
+    let domain=null,complete=false;
+    const validBody=stmts=>{
+      const tail=stmts.at(-1);
+      if(!tail||!stmts.slice(0,-1).every(s=>s.kind==='local'&&s.localType==='int'&&
+        !s.writable&&!s.taskWritable&&!s.lexicalLet&&!s.rebind&&!s.bindingTransfer&&
+        !s.transferSet&&!s.literalName))return false;
+      return tail.kind==='return'||(tail.kind==='branch'&&validBody(tail.yes)&&validBody(tail.no));
+    };
+    while(this.peek().value!=='end'){
+      if(this.peek().kind==='eof'||arms.length>=64||complete)
+        fail('E_SWITCH_COVERAGE: switch delimiter, coverage or arm limit',this.peek());
+      let label=null,guard=null;
+      if(this.eat('default')) {
+        if(domain===null)fail('E_SWITCH_COVERAGE: at least one scalar case required',this.peek());
+        complete=true;
+      } else {
+        this.expect('case');
+        const at=this.peek();
+        if(at.kind!=='int'&&!['-','true','false'].includes(at.value))
+          fail('E_SWITCH_LABEL: scalar literal case required',at);
+        label=this.patternLiteral();
+        const kind=typeof label==='boolean'?'bool':'int';
+        if(domain!==null&&kind!==domain)fail('E_SWITCH_LABEL: mixed scalar case domains',at);
+        domain=kind;
+        if(seen.has(label))fail('E_SWITCH_COVERAGE: duplicate or unreachable label',at);
+        if(this.eat('when')){
+          if(this.eat('true'))guard=true;
+          else if(this.eat('false'))guard=false;
+          else fail('E_SWITCH_GUARD: literal Boolean guard required',this.peek());
+        }
+        if(guard===null){
+          seen.add(label);
+          if(domain==='bool'&&seen.size===2)complete=true;
+        }
+      }
+      this.expect('->');
+      const block=this.eat('{');
+      let body;
+      if(block){
+        const stmts=this.statementSequence(['}'],0);this.expect('}');
+        if(!validBody(stmts))fail('E_SWITCH_RESULT: every admitted arm path must return a value',this.peek());
+        body=this.lowerStatements(stmts,null);
+      }else body=this.expression();
+      const name=slot+':result:'+arms.length;
+      body={kind:'local',name,localType:'int',init:body,body:{kind:'variable',name}};
+      arms.push({label,guard,body});
+      if(!this.eat(',')&&!block&&this.peek().value!=='end')
+        fail('expected comma between switch value arms',this.peek());
+    }
+    this.expect('end');
+    if(!complete||domain===null)fail('E_SWITCH_COVERAGE: non-exhaustive typed switch',this.peek());
+    // A final unconditional default or the last missing Boolean literal
+    // is the only admitted terminal. The local evaluates the subject once.
+    let body=arms.at(-1).body;
+    for(let i=arms.length-2;i>=0;i--){
+      const a=arms[i],literal=domain==='bool'?{kind:'bool',value:a.label}:{kind:'int',value:a.label};
+      const condition=a.guard===false?{kind:'bool',value:false}:
+        {kind:'compare',op:'==',left:{kind:'variable',name:slot},right:literal};
+      body={kind:'if',condition,yes:a.body,no:body};
+    }
+    return {kind:'local',name:slot,localType:domain,init:subject,body};
   }
   matchExpression(injectedSubject=null) {
     // A typed scalar match is a canonical source form, not a new
