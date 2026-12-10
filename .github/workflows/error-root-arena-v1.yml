@@ -1,0 +1,31 @@
+name: Error root arena reference (exact head)
+on:
+  pull_request:
+    paths:
+      - 'runtime/error-root-arena-v1.mjs'
+      - 'tests/error-root-arena-v1.mjs'
+      - '.github/workflows/error-root-arena-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git hash-object runtime/error-root-arena-v1.mjs)" = a78b428a97221e9cdae722148e50b920da3c5325
+          test "$(git hash-object tests/error-root-arena-v1.mjs)" = 42f52e818ca361a7ad0eea594043636f59dc0a18
+          node tests/error-root-arena-v1.mjs | tee "$RUNNER_TEMP/error-arena.log"
+          grep -Fx '{"checks":785764,"operations":148304,"rejections":108095,"histories":4096,"reuseCycles":10000}' "$RUNNER_TEMP/error-arena.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
