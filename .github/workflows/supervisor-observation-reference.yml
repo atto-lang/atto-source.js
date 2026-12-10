@@ -11,7 +11,24 @@ jobs:
   reference:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - run: node verification/supervisor-observation/reference.mjs
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify exact head and run both independent references
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/supervisor-observation/staging-claim.mjs)" = 4f05c7baf9997be11ba1226d7f248d73e288ed9d
+          node --version
+          node verification/supervisor-observation/reference.mjs
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          node verification/supervisor-observation/staging-claim.mjs | tee "$work/staging"
+          grep -Fxq 'PASS COHORT_STAGING_TRACES histories=32768 transitions=163840 accepted=23417 denied=140423' "$work/staging"
+          grep -Fxq 'PASS EXACT_EPISODE_BOUNDARY invalid=6 valid=3' "$work/staging"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
