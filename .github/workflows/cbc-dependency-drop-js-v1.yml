@@ -15,6 +15,7 @@ on:
       - 'verification/concurrent-accounting-model-v1.mjs'
       - 'verification/hierarchical-accounting-model-v1.mjs'
       - 'verification/tree-accounting-model-v1.mjs'
+      - 'verification/tree-parity-v1.mjs'
       - '.github/workflows/cbc-dependency-drop-js-v1.yml'
 permissions:
   contents: read
@@ -69,4 +70,5 @@ jobs:
           node --input-type=module -e 'import fs from "node:fs"; import assert from "node:assert/strict"; const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); assert.deepEqual(r.map(x=>[x.mode,x.ok]),[["correct",true],["stale",false],["destination",false],["root-transfer",false]]); assert.deepEqual([r[0].states,r[0].edges,r[0].transfers,r[0].denials],[257,15420,108,13076]);' "$RUNNER_TEMP/hierarchy.json"
           node verification/tree-accounting-model-v1.mjs > "$RUNNER_TEMP/tree-accounting.json"
           node --input-type=module -e 'import fs from "node:fs"; import assert from "node:assert/strict"; const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); assert.deepEqual(r.map(x=>[x.mode,x.ok]),[["correct",true],["stale",false],["common",false],["skip-ancestor",false]]); assert.deepEqual([r[0].states,r[0].edges,r[0].moves,r[0].denials],[1297,186768,3576,155472]);' "$RUNNER_TEMP/tree-accounting.json"
+          node verification/tree-parity-v1.mjs | grep -Fx 'CBC_TREE_JS_PASS histories=104976 operations=419904 accepted=133524 denied=286380 digest=15b567505ebbe820d9af35bdb71ec495b41fd3f7c45cf8ed00f1bb846fbca913'
           git diff --exit-code HEAD --
