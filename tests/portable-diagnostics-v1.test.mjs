@@ -38,3 +38,23 @@ test('actual CLI check has strict channel and outcome separation',t=>{
     assert.deepEqual(readdirSync(dir),['main.atto']);
   }
 });
+
+test('bounded compiler coordinate and admission census',()=>{
+  let cases=0;
+  for(const ending of ["\n","\r","\r\n","\u0085","\u2028","\u2029"])
+  for(const comment of ["","é","😀","αβ","漢字","missing","é missing 😀"])
+  for(const name of ["missing","missing2","_other","m".repeat(128)]){
+    const prefix="// "+comment+ending+"pub fnc main(): int { /* "+name+" */"+ending+" return ";
+    const source=prefix+name+"; }";
+    const r=check(source,"main.atto");
+    const startByte=Buffer.byteLength(prefix);
+    assert.equal(r.exitCode,1);
+    assert.equal(r.record.code,"ATTO-E-NAME-UNRESOLVED");
+    assert.equal(r.record.subject,name);
+    assert.deepEqual(r.record.primary,{file:"main.atto",startByte,endByte:startByte+name.length});
+    assert.deepEqual(check(prefix+"42; }","main.atto"),{exitCode:0,record:null});
+    assert.equal(check(prefix+name+"(); }","main.atto").exitCode,2);
+    cases++;
+  }
+  assert.equal(cases,168);
+});
