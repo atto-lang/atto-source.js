@@ -1,7 +1,7 @@
 name: JS caught arithmetic type tests
 on:
   pull_request:
-    paths: ['src/**','tests/caught-arithmetic-type.test.mjs','.github/workflows/caught-arithmetic-type.yml']
+    paths: ['src/**','tests/caught-arithmetic-type.test.mjs','formal/caught-arithmetic-type.smt2','.github/workflows/caught-arithmetic-type.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,6 +17,15 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22.16.0'
+      - name: Replay abstract classification proof
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -smt2 formal/caught-arithmetic-type.smt2 > "$RUNNER_TEMP/caught.actual"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/caught.expected"
+          diff -u "$RUNNER_TEMP/caught.expected" "$RUNNER_TEMP/caught.actual"
+          echo 'JS_CAUGHT_TYPE_MODEL_PASS unsat=6 sat=3'
       - name: Execute selective recovery and adjacent regression tests
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}

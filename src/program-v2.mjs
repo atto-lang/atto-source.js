@@ -1967,6 +1967,10 @@ class Parser {
            ['ArithmeticOverflowError','DivisionByZeroError'].includes(this.tokens[this.i+2]?.value)){
           if(left.kind!=='variable')fail('E_CAUGHT_TYPE: expected caught Error binding',token);
           const errorType=this.tokens[this.i+2].value;
+          if(this.denotationTargets.has(errorType)||this.literalDenotations.has(errorType)||
+             this.patternTypeNames.has(errorType)||this.patternTypeAliases.has(errorType)||
+             this.patternEnums.has(errorType)||this.patternConstants.has(errorType))
+            fail('E_CAUGHT_TYPE: shadowed core arithmetic error',token);
           this.i+=3;
           left={kind:'caughtTypeTest',name:left.name,errorType};
           continue;
