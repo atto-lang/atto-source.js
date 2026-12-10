@@ -1,0 +1,32 @@
+name: JavaScript actor execution effect reference
+on:
+  pull_request:
+    paths:
+      - 'tests/actor-execution-effect-reference.test.mjs'
+      - '.github/workflows/actor-execution-effect-reference.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tests/actor-execution-effect-reference.test.mjs'
+      - '.github/workflows/actor-execution-effect-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact host reference
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object --no-filters -- 'tests/actor-execution-effect-reference.test.mjs')" = "$(git rev-parse 'HEAD:tests/actor-execution-effect-reference.test.mjs')"
+          node 'tests/actor-execution-effect-reference.test.mjs'
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"

@@ -1,0 +1,26 @@
+name: JS typed switch checked IR and ESM
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/typed-scalar-switch.test.mjs'
+      - '.github/workflows/typed-scalar-switch.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact checked IR and ESM
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          node --test tests/typed-scalar-switch.test.mjs tests/closed-scalar-match-arm.test.mjs tests/atto-canonical-match-default-v1.test.mjs tests/core-adt-match.test.mjs tests/core-adt-match-diagnostics.test.mjs tests/pipeline-match-program-v2.test.mjs
