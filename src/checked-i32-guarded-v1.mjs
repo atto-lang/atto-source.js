@@ -1,5 +1,6 @@
 // Closed checked-i32 source-to-ESM profile; not general program-v2.
 // BigInt intermediates preserve exact signed 32-bit multiplication.
+import {possible,restrict} from './checked-i32-interval-v1.mjs';
 const LO=-2147483648n, HI=2147483647n;
 const full=()=>[LO,HI];
 const bad=s=>{throw new SyntaxError('E_CHECKED_I32_SOURCE: '+s);};
@@ -56,21 +57,9 @@ function range(n,e){
   else {const p=[a*c,a*d,b*c,b*d];r=[p.reduce(min),p.reduce(max)];}
   if(r[0]<LO||r[1]>HI)deny();return r;
 }
-function possible(op,[a,b],[c,d]){
-  switch(op){
-    case '<':return a<d;case '<=':return a<=d;case '>':return b>c;case '>=':return b>=c;
-    case 'eq':return a<=d&&c<=b;case 'neq':return !(a===b&&c===d&&a===c);
-  }
-}
 function narrow(e,i,op,k){
-  let [a,b]=e[i];
-  switch(op){
-    case '<':b=min(b,k-1n);break;case '<=':b=min(b,k);break;
-    case '>':a=max(a,k+1n);break;case '>=':a=max(a,k);break;
-    case 'eq':a=max(a,k);b=min(b,k);break;
-    case 'neq':if(a===k)++a;else if(b===k)--b;break;
-  }
-  if(a>b)return null;const out=e.slice();out[i]=[a,b];return out;
+  const r=restrict(e[i],op,k);
+  if(!r)return null;const out=e.slice();out[i]=r;return out;
 }
 function refine(e,n,op,a,b){
   if(!possible(op,a,b))return null;
