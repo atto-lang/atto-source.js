@@ -66,10 +66,40 @@ class ErrorRootArena {
     c.refs++;
     return result;
   }
-  release(token) {
-    const [src,i]=this.#resolve(token),c=this.#cells[i];
+  #releaseValidated(src,i) {
+    const c=this.#cells[i];
     this.#roots[src].cell=-1;this.#roots[src].cg=0n;
     if(--c.refs===0)c.message=0n;
+  }
+  release(token) {
+    const [src,i]=this.#resolve(token);
+    this.#releaseValidated(src,i);
+  }
+  #cleanupPlan(cleanup,preserve=-1) {
+    if(cleanup.length>this.#roots.length) throw new Error("Bounds");
+    const plan=[];
+    for(const token of cleanup) {
+      const [src,i]=this.#resolve(token);
+      if(src===preserve) throw new Error("PreservedRoot");
+      if(plan.some(row=>row[0]===src)) throw new Error("DuplicateRoot");
+      plan.push([src,i]);
+    }
+    return plan;
+  }
+  #applyCleanup(plan) {
+    for(let i=plan.length-1;i>=0;i--) this.#releaseValidated(...plan[i]);
+  }
+  releaseScope(...cleanup) {
+    const plan=this.#cleanupPlan(cleanup);
+    this.#applyCleanup(plan);
+  }
+  settleExit(source,dst,...cleanup) {
+    const [src,i,cg]=this.#resolve(source),g=this.#destination(dst);
+    const plan=this.#cleanupPlan(cleanup,src);
+    const result=this.#publish(dst,g,i,cg);
+    this.#roots[src].cell=-1;this.#roots[src].cg=0n;
+    this.#applyCleanup(plan);
+    return result;
   }
   message(token) { return this.#cells[this.#resolve(token)[1]].message; }
   sameIdentity(a,b) { const x=this.#resolve(a),y=this.#resolve(b);return x[1]===y[1]&&x[2]===y[2]; }
