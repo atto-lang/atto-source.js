@@ -29,6 +29,7 @@ function framingModel() {
   const seen = new Set(), mutants = ["no-tag","no-field-length","no-sequence-count"];
   const mutantMaps = mutants.map(() => new Map()), detected = new Set();
   let vectors = 0, roundtrips = 0, truncations = 0;
+  let sampled = 0, prefixRejections = 0, headerRejections = 0;
   for (const pkg of ["p","q"]) for (const tag of ["N","F"])
   for (const scope of ["a.atto","b.atto"]) for (const enclosing of sequences)
   for (const kind of ["function","method"]) for (const name of ["a","aa","b","function","method"])
@@ -41,6 +42,30 @@ function framingModel() {
       let rejected = false; try { decode(invalid); } catch { rejected = true; }
       require(rejected,"boundary accepted"); truncations++;
     }
+    // A canonical full-frame parser cannot accept any strict prefix or
+    // nonempty extension of an encoding. Sample throughout the census.
+    if ((vectors-1) % 257 === 0) {
+      sampled++;
+      function reject(s) {
+        let rejected = false;
+        try { decode(s); } catch { rejected = true; }
+        require(rejected, "malformed prefix or header accepted");
+      }
+      for (let k=0;k<bytes.length;k++) {
+        reject(bytes.slice(0,k)); prefixRejections++;
+      }
+      const pkgLengthAt=domain.length;
+      const tagAt=pkgLengthAt+4+pkg.length;
+      const enclosingCountAt=tagAt+1+4+scope.length;
+      const replaceCount=(at,n)=>bytes.slice(0,at)+count(n)+bytes.slice(at+4);
+      for(const n of [0,4097,0xffffffff]){
+        reject(replaceCount(pkgLengthAt,n)); headerRejections++;
+      }
+      for(const n of [129,0xffffffff]){
+        reject(replaceCount(enclosingCountAt,n)); headerRejections++;
+      }
+      reject(bytes.slice(0,tagAt)+"X"+bytes.slice(tagAt+1)); headerRejections++;
+    }
     for (let i=0;i<mutants.length;i++) {
       if (detected.has(mutants[i])) continue;
       const encoded = encode(v,mutants[i]), old = mutantMaps[i].get(encoded);
@@ -50,7 +75,8 @@ function framingModel() {
   }
   require(vectors === 35280 && roundtrips === vectors && truncations === 2*vectors,"census size");
   require(detected.size === mutants.length,"surviving mutant");
-  return {vectors,roundtrips,boundaryRejections:truncations,mutantsDetected:detected.size};
+  require(sampled === 138 && headerRejections === sampled*6 && prefixRejections > 0, "extended census size");
+  return {vectors,roundtrips,boundaryRejections:truncations,mutantsDetected:detected.size,sampled,prefixRejections,headerRejections};
 }
 
 test('finite v1 framing left inverse and mutation controls', () => { console.log(framingModel()); });
