@@ -6,6 +6,14 @@ const MAX_EPISODE = (1n << 63n) - 1n;
 const Phase = Object.freeze({ UNCLAIMED: 0, RESERVING: 1, STAGED: 2, DISCARDING: 3, CLOSED: 4 });
 // Module-private registry state; only the claim transition replaces a view.
 const publicationViews = new WeakMap();
+// Reservation identity owns issuance for its entire lifetime; no strong retention.
+const reservationIssuance = new WeakMap();
+function reservation(episode) {
+    if (typeof episode !== 'bigint' || episode <= 0n || episode > MAX_EPISODE) throw new RangeError('invalid reservation episode');
+    const token = Object.freeze({});
+    reservationIssuance.set(token, { episode, issued: false });
+    return token;
+}
 class StagingClaim {
     #episode;
     #phase = Phase.UNCLAIMED;
@@ -21,7 +29,9 @@ class StagingClaim {
         return true;
     }
     finishReservation(owned) {
-        if (this.#phase !== Phase.RESERVING || owned == null) return false;
+        const issuance = reservationIssuance.get(owned);
+        if (this.#phase !== Phase.RESERVING || !issuance || issuance.issued || issuance.episode !== this.#episode) return false;
+        issuance.issued = true;
         this.#reservation = owned;
         this.#phase = Phase.STAGED;
         return true;
@@ -69,7 +79,7 @@ const table = [
 let accepted = 0, denied = 0;
 for (let history = 0; history < 32768; ++history) {
     const claim = new StagingClaim(17n);
-    const token = Object.freeze({});
+    const token = reservation(17n);
     let state = 0, encoded = history;
     for (let i = 0; i < 5; ++i) {
         const op = encoded & 7; encoded >>>= 3;
@@ -99,7 +109,7 @@ for (const episode of [1n, (1n << 53n) + 1n, MAX_EPISODE]) {
     assert.equal(claim.begin(Number(episode)), false);
     assert.equal(claim.begin(episode - 1n), false);
     assert.equal(claim.begin(episode), true);
-    const token = Object.freeze({});
+    const token = reservation(episode);
     assert.equal(claim.finishReservation(undefined), false);
     assert.equal(claim.finishReservation(token), true);
     assert.equal(claim.takeForDiscard(episode - 1n), null);
@@ -145,7 +155,7 @@ for (let history = 0; history < 32768; ++history) {
     const registry = new OwnedPublication();
     const oldView = registry.snapshot();
     const episodes = [9007199254740993n, 9007199254740994n];
-    const tokens = [Object.freeze({}), Object.freeze({})];
+    const tokens = episodes.map(reservation);
     const claims = episodes.map((episode, i) => staged(episode, tokens[i]));
     const handles = claims.map((claim, i) => registry.prepare(episodes[i], claim, tokens[i], [i * 2 + 1, i * 2 + 2]));
     let phases = [2, 2], winner = -1, encoded = history;
@@ -181,7 +191,7 @@ for (let history = 0; history < 32768; ++history) {
 }
 {
     const registry = new OwnedPublication(), foreign = new OwnedPublication();
-    const token = Object.freeze({}), claim = staged(17n, token);
+    const token = reservation(17n), claim = staged(17n, token);
     assert.throws(() => registry.prepare(17n, claim, Object.freeze({}), [1, 2]));
     const input = [1, 2], handle = registry.prepare(17n, claim, token, input);
     input[0] = 99;
@@ -197,7 +207,7 @@ console.log(`PASS OWNED_PUBLICATION_TRACES histories=32768 transitions=163840 ac
 for (const winner of [0, 1]) {
     const registries = [new OwnedPublication(), new OwnedPublication()];
     const before = registries.map(registry => registry.snapshot());
-    const token = Object.freeze({}), claim = staged(17n, token);
+    const token = reservation(17n), claim = staged(17n, token);
     const handles = registries.map(registry => registry.prepare(17n, claim, token, [1, 2]));
     const retry = registries[0].prepare(17n, claim, token, [1, 2]);
     assert(registries[winner].commit(handles[winner], 17n, claim));
@@ -210,7 +220,7 @@ for (const winner of [0, 1]) {
 }
 {
     const registry = new OwnedPublication(), before = registry.snapshot(), after = Object.freeze([1, 2]);
-    const token = Object.freeze({}), claim = staged(17n, token);
+    const token = reservation(17n), claim = staged(17n, token);
     assert.equal(claim.commitPublication(18n, token, registry, before, after), false);
     assert.equal(claim.commitPublication(17n, {}, registry, before, after), false);
     assert.equal(claim.commitPublication(17n, token, registry, before, before), false);
@@ -222,3 +232,43 @@ for (const winner of [0, 1]) {
     assert(claim.finishDiscard());
 }
 console.log('PASS SHARED_CLAIM_PUBLICATION orderings=2 denied_transitions=5');
+
+// All possible first-winner choices, then denial before/after disposal or publication.
+let duplicateDenials = 0, wrongEpisodes = 0;
+for (let round = 0; round < 256; ++round) {
+    const episode = 9007199254740993n, token = reservation(episode);
+    const wrong = new StagingClaim(episode + 1n);
+    assert(wrong.begin(episode + 1n));
+    assert.equal(wrong.finishReservation(token), false); ++wrongEpisodes;
+    assert(wrong.failReservation());
+    const claims = Array.from({length: 8}, () => new StagingClaim(episode));
+    for (const claim of claims) assert(claim.begin(episode));
+    const winner = round % 8;
+    for (let step = 0; step < 8; ++step) {
+        const index = (winner + step) % 8, claim = claims[index];
+        assert.equal(claim.finishReservation(token), step === 0);
+        if (step !== 0) { ++duplicateDenials; assert(claim.failReservation()); }
+    }
+    const claim = claims[winner];
+    function denyReissue() {
+        const retry = new StagingClaim(episode);
+        assert(retry.begin(episode));
+        assert.equal(retry.finishReservation(token), false); ++duplicateDenials;
+        assert(retry.failReservation());
+    }
+    denyReissue();
+    if (round % 2 === 0) {
+        const registry = new OwnedPublication();
+        const handle = registry.prepare(episode, claim, token, [1, 2]);
+        assert(registry.commit(handle, episode, claim));
+    } else {
+        assert.equal(claim.takeForDiscard(episode), token);
+        denyReissue();
+        assert(claim.finishDiscard());
+    }
+    denyReissue();
+    assert.equal(claim.phase(), Phase.CLOSED);
+}
+assert.equal(duplicateDenials, 2432);
+assert.equal(wrongEpisodes, 256);
+console.log('PASS UNIQUE_RESERVATION histories=256 competitors=2048 winners=256 losers=1792 wrong_episode=256 replay_denials=640');
