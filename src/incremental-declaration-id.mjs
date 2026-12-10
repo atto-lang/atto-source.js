@@ -16,7 +16,7 @@ export function canonicalDeclarationId({packageInstance,scopeKind,scope,enclosin
  if(!kinds.has(kind))throw new TypeError('unsupported declaration kind');
  let tag;
  if(scopeKind==='namespace'){
-   if(!/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(scope))
+   if(!/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?![\s\S])/.test(scope))
      throw new TypeError('invalid namespace');
    tag=78;
  }else if(scopeKind==='file'){
@@ -32,8 +32,16 @@ export function canonicalDeclarationId({packageInstance,scopeKind,scope,enclosin
  function count(n){const bytes=new Uint8Array(4);new DataView(bytes.buffer).setUint32(0,n);push(bytes);}
  function field(value){const bytes=text(value);count(bytes.length);push(bytes);}
  function sequence(values){
-   if(!Array.isArray(values)||values.length>128)throw new TypeError('invalid identity sequence');
-   count(values.length);for(const v of values)field(v);
+   if(!Array.isArray(values))throw new TypeError('invalid identity sequence');
+   const n=values.length;
+   if(!Number.isInteger(n)||n<0||n>128)throw new TypeError('invalid identity sequence');
+   // Frame exactly the own indexed data elements, never a caller-defined iterator.
+   count(n);
+   for(let i=0;i<n;i++){
+     const item=Object.getOwnPropertyDescriptor(values,String(i));
+     if(!item||!Object.hasOwn(item,'value'))throw new TypeError('invalid identity sequence element');
+     field(item.value);
+   }
  }
  push(domain);field(packageInstance);push(Uint8Array.of(tag));field(scope);
  sequence(enclosing);field(kind);field(name);sequence(overload);
