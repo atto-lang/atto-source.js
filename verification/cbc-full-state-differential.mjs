@@ -35,7 +35,7 @@ function verifyFullState() {
       const gen=slot.gen+(mutant==="reuse_generation"?0:1);
       const next=s.slots.map(v=>({...v}));next[o]={node:retire?null:target,gen};
       const used=charges(next,reference,mutant);
-      if(Number.isSafeInteger(gen)&&used.every((v,n)=>v.every((x,p)=>x>=0&&x<=caps[n][p]))){
+      if(Number.isSafeInteger(gen)&&(retire||gen<Number.MAX_SAFE_INTEGER||mutant==="consume_terminal")&&used.every((v,n)=>v.every((x,p)=>x>=0&&x<=caps[n][p]))){
         s.slots=next;accepted=true;
         if(op>=3)s.old[o]=h;
         s.live[o]=retire?null:{owner:o,gen};
@@ -60,11 +60,34 @@ function verifyFullState() {
     }
     return {histories:18**4,transitions,accepted,denied,staleAttempts};
   }
+  function boundary(mutant="") {
+    const max=Number.MAX_SAFE_INTEGER;
+    const a=initial();
+    const check=(v)=>{if(!v)throw Error("terminal generation invariant");};
+    a.slots[0].gen=max-1;
+    let before=snapshot(a);
+    check(!apply(a,0,false,mutant)&&snapshot(a)===before);
+    a.slots[0].gen=max-2;
+    check(apply(a,0,false,mutant)&&a.slots[0].gen===max-1);
+    before=snapshot(a);
+    check(!apply(a,8,false,mutant)&&snapshot(a)===before);
+    check(apply(a,12,false,mutant)&&a.slots[0].node===null&&a.slots[0].gen===max);
+    check(charges(a.slots,false).flat().every(v=>v===0));
+    before=snapshot(a);
+    for(const op of [0,14,16])check(!apply(a,op,false,mutant)&&snapshot(a)===before);
+    check(apply(a,5,false,mutant)&&apply(a,13,false,mutant));
+    check(a.slots[0].node===null&&a.slots[0].gen===max);
+    check(charges(a.slots,false).flat().every(v=>v===0));
+  }
+  boundary();
+  let terminalMutantDetected=false;
+  try{boundary("consume_terminal")}catch(e){terminalMutantDetected=true;}
+  if(!terminalMutantDetected)throw Error("terminal mutation survived");
   const baseline=run();
   if(baseline.accepted!==133524||baseline.denied!==286380)throw Error("canonical counts disagree");
   const mutants=["omit_ancestors","ignore_generation","reuse_generation","mutate_on_denial"];
   const detected=[];
   for(const mutant of mutants){let failure=null;try{run(mutant)}catch(e){failure=e.message}if(!failure)throw Error("surviving mutant "+mutant);detected.push({mutant,failure});}
-  return {baseline,detected};
+  return {baseline,detected,terminalMutantDetected};
 }
 console.log(JSON.stringify(verifyFullState()));

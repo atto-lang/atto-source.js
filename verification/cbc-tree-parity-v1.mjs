@@ -18,7 +18,7 @@ function fits(used){return used.every((v,n)=>v.every((x,p)=>Number.isSafeInteger
 function valid(slots,h){return h!==null&&slots[h.owner].node!==null&&slots[h.owner].gen===h.gen;}
 function replace(slots,o,node){
   const gen=slots[o].gen+1;
-  if(!Number.isSafeInteger(gen))return null;
+  if(!Number.isSafeInteger(gen)||(node!==null&&gen===Number.MAX_SAFE_INTEGER))return null;
   const next=slots.map(s=>({...s}));next[o]={node,gen};
   if(!fits(charges(next)))return null;
   slots[o]=next[o];return {owner:o,gen};
