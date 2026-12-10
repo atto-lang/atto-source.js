@@ -1746,6 +1746,8 @@ export function checkPortableUnresolvedName(source,file) {
   const unsupported=()=>failure('ATTO-E-CAPABILITY-UNSUPPORTED','capability','Portable diagnostic mapping unavailable in this closed scalar profile.');
   const ascii=s=>typeof s==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(s);
   if(typeof file!=='string'||!file.endsWith('.atto')||!ascii(file.slice(0,-5)))return failure('ATTO-E-IO','io','Source input unavailable.');
+  if(typeof source!=='string'||source.startsWith('\uFEFF')||source.includes('\0'))
+    return failure('ATTO-E-IO','io','Source input unavailable.');
   let t;
   try {t=checkedSourceTokens(source);} catch {return unsupported();}
   const fixed=['pub','fnc','main','(',')',':','int','{','return',null,';','}','<eof>'];
