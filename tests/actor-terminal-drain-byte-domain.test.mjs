@@ -30,3 +30,35 @@ test('complete terminal-drain byte domain and JS representation boundaries', () 
   assert.equal(accepted,6); assert.equal(pairs,1536); assert.equal(extra,162);
   console.log(`PASS JS byte-domain pairs=${pairs} accepted=${accepted} extra=${extra} coercions=${coercions}`);
 });
+
+test('bounded event histories agree with independent prefix-language oracle', () => {
+  const words = [[0,1,3,4],[0,1,3,5],[0,2]];
+  const phases = new Map([['',0],['0',1],['0,1',2],['0,1,3',3],['0,1,3,4',4],['0,1,3,5',5],['0,2',5]]);
+  const domain = [0,1,2,3,4,5,255];
+  let sequences=0,steps=0,terminal=0,refunds=0;
+  for(let length=0;length<=7;length++) {
+    for(let n=0;n<domain.length**length;n++) {
+      let q=n;
+      const gate = new ActorTerminalDrainGate();
+      let history=[];
+      for(let i=0;i<length;i++) {
+        const event=domain[q%domain.length]; q=Math.floor(q/domain.length);
+        const candidate=[...history,event];
+        const admit=words.some(word=>candidate.length<=word.length&&candidate.every((v,k)=>v===word[k]));
+        assert.equal(gate.apply(event),admit);
+        if(admit) history=candidate;
+        assert.equal(gate.phase,phases.get(history.join(',')));
+        assert.equal(gate.refundable,history.join(',')==='0,1,3,4');
+        steps++;
+      }
+      sequences++;
+      terminal+=Number(gate.phase===4||gate.phase===5);
+      refunds+=Number(gate.refundable);
+    }
+  }
+  assert.equal(sequences,960800);
+  assert.equal(steps,6565468);
+  assert.equal(terminal,208149);
+  assert.equal(refunds,7422);
+  console.log(`PASS JS bounded histories sequences=${sequences} steps=${steps} terminal=${terminal} refunds=${refunds}`);
+});
