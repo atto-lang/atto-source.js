@@ -29,7 +29,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters src/program-v2.mjs)" = 01aef0df487766ff82b37b858d34f5ca7d415a8e
+          test "$(git hash-object --no-filters src/program-v2.mjs)" = 98fbdf3375b784683f3522585763919b2d43df67
           test "$(git hash-object --no-filters src/shared-return-lifetime-v1.mjs)" = 7b3ef282796f0a48d3d58f2285c6a2196c4ef8f9
           test "$(git hash-object --no-filters src/contextual-scalar-v1.mjs)" = 337c6fd3ed578f9102df584c54c51af3b24859be
           test "$(git hash-object --no-filters src/portable-unicode-identifier-v1.mjs)" = 7292c531d0e15569398f65a02d1045c037290adc
