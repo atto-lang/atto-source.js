@@ -1,0 +1,25 @@
+name: Atomic native async wait host adapter
+on:
+  pull_request:
+    paths:
+      - 'src/checked-atomic-i64-cell-v1.mjs'
+      - 'tests/atomic-wait-slot-v1.test.mjs'
+      - 'tests/checked-atomic-i64-cell-v1.test.mjs'
+      - '.github/workflows/atomic-wait-slot-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          for mode in normal jitless; do
+            flags=()
+            if [ "$mode" = jitless ]; then flags+=(--jitless); fi
+            timeout 60s node "${flags[@]}" --test tests/checked-atomic-i64-cell-v1.test.mjs tests/atomic-wait-slot-v1.test.mjs
+          done
