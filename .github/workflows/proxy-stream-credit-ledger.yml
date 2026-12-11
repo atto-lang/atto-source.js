@@ -1,0 +1,20 @@
+name: Proxy stream credit ledger host-only
+on:
+  push:
+    paths: ['src/proxy-stream-credit-ledger-v1.mjs', 'tests/proxy-stream-credit-*.test.mjs', '.github/workflows/proxy-stream-credit-ledger.yml']
+  pull_request:
+    paths: ['src/proxy-stream-credit-ledger-v1.mjs', 'tests/proxy-stream-credit-*.test.mjs', '.github/workflows/proxy-stream-credit-ledger.yml']
+permissions:
+  contents: read
+jobs:
+  host-ledger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/proxy-stream-credit-*.test.mjs
