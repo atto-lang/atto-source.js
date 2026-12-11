@@ -99,3 +99,39 @@ test('distinct package instances sharing a bounded slot cannot reuse one another
  assert.deepEqual(counts(rb),[4,0,4,0,true]);
  assert.deepEqual(counts(same(a)),[4,0,4,0,true]);
 }));
+
+test('bounded edit histories match cold compiler and preserve generation on rejection',async()=>{
+ const variants=[
+   {source,expected:42n},
+   {source:source.replace('x+39','x+40'),expected:43n},
+   {source:decls.slice(0,3).join(' '),expected:42n},
+   {source:source.replace('fnc f(','fnc h(').replace('f(1)','h(1)'),expected:42n},
+ ];
+ const invalid='pub fnc main():int{return missing();}';
+ let diagnostic;
+ try{compile(invalid)}catch(e){diagnostic=e.message;}
+ assert.ok(diagnostic);
+ let histories=0,comparisons=0,rejections=0;
+ for(const a of variants)for(const b of variants)for(const c of variants){
+   await scratch(async root=>{
+     const opts={...base,root},initial=same(opts);
+     assert.ok(initial.retained);
+     assert.equal((await load(initial.code)).main(),42n);
+     const file=join(root,'slot-'+initial.key[0]);
+     for(const v of [a,b,c]){
+       const before=readFileSync(file);
+       assert.throws(()=>build({...opts,source:invalid}),e=>e.message===diagnostic);
+       assert.deepEqual(readFileSync(file),before);
+       rejections++;
+       const current=same({...opts,source:v.source});
+       assert.equal(current.key,initial.key);
+       assert.ok(current.retained);
+       assert.equal((await load(current.code)).main(),v.expected);
+       comparisons++;
+     }
+   });
+   histories++;
+ }
+ assert.deepEqual([histories,comparisons,rejections],[64,192,192]);
+ console.log('UNIFIED_EDIT_HISTORY_PASS histories=64 cold_guest_comparisons=192 rollback_checks=192');
+});

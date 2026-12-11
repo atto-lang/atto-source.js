@@ -4,6 +4,8 @@ on:
     paths:
       - 'src/**'
       - 'tests/*fragment*.test.mjs'
+      - 'tests/persistent-unified-scalar.test.mjs'
+      - 'verification/formal/unified-scalar-generation.smt2'
       - 'verification/formal/persistent-fragment-admission.smt2'
       - 'verification/formal/persistent-consumer-fragment-admission.smt2'
       - '.github/workflows/persistent-scalar-fragments.yml'
@@ -29,7 +31,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git rev-parse HEAD^{tree}
-          node --test tests/persistent-scalar-fragments.test.mjs tests/persistent-consumer-fragments.test.mjs tests/incremental-fragment-current.test.mjs tests/compiler-cache-current.test.mjs tests/compile-cached-scalar-unit.test.mjs
+          node --test tests/persistent-scalar-fragments.test.mjs tests/persistent-consumer-fragments.test.mjs tests/incremental-fragment-current.test.mjs tests/compiler-cache-current.test.mjs tests/compile-cached-scalar-unit.test.mjs tests/persistent-unified-scalar.test.mjs
       - name: Verify authenticated fragment admission model
         run: |
           set -euo pipefail
@@ -37,5 +39,8 @@ jobs:
           sudo apt-get install -y z3
           test "$(z3 -T:30 verification/formal/persistent-fragment-admission.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
           test "$(z3 -T:30 verification/formal/persistent-consumer-fragment-admission.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat')"
+          test "$(git hash-object --no-filters verification/formal/unified-scalar-generation.smt2)" = 61d0819800b064b79ad24fd28c84d9e419d145b4
+          test "$(z3 -T:30 verification/formal/unified-scalar-generation.smt2)" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat')"
+          echo UNIFIED_GENERATION_FORMAL_PASS checks=8
       - name: Full repository regression
         run: npm test
