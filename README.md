@@ -190,3 +190,49 @@ Use the host-neutral `./canonical-browser-compiler` export: verify bytes with `v
 `runTenantGuest` runs actor instances inside their owning tenant Worker and yields a MessageChannel task between round-robin turns. Every actor has a fresh instance and private non-shared Wasm linear memory. Limits: 16 actors, 10,000 accepted messages per actor, 20,000 aggregate accepted messages, 16 MiB aggregate guest linear memory including main, and 1 MiB per instance. Admission rejects before constructing an actor that would exceed the known per-instance memory budget. The parent Worker owner enforces execution deadline/cancellation; another tenant has its own Worker and continues independently.
 
 `createTurnQueue().yieldTurn()` is the browser carrier primitive for future compiler-lowered Atto Task continuations. It uses MessageChannel rather than nonstandard browser setImmediate or a Promise-only microtask spin. This change supplies scheduling between complete actor turns; source-level `nb`, Task/await, suspended frame ownership and cooperative checkpoints inside a turn still require compiler lowering. The synchronous `runCanonicalGuest` remains available for differential harnesses.
+
+### Actor ownership is independent of allocation topology
+
+The canonical-browser preview above intentionally uses a private, fixed-size Wasm
+linear memory for each instance. This is a property of **this ABI**, not a
+language requirement for a separate physical heap or Worker for every actor.
+Multiple actor instances already execute in one trusted tenant Worker; one ESM
+factory must produce fresh state on each execution. The concurrent-tenant and
+fresh-restart regression in `tests/tenant-turns.test.mjs` checks this observable
+state contract.
+
+Future checked-IR lowering should separate the following decisions:
+
+| Concern | Required contract | JS backend direction |
+| --- | --- | --- |
+| Mutable ownership | Exactly one owning actor or in-flight message; no escaping mutable borrow | Compiler-proven ownership and private state slots |
+| Allocation | No mandatory per-actor physical heap | Shared tenant allocator for trusted actors; optional actor arenas/regions |
+| Move | Source becomes unusable only at successful admission; rejection preserves ownership | Typed transfer operations; transfer lists where supported; no arbitrary host-object passthrough |
+| Immutable sharing | Transitive immutability, not merely shallow Object.freeze | Proven immutable values; copy or reject unsupported representations |
+| Quotas | Charge logical guest allocation and queued bytes independently of physical heap | Bounded reservation, transfer and reclamation accounting |
+| Termination | Revoke actor references and release logical ownership exactly once | Generation-bound handles and region cleanup, not a promise of immediate engine GC |
+| Upgrades | Quiesce turns; validate schema/ownership; commit generation and state together or keep old state | Future versioned migration ABI; never transfer live borrows or arbitrary closures |
+
+A shared-arena ABI must be explicitly versioned. Do not relax the existing
+private-memory assertion or substitute a shared backing store under the current
+ABI. The compiler must first prove owner-scoped accesses, transfer and borrow
+lifetimes across suspension, and the runtime must preserve admission,
+reclamation and stale-reference invariants. Preserve per-actor FIFO,
+supervision, bounded resources and identical source semantics across allocation
+profiles. Actor identifiers and logical quotas must not be inferred from JS
+heap addresses or garbage-collector timing.
+
+The JS engine retains its own GC, object/stack allocation, and scheduling
+behavior; even guest arenas in linear memory do not prove zero host GC,
+hard-real-time behavior, or secure tenant isolation. Workers and shared
+allocators are trusted execution mechanisms, not OS sandboxes. Untrusted actor
+execution and secure hot upgrades require separately verified isolation and
+migration boundaries; this preview implements neither.
+
+Qualification before claiming shared-arena support: compile real positive and
+negative .atto fixtures; compare observable traces with the private-memory ABI;
+check rejected-send ownership rollback, successful transfer and use-after-move,
+cross-actor mutable alias rejection, borrow escape and suspension, quota
+conservation, actor retirement and stale handles, and migration rollback.
+Host-only models are useful but not proof of compiler lowering or five-backend
+parity. Benchmark memory and throughput separately from semantic conformance.
