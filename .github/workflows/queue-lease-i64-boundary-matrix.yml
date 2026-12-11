@@ -29,7 +29,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters src/program-v2.mjs)" = d242aaa2552ccf666e7d350eebc3ef21503dffee
+          test "$(git hash-object --no-filters src/program-v2.mjs)" = 01aef0df487766ff82b37b858d34f5ca7d415a8e
           test "$(git hash-object --no-filters src/shared-return-lifetime-v1.mjs)" = 7b3ef282796f0a48d3d58f2285c6a2196c4ef8f9
           test "$(git hash-object --no-filters src/contextual-scalar-v1.mjs)" = 337c6fd3ed578f9102df584c54c51af3b24859be
           test "$(git hash-object --no-filters src/portable-unicode-identifier-v1.mjs)" = 7292c531d0e15569398f65a02d1045c037290adc
@@ -37,7 +37,7 @@ jobs:
           test "$(git hash-object --no-filters src/verified-quantity-source.mjs)" = 02e4035ccdf35b01adadaa5482693c64bc4695d0
           test "$(git hash-object --no-filters src/measure-prelude.mjs)" = 53e107f4333299ca3b86af5d2a26e15f7aeb0c9a
           test "$(git hash-object --no-filters src/bang-keyword-separator.mjs)" = 4f411b621d4abc27ddb3931e41b52838ef3a67c2
-          test "$(git hash-object --no-filters src/program-ir-v2.mjs)" = c684137aa02a876a9da88a67c3f69c3d15c522e4
+          test "$(git hash-object --no-filters src/program-ir-v2.mjs)" = d75a6cf610a6d11360ce170b576000e5e3248343
           test "$(git hash-object --no-filters src/compiler-owned-testing-scalar.mjs)" = 851c70ab1a136a4669363380c27561a5032541d4
           test "$(git hash-object --no-filters src/execution-domain-admission.mjs)" = f3f3aafa86d152571cae870e98353b0d6cd474bf
           test "$(git hash-object --no-filters src/http-actor-admission.mjs)" = 68e5c40ed87b963b4f3eac3634ae9e2879d13076
