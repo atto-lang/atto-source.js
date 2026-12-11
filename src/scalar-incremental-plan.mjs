@@ -3,7 +3,7 @@
 // identities in this no-overload profile, NOT general Atto stable IDs.
 import {compileToIR} from './compiler.mjs';
 import {validateScalarIR} from './scalar-ir.mjs';
-import {canonicalDeclId} from './incremental-decl-id.mjs';
+import {canonicalDeclarationId} from './incremental-declaration-id.mjs';
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const sorted=s=>[...s].sort();
 function describe(source){
@@ -84,7 +84,7 @@ export function describeQualifiedScalarIR(input,packageInstance,logicalFile){
  const {byName}=describeIR(validateScalarIR(input));
  const ids=new Map();
  for(const name of byName.keys()){
-   const bytes=canonicalDeclId({package_instance:packageInstance,scope_kind:'file',
+   const bytes=canonicalDeclarationId({packageInstance,scopeKind:'file',
      scope:logicalFile,enclosing:[],kind:'function',name,overload:[]});
    ids.set(name,Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join(''));
  }
