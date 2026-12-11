@@ -32,8 +32,14 @@ jobs:
           set -euo pipefail
           npm run check
           node --test tests/readonly-reference-v1.test.mjs tests/program-classes-v2.test.mjs
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: stable
       - name: Execute shared readonly guests and denials
         run: |
           set -euo pipefail
-          python3 verification/readonly_reference_boundaries.py js bin/oreslang-jsc.mjs
+          rustc --edition=2021 -D warnings --test verification/readonly_reference_boundaries.rs -o "$RUNNER_TEMP/readonly-tests"
+          "$RUNNER_TEMP/readonly-tests"
+          rustc --edition=2021 -D warnings verification/readonly_reference_boundaries.rs -o "$RUNNER_TEMP/readonly-runner"
+          "$RUNNER_TEMP/readonly-runner" js bin/oreslang-jsc.mjs
           git diff --exit-code HEAD --
