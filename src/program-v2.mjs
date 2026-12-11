@@ -1938,9 +1938,10 @@ class Parser {
                 {name:null,expr:{kind:'variable',name}},...args
               ]}
             }};
-          }else if(this.eat('await')){
-            if(['(','<'].includes(this.peek().value))fail('pipeline await takes only the left-hand value',this.peek());
-            left={kind:'immediateAwait',inner:left};
+          }else if(this.peek().value==='await'){
+            // No marked callable continuation lowering is admitted yet.
+            // Never erase an explicit await in an unmarked callable.
+            fail('E_SUSPEND: pipeline await requires a susp/suspends callable',this.peek());
           }else if(['if','ifnot','unless'].includes(this.peek().value)){
             const invert=this.tokens[this.i++].value!=='if';
             let condition=this.receiverPredicate(left);
@@ -2234,7 +2235,8 @@ class Parser {
     }
     if(this.peek().value==='sync'&&this.tokens[this.i+1]?.value==='task'){this.i++;return this.inlineTask();}
     if(this.eat('trap!')||this.eat('trap'))return {kind:'trap',inner:this.expression(30)};
-    if(this.eat('await'))return {kind:'immediateAwait',inner:this.expression(30)};
+    if(this.peek().value==='await')
+      fail('E_SUSPEND: await requires a susp/suspends callable',this.peek());
     if(this.eat('!')||this.eat('¬')||this.eat('not'))return {kind:'not',inner:this.expression(30)};
     if(this.eat('new')){
       const className=this.name();
