@@ -40,3 +40,20 @@ test('actor panic preserves prior output, identifies the actor and fails its ten
  const guest=await compile(`define actor A as receive(ActorMail<int> mail): void {stdio.println(7);val x=9223372036854775807;stdio.println(x+mail.value);return;} end pub fnc main(): int {val a=spawn A();a.send(1);return 0;}`);
  const r=await runTenantGuest(guest);assert.equal(r.ok,false);assert.equal(r.stdout,'7\n');assert.match(r.message,/integer overflow in actor A#0/);
 });
+
+test('one compiled ESM factory supports concurrent independent tenant runs and fresh restart',async()=>{
+ const guest=await compile(actor+` pub fnc main(): int {val a=spawn A();val b=spawn A();a.send(1);a.send(2);b.send(10);b.send(20);return 42;}`);
+ const runs=await Promise.all([runTenantGuest(guest),runTenantGuest(guest),runTenantGuest(guest)]);
+ for(const r of runs){
+  assert.equal(r.ok,true);
+  assert.equal(r.value,'42');
+  assert.equal(r.stdout,'1\n10\n3\n30\n');
+  assert.equal(r.turns,4);
+  assert.equal(r.actors,2);
+  // This specific ABI requires independent linear memories. Logical actor
+  // isolation does not require separate JS engine heaps or Workers per actor.
+  assert.equal(r.privateMemories,3);
+  assert.ok(r.tenantMemoryBytes<=MAX_TENANT_MEMORY);
+ }
+ assert.deepEqual(await runTenantGuest(guest),runs[0]);
+});
