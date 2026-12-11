@@ -1257,6 +1257,10 @@ class Parser {
         else { if(visibility!==null)throw new CompileError('conflicting visibility modifier',this.peek());visibility=this.peek().value;this.pos++; }
       }
       const pub=visibility==='pub', writtenPrivate=visibility==='private';
+      // Contextual negative suspension marker: only the named scalar callable
+      // header admits it. Do not reserve or rewrite ordinary identifiers.
+      if (['nos','nosusp'].includes(this.peek().value) &&
+          ['fnc','routine'].includes(this.ts[this.pos+1]?.value)) this.pos++;
       const at=this.peek();
       const abbreviated=(at.value==='int' && ['<-','•'].includes(this.ts[this.pos+1]?.value)) || at.value==='<';
       if(markers.size && at.value!=='fnc' && !abbreviated)
@@ -1502,6 +1506,18 @@ function checkedSourceTokens(source, allowLambdaPairs = false) {
   return tokens;
 }
 function rejectSuspension(tokens) {
+  // Diagnose repeated or conflicting color tokens before the existing
+  // scalar-only positive-effect rejection. Require a named callable
+  // introducer immediately after the marker run; do not rewrite tokens.
+  const colors=new Set(['nos','nosusp','suspends']);
+  for(let i=0;i<tokens.length;i++){
+    if(tokens[i].kind!=='id'||!colors.has(tokens[i].value))continue;
+    let j=i;
+    while(tokens[j]?.kind==='id'&&colors.has(tokens[j].value))j++;
+    if(j-i>1&&['fnc','routine'].includes(tokens[j]?.value))
+      throw new CompileError('E_DUPLICATE_EFFECT: conflicting or duplicate suspension markers',tokens[i+1]);
+    i=j-1;
+  }
   // Preserve the existing scalar effect-admission decision.
   const suspension=tokens.find(t=>t.kind==='id'&&t.value==='suspends');
   if(suspension)throw new CompileError('E_SUSPENDS_UNSUPPORTED: scalar-v1 has no callable continuation lowering',suspension);
