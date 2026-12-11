@@ -285,6 +285,7 @@ test('mutable result kind/ok accessors are sampled once without orphaning siblin
     else Object.defineProperty(frame,'ok',{
       get(){return ++reads===1?false:true;}
     });
+    await nextTurn();
     worker.emit('message',frame);
     try{
       assert.equal(reads,1,field+' must be read only once');

@@ -30,10 +30,12 @@ test('negative result with nonstringifiable error settles exactly one receipt an
   const worker=new StubWorker(),actor=client(worker);
   worker.frame('ready');await actor.ready;
   const failed=actor.request({n:1});
+  await Promise.resolve();
   worker.frame('result',{id:1,ok:false,error:nullProto()});
   await assert.rejects(failed,/actor delivery failed: uninspectable actor failure/);
   assert.equal(actor.pendingBytes,0);
   const next=actor.request({n:2});
+  await Promise.resolve();
   worker.frame('result',{id:2,ok:true,value:42n});
   assert.equal(await next,42n);
   assert.equal(actor.pending,0);

@@ -78,6 +78,7 @@ test('undefined status getter terminates and releases every pending receipt',asy
   worker.ready();await actor.ready;
   const first=assert.rejects(actor.request({n:1}),/invalid actor response/);
   const second=assert.rejects(actor.tell({n:2}),/invalid actor response/);
+  await tick();
   let reads=0;
   const frame={protocol:PROTOCOL,kind:'result',id:1};
   Object.defineProperty(frame,'ok',{get(){reads++;return reads===1?undefined:true;}});
@@ -94,6 +95,7 @@ test('thrown status accessor still fails closed and cannot strand reservations',
   worker.ready();await actor.ready;
   const first=assert.rejects(actor.request({n:1}),/invalid actor frame/);
   const second=assert.rejects(actor.request({n:2}),/invalid actor frame/);
+  await tick();
   const frame={protocol:PROTOCOL,kind:'result',id:1};
   Object.defineProperty(frame,'ok',{get(){throw new Error('hostile accessor');}});
   assert.doesNotThrow(()=>worker.deliver(frame));
