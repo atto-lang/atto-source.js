@@ -42,7 +42,14 @@ test('numeric, symbolic, metered and distinct workspace identities are separated
  assert.equal(new Set([a.key,b.key,c.key]).size,3);
  assert.equal(c.code,compileUntrusted(source));
  assert.deepEqual([c.emitted,c.reused],[4,0]);
- assert.notEqual(build({...opts,owner:'workspace:other'}).key,a.key);
- assert.notEqual(build({...opts,unit:'other.atto'}).key,a.key);
+ const d=build({...opts,owner:'workspace:other'}),e=build({...opts,unit:'other.atto'});
+ assert.equal(new Set([a.key,b.key,c.key,d.key,e.key]).size,5);
+ for(const r of [d,e]){assert.deepEqual([r.emitted,r.reused],[4,0]);assert.equal(r.code,compile(source));}
+ // Different keys can share a bounded replacement slot. Eviction is a
+ // cold miss, not a cross-key hit or a guarantee of unlimited retention.
+ const evicted=[b,c,d,e].some(r=>r.key[0]===a.key[0]);
+ const recovered=build(opts);
+ assert.deepEqual([recovered.emitted,recovered.reused],evicted?[4,0]:[0,4]);
+ assert.equal(recovered.code,compile(source));
  assert.equal(build(opts).reused,4);
 }));
