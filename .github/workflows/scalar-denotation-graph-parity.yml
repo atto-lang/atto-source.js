@@ -1,0 +1,30 @@
+name: JS scalar denotation graph parity
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/scalar-denotation-graph-parity.test.mjs'
+      - 'tests/denote-scalar-types-v2.test.mjs'
+      - 'tests/primitive-boolean-alias-program-v2.test.mjs'
+      - '.github/workflows/scalar-denotation-graph-parity.yml'
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify source and execute compiler graph parity
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          node --version
+          node --test tests/scalar-denotation-graph-parity.test.mjs tests/denote-scalar-types-v2.test.mjs tests/primitive-boolean-alias-program-v2.test.mjs
+          test -z "$(git status --porcelain)"
