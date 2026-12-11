@@ -1,0 +1,5 @@
+## Mobile staged publication reference
+
+A completion may be staged without becoming visible. The synchronous `take` operation is the linearization boundary for publication, not permission to publish later. Pending and staged entries both consume the bounded capacity. Leaving foreground discards both, and resume cannot resurrect a canceled token. Tokens are opaque object identities held only by trusted host code. No asynchronous callback runs inside the gate. An adapter must consume the returned value synchronously at its actual delivery boundary; if it queues a further delivery, that queue needs its own lifecycle fence. This standalone reference has no capability-grant layer, native I/O cancellation, worker integration, or zero-GC claim. Only safe-integer result payloads are in scope. Sequence exhaustion fails closed.
+
+Run `node publication.test.mjs` and `z3 publication.smt2` (9 UNSAT and 2 SAT). The bounded history oracle covers capacities 1–3 and six events; the SMT model abstracts one ticket plus other occupancy and assumes fresh object identities. It does not prove arbitrary asynchronous adapter behavior.
