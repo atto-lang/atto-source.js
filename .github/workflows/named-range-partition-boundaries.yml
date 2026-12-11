@@ -1,0 +1,45 @@
+name: Named signed range partition qualification
+on:
+  pull_request:
+    paths:
+      - 'src/program-v2.mjs'
+      - 'src/program-ir-v2.mjs'
+      - 'tests/*pattern*.test.mjs'
+      - 'tests/program-v2.test.mjs'
+      - 'tests/named-range-partition-boundaries.test.mjs'
+      - 'formal/RangePartition.smt2'
+      - '.github/workflows/named-range-partition-boundaries.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: ${{ github.event.pull_request.head.repo.id == github.repository_id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Exact-head source to ESM and abstract partition proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node --version
+          timeout 180s node --test tests/direct-static-pattern-arms.test.mjs tests/named-pattern-enum.test.mjs tests/named-pattern-enum-range.test.mjs tests/core-adt-match.test.mjs tests/program-v2.test.mjs tests/named-range-partition-boundaries.test.mjs
+          test "$(git hash-object --no-filters formal/RangePartition.smt2)" = ac20851eeaa502ee688409f226e4734c14a2c02f
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/RangePartition.smt2 > "$RUNNER_TEMP/range.out" 2> "$RUNNER_TEMP/range.err"
+          test ! -s "$RUNNER_TEMP/range.err"
+          cat "$RUNNER_TEMP/range.out"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat | diff -u - "$RUNNER_TEMP/range.out"
+          test -z "$(git status --porcelain --untracked-files=all)"
