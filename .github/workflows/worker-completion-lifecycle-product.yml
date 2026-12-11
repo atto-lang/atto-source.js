@@ -21,7 +21,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/worker-control-loop.mjs)" = 8ad4144f6bc6542b566b9076f6b95b585726be4e
+          test "$(git hash-object src/worker-control-loop.mjs)" = 306ab5209e973fc48f2b653e12694bc176fa031b
           test "$(git hash-object src/select-continuation-fence.mjs)" = 14275f151261829d9cf50d2443ac46e2a8297b44
           test "$(git hash-object tests/worker-completion-lifecycle-product.mjs)" = 380ce56d288d18f62663af8a662a4f478d9da11d
           node --version
