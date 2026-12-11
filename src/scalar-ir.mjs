@@ -12,6 +12,13 @@ export class ScalarIRError extends Error {
     this.name = 'ScalarIRError';
   }
 }
+// Typed resolver fact, not an inference from the diagnostic message.
+export class UnresolvedScalarName extends ScalarIRError {
+  constructor(subject, kind) {
+    super('unresolved identifier ' + subject);
+    this.fact = Object.freeze({subject,kind});
+  }
+}
 const fail = message => { throw new ScalarIRError(message); };
 const decimal = /^(?:0|[1-9][0-9]*|-[1-9][0-9]*)$/;
 const MAX_FN = 512;
@@ -81,7 +88,7 @@ export function createScalarIR(parsedFunctions) {
       case 'int': return {kind: 'int', value: String(expr.n)};
       case 'var': {
         const i = params.indexOf(expr.name);
-        if (i < 0) fail('unresolved identifier ' + expr.name);
+        if (i < 0) throw new UnresolvedScalarName(expr.name, 'value');
         return {kind: 'param', index: i};
       }
       case 'neg': return {kind: 'neg', inner: convert(expr.inner, params, depth + 1)};
@@ -96,7 +103,7 @@ export function createScalarIR(parsedFunctions) {
           second:convert(expr.second,params,depth+1)};
       case 'call': {
         const target = slots.get(expr.name);
-        if (target === undefined) fail('unresolved identifier ' + expr.name);
+        if (target === undefined) throw new UnresolvedScalarName(expr.name, 'call');
         if (expr.args.length !== parsedFunctions[target].params.length) fail('arity mismatch for ' + expr.name);
         return {kind: 'call', target, args: expr.args.map(e => convert(e, params, depth + 1))};
       }

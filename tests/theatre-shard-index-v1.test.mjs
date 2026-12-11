@@ -1,0 +1,287 @@
+import { shard_index_v1 } from '../runtime/theatre-shard-index-v1.mjs';
+// Canonical shared corpus Git blob: e2d4808a399311237828e7ab5f4e9463894a50c8
+const corpus = {
+  "schema": "atto.theatre.shard-index-candidate/1",
+  "status": "PROPOSED_HOST_ONLY",
+  "identity_corpus_blob": "5cfb77976bcd53f4bb14193c85db1a4d21052151",
+  "algorithm": "unsigned-big-endian-256-bit-digest-modulo-fixed-virtual-shard-count",
+  "counts": [
+    1,
+    2,
+    3,
+    7,
+    255,
+    256,
+    257,
+    1024,
+    65535,
+    65536,
+    1073741825,
+    2147483647
+  ],
+  "vectors": [
+    {
+      "id": "existing",
+      "sha256": "b2dbb6759eda51e096106dd0a0c9b87b29ba03d9df9008650152674bdd5f3498",
+      "indices": [
+        0,
+        0,
+        2,
+        3,
+        152,
+        152,
+        10,
+        152,
+        18257,
+        13464,
+        571978862,
+        523057409
+      ]
+    },
+    {
+      "id": "string42",
+      "sha256": "1a4e6991224f7939e602c91c0113550acedf6bb441a1209171cf3a7343da458e",
+      "indices": [
+        0,
+        0,
+        2,
+        0,
+        14,
+        142,
+        32,
+        398,
+        63254,
+        17806,
+        70550189,
+        832185774
+      ]
+    },
+    {
+      "id": "u64",
+      "sha256": "3588df01b187f32728f05d87036dc448ff243fd17b5c9594637c67e25fd5c964",
+      "indices": [
+        0,
+        0,
+        0,
+        3,
+        51,
+        100,
+        156,
+        356,
+        19431,
+        51556,
+        845018986,
+        146222671
+      ]
+    },
+    {
+      "id": "i64",
+      "sha256": "5db6a92294e8f188daaae2f0b055b893036d70071bdc6ffdb15fcde8e55bfbe5",
+      "indices": [
+        0,
+        1,
+        1,
+        6,
+        187,
+        229,
+        149,
+        997,
+        5032,
+        64485,
+        289724607,
+        1128379147
+      ]
+    },
+    {
+      "id": "u64max",
+      "sha256": "ebb534b26c900b0bddb9f4df0b25588c91eb622eeb0159ec44818a9bf03e6699",
+      "indices": [
+        0,
+        1,
+        1,
+        0,
+        121,
+        153,
+        31,
+        665,
+        11596,
+        26265,
+        75460101,
+        483604157
+      ]
+    },
+    {
+      "id": "i64min",
+      "sha256": "d1183e38e75d7e80bc9bc06f5f4eda88cfafbcdec52ff6da2838557428da6ef2",
+      "indices": [
+        0,
+        0,
+        0,
+        3,
+        174,
+        242,
+        155,
+        754,
+        35364,
+        28402,
+        389856624,
+        2003652645
+      ]
+    },
+    {
+      "id": "uuid",
+      "sha256": "ea414da43c09a49b26b08175733defaed92f14260d5f8c01bdf231a63716b890",
+      "indices": [
+        0,
+        0,
+        2,
+        0,
+        29,
+        144,
+        10,
+        144,
+        35219,
+        47248,
+        206376774,
+        1592856705
+      ]
+    },
+    {
+      "id": "compound",
+      "sha256": "5c74527f74cd1c57bab1edffb2f93657f65592f313a44fda02ccf96fe275e927",
+      "indices": [
+        0,
+        1,
+        1,
+        5,
+        67,
+        39,
+        54,
+        295,
+        34492,
+        59687,
+        717658202,
+        1552887426
+      ]
+    },
+    {
+      "id": "leading BOM",
+      "sha256": "fb9960999dcf996d1bba02d7a397f2daf5c27ec7e40a6fcda2c41ffe4124b8b2",
+      "indices": [
+        0,
+        0,
+        2,
+        5,
+        62,
+        178,
+        164,
+        178,
+        52592,
+        47282,
+        393504227,
+        910221273
+      ]
+    },
+    {
+      "id": "astral",
+      "sha256": "a21ee2e9d7b9b1326c344ced8c71f16f88adacd8aefcefdc4b2a97b27ff409b4",
+      "indices": [
+        0,
+        0,
+        0,
+        1,
+        99,
+        180,
+        88,
+        436,
+        34269,
+        2484,
+        449085134,
+        1664144930
+      ]
+    },
+    {
+      "id": "synthetic-zero",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "indices": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "synthetic-ones",
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "indices": [
+        0,
+        1,
+        0,
+        1,
+        0,
+        255,
+        0,
+        1023,
+        0,
+        65535,
+        65535,
+        255
+      ]
+    },
+    {
+      "id": "synthetic-high-bit",
+      "sha256": "8000000000000000000000000000000000000000000000000000000000000000",
+      "indices": [
+        0,
+        0,
+        2,
+        1,
+        128,
+        0,
+        129,
+        0,
+        32768,
+        0,
+        32768,
+        128
+      ]
+    }
+  ]
+};
+function verify(project, corpus) {
+  const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+  const decode=hex=>Uint8Array.from(hex.match(/../g),h=>parseInt(h,16));
+  const oracle=(bytes,n)=>Number(bytes.reduce((acc,b)=>(acc<<8n)+BigInt(b),0n)%BigInt(n));
+  let goldens=0,comparisons=0,rejected=0;
+  for(const v of corpus.vectors) {
+    const bytes=decode(v.sha256);
+    for(let i=0;i<corpus.counts.length;i++) {
+      const n=corpus.counts[i],actual=project(bytes,n);
+      check(actual===v.indices[i]&&actual===oracle(bytes,n),"golden "+v.id+" "+n);goldens++;
+    }
+  }
+  let state=0x76cfaeb1;
+  const next=()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state};
+  for(let i=0;i<100000;i++){
+    const bytes=Uint8Array.from({length:32},()=>next()>>>24);
+    const n=1+(next()%2147483647);
+    const snapshot=bytes.slice(),a=project(bytes,n);
+    check(a===oracle(bytes,n)&&a>=0&&a<n,"oracle "+i);
+    check(bytes.every((v,j)=>v===snapshot[j]),"mutated digest");comparisons++;
+  }
+  const valid=new Uint8Array(32);
+  for(const [d,n] of [[null,1],[[],1],[new Uint8Array(31),1],[new Uint8Array(33),1],[valid,0],[valid,-1],[valid,2147483648],[valid,1.5],[valid,NaN],[valid,Infinity],[valid,"7"],[valid,7n]]){
+    let caught=false;try{project(d,n)}catch(e){caught=e instanceof RangeError}
+    check(caught,"accepted invalid input");rejected++;
+  }
+  return {goldens,comparisons,rejected};
+}
+console.log(JSON.stringify(verify(shard_index_v1,corpus)));

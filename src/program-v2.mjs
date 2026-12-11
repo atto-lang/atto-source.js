@@ -1107,11 +1107,28 @@ class Parser {
         if(GENERATOR_RESERVED.has(name)||isProtectedPreludeIdentity(name)||name==='Error')
           fail('E_CATCH_BINDING: invalid catch binding',this.peek());
         this.expect('{');const handler=this.statementSequence(['}'],depth+1);this.expect('}');
+        // One literal stdout cleanup per finally region. Reuse the already
+        // capability-checked lexical cleanup node, outside both protected and
+        // handler regions. General cleanup statements remain unsupported.
+        let cleanup=null;
+        if(this.eat('finally')){
+          this.expect('{');
+          if(this.peek().value!=='}'){
+            if(!['stdio . out . write (','process . stdout . write (','stdio . stdout . write ('].includes(this.tokens.slice(this.i,this.i+6).map(t=>t.value).join(' ')))
+              fail('E_FINALLY_PROFILE: expected one literal stdout write',this.peek());
+            this.i+=6;
+            const message=this.peek();
+            if(message.kind!=='localString')fail('E_STDOUT_LITERAL: bounded string literal required',message);
+            this.i++;this.expect(')');this.expect(';');
+            cleanup=message.literal;
+          }
+          this.expect('}');
+        }
         // The expression IR has no explicit fallthrough continuation yet. Never
         // execute a subsequent statement inside the protected catch region.
         if(!this.returnsOnAllPaths(body)||!this.returnsOnAllPaths(handler))
           fail('E_TRY_FALLTHROUGH_UNSUPPORTED: both protected and handler paths must terminate',this.peek());
-        statements.push({kind:'tryCatch',name,body,handler});
+        statements.push({kind:'tryCatch',name,body,handler,cleanup});
       } else if(this.eat('defer')){
         if(depth!==0||!['stdio . out . write (','process . stdout . write ('].includes(this.tokens.slice(this.i,this.i+6).map(t=>t.value).join(' ')))fail('E_STDOUT_PROFILE: only root literal stdout defer supported',this.peek());
         this.i+=6;const message=this.peek();
@@ -1459,7 +1476,10 @@ class Parser {
         if(result===null)fail('RETURN_EXPLICIT_REQUIRED: conditional return needs a fallback');
         result={kind:'conditionalReturn',subject:stmt.subject,selectors:stmt.selectors,fallback:result};
       }
-      else if(stmt.kind==='tryCatch')result={kind:'tryCatch',name:stmt.name,body:this.lowerStatements(stmt.body,null),handler:this.lowerStatements(stmt.handler,null)};
+      else if(stmt.kind==='tryCatch'){
+        result={kind:'tryCatch',name:stmt.name,body:this.lowerStatements(stmt.body,null),handler:this.lowerStatements(stmt.handler,null)};
+        if(stmt.cleanup!==null)result={kind:'rootStdoutDefer',message:stmt.cleanup,body:result};
+      }
       else if(stmt.kind==='ordinaryLoop'){
         if(result===null)fail('RETURN_EXPLICIT_REQUIRED: loop requires continuation');
         result={kind:'ordinaryLoop',condition:stmt.condition,steps:stmt.steps,body:result};
@@ -1521,7 +1541,7 @@ class Parser {
         if(total>MAX_TOKENS)fail('expanded conditional IR node budget exceeded');
       }
       switch(expr.kind){
-        case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'stageArg':break;
+        case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'caughtTypeTest':case 'stageArg':break;
         case 'stageSelf':add(expr.inner);break;
         case 'closedNamedStage':add(expr.input);add(expr.body);break;
         case 'tryCatch':add(expr.body);add(expr.handler);break;
@@ -1960,6 +1980,18 @@ class Parser {
             fail('typed I/O requires capability and suspension lowering; not a numeric shift',token);
           }
         }
+        if(op==='is' && min<=8 && this.tokens[this.i+1]?.value==='type' &&
+           ['ArithmeticOverflowError','DivisionByZeroError'].includes(this.tokens[this.i+2]?.value)){
+          if(left.kind!=='variable')fail('E_CAUGHT_TYPE: expected caught Error binding',token);
+          const errorType=this.tokens[this.i+2].value;
+          if(this.denotationTargets.has(errorType)||this.literalDenotations.has(errorType)||
+             this.patternTypeNames.has(errorType)||this.patternTypeAliases.has(errorType)||
+             this.patternEnums.has(errorType)||this.patternConstants.has(errorType))
+            fail('E_CAUGHT_TYPE: shadowed core arithmetic error',token);
+          this.i+=3;
+          left={kind:'caughtTypeTest',name:left.name,errorType};
+          continue;
+        }
         if (op==='?' && min<=1) {
           this.i++;
           const yes=this.ternaryArm(0);
@@ -2226,6 +2258,7 @@ class Parser {
     if(this.eat('(')) {
       const e=this.expression();this.expect(')'); return e;
     }
+    if(this.eat('switch')) return this.typedSwitchExpression();
     if(this.eat('match')) return this.matchExpression();
     if(this.peek().kind==='int') return {kind:'int',value:this.integer()};
     if(this.peek().kind==='float')return {kind:'float',value:this.tokens[this.i++].value};
@@ -2630,6 +2663,76 @@ class Parser {
     }
     return {kind:'local',name:slot,localType:'int',init:subject,body};
   }
+  // Restricted explicit int-result switch: reuse checked local/if IR.
+  // Only literal scalar labels and literal Boolean guards are admitted.
+  // Guarded labels do not contribute to definite coverage, including true.
+  typedSwitchExpression() {
+    const slot='@typed-switch:'+this.i;
+    this.expect('<');this.expect('int');this.expect('>');
+    const subject=this.expression();this.expect('over');
+    const arms=[],seen=new Set();
+    let domain=null,complete=false;
+    const validBody=stmts=>{
+      const tail=stmts.at(-1);
+      if(!tail||!stmts.slice(0,-1).every(s=>s.kind==='local'&&s.localType==='int'&&
+        !s.writable&&!s.taskWritable&&!s.lexicalLet&&!s.rebind&&!s.bindingTransfer&&
+        !s.transferSet&&!s.literalName))return false;
+      return tail.kind==='return'||(tail.kind==='branch'&&validBody(tail.yes)&&validBody(tail.no));
+    };
+    while(this.peek().value!=='end'){
+      if(this.peek().kind==='eof'||arms.length>=64||complete)
+        fail('E_SWITCH_COVERAGE: switch delimiter, coverage or arm limit',this.peek());
+      let label=null,guard=null;
+      if(this.eat('default')) {
+        if(domain===null)fail('E_SWITCH_COVERAGE: at least one scalar case required',this.peek());
+        complete=true;
+      } else {
+        this.expect('case');
+        const at=this.peek();
+        if(at.kind!=='int'&&!['-','true','false'].includes(at.value))
+          fail('E_SWITCH_LABEL: scalar literal case required',at);
+        label=this.patternLiteral();
+        const kind=typeof label==='boolean'?'bool':'int';
+        if(domain!==null&&kind!==domain)fail('E_SWITCH_LABEL: mixed scalar case domains',at);
+        domain=kind;
+        if(seen.has(label))fail('E_SWITCH_COVERAGE: duplicate or unreachable label',at);
+        if(this.eat('when')){
+          if(this.eat('true'))guard=true;
+          else if(this.eat('false'))guard=false;
+          else fail('E_SWITCH_GUARD: literal Boolean guard required',this.peek());
+        }
+        if(guard===null){
+          seen.add(label);
+          if(domain==='bool'&&seen.size===2)complete=true;
+        }
+      }
+      this.expect('->');
+      const block=this.eat('{');
+      let body;
+      if(block){
+        const stmts=this.statementSequence(['}'],0);this.expect('}');
+        if(!validBody(stmts))fail('E_SWITCH_RESULT: every admitted arm path must return a value',this.peek());
+        body=this.lowerStatements(stmts,null);
+      }else body=this.expression();
+      const name=slot+':result:'+arms.length;
+      body={kind:'local',name,localType:'int',init:body,body:{kind:'variable',name}};
+      arms.push({label,guard,body});
+      if(!this.eat(',')&&!block&&this.peek().value!=='end')
+        fail('expected comma between switch value arms',this.peek());
+    }
+    this.expect('end');
+    if(!complete||domain===null)fail('E_SWITCH_COVERAGE: non-exhaustive typed switch',this.peek());
+    // A final unconditional default or the last missing Boolean literal
+    // is the only admitted terminal. The local evaluates the subject once.
+    let body=arms.at(-1).body;
+    for(let i=arms.length-2;i>=0;i--){
+      const a=arms[i],literal=domain==='bool'?{kind:'bool',value:a.label}:{kind:'int',value:a.label};
+      const condition=a.guard===false?{kind:'bool',value:false}:
+        {kind:'compare',op:'==',left:{kind:'variable',name:slot},right:literal};
+      body={kind:'if',condition,yes:a.body,no:body};
+    }
+    return {kind:'local',name:slot,localType:domain,init:subject,body};
+  }
   matchExpression(injectedSubject=null) {
     // A typed scalar match is a canonical source form, not a new
     // dynamically-dispatched container or unchecked JS pattern primitive.
@@ -2905,7 +3008,7 @@ function resolveProgram(parsed, indexLocals) {
       case 'trapOptionCapture':return 'trapOptionResult';
       case 'trapMethod':return expr.name==='unwrap'?'int':'bool';
       case 'trapOptionMethod':return expr.name==='unwrap'?'option<int>':'bool';
-      case 'bool':case 'not':case 'compare':case 'boolCompare':case 'stringCompare':case 'numericCompare':case 'symbolCompare':return 'bool';
+      case 'caughtTypeTest':case 'bool':case 'not':case 'compare':case 'boolCompare':case 'stringCompare':case 'numericCompare':case 'symbolCompare':return 'bool';
       case 'symbol':return 'symbol';
       case 'string':case 'stringCapture':return 'string';
       case 'boolCapture':return 'bool';
@@ -3114,6 +3217,14 @@ function resolveProgram(parsed, indexLocals) {
           fail('E_EFFECT_PROFILE: explicit result type and unshadowed core Error required');
         return expr;
       case 'int':case 'float':case 'bool':case 'string':case 'symbol':return expr;
+      case 'caughtTypeTest':{
+        const binding=bindings.findLast(b=>b.name===expr.name);
+        const type=expr.errorType;
+        if(binding?.type!=='caughtError'||owner.params.includes(type)||bindings.some(b=>b.name===type)||
+           classByName.has(type)||modules.includes(type)||[...functions,...generators].some(f=>f.name===type))
+          fail('E_CAUGHT_TYPE: scoped catch and unshadowed core arithmetic error required');
+        return {kind:'caughtTypeTest',slot:binding.slot,errorType:type};
+      }
       case 'intTypeTest': {
         const inner=resolve(expr.inner,owner,depth+1,bindings);
         if(resolvedType(inner,owner)!=='int')fail('int type test requires statically proven int in program-v2');
@@ -3645,6 +3756,11 @@ function emitProgram(program) {
     if(depth > MAX_DEPTH) fail('codegen depth exceeded');
     switch(expr.kind) {
       case 'tryCatch':return '(()=>{try{return '+emitExpr(expr.body,depth+1)+';}catch(_v'+expr.slot+'){if(!_isOrdinaryGuest(_v'+expr.slot+'))throw _v'+expr.slot+';return '+emitExpr(expr.handler,depth+1)+';}})()';
+      case 'caughtTypeTest':{
+        const error='_v'+expr.slot;
+        const code=expr.errorType==='ArithmeticOverflowError'?'integer_overflow':'division_by_zero';
+        return '(_arithmeticBrand.has('+error+')&&'+error+'.code==='+JSON.stringify(code)+')';
+      }
       case 'rethrow':return '(()=>{throw _v'+expr.slot+';})()';
       case 'throwError':return '(()=>{throw _checkGuestError('+emitExpr(expr.value,depth+1)+');})()';
       case 'guestEffect':return '_guestEffect('+JSON.stringify(expr.effect)+','+JSON.stringify(expr.message)+')';
