@@ -1,3 +1,5 @@
+import {schemaBodyFromTokens,canonicalBodyIR} from "./schema-body-v1.mjs";
+import {schemaHeaderFromTokens} from "./schema-header-resolution-v1.mjs";
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
 import {createScalarIR, validateScalarIR, UnresolvedScalarName} from './scalar-ir.mjs';
@@ -45,6 +47,23 @@ function validateSourceText(src) {
   }
   if (new TextEncoder().encode(src).byteLength > MAX_BYTES)
     throw new CompileError('invalid or oversized source');
+}
+/** Bounded metadata-only header inspection; does not compile a schema program. */
+export function inspectSchemaHeader(source) {
+  if(typeof source!=="string"||!source.length||source.length>4096||!/^[A-Za-z0-9_, \t\r\n]+$/.test(source))
+    throw new CompileError("E_SCHEMA_HEADER: unsupported header source");
+  return schemaHeaderFromTokens(lex(source).tokens);
+}
+/** Proposed restricted native schema metadata export, not ordinary guest compilation. */
+export function inspectSchemaBody(source, identity) {
+  if(typeof source!=="string"||source.length>32768||!/^[A-Za-z0-9_,; \t\r\n]+$/.test(source))
+    throw new CompileError("E_SCHEMA_BODY: unsupported body source");
+  const tokens=lex(source).tokens;
+  // This preview preserves wire names exactly; do not admit lexer-normalized aliases.
+  for(const t of tokens)if(t.kind==="id"&&source.slice(t.offset,t.offset+t.value.length)!==t.value)
+    throw new CompileError("E_SCHEMA_BODY: normalized identifier not representable");
+  const ir=schemaBodyFromTokens(tokens,identity);
+  return {ir,canonical:canonicalBodyIR(ir)};
 }
 function lex(src, allowLambdaPairs = false) {
   validateSourceText(src);
