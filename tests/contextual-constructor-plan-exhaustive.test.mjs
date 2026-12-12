@@ -51,3 +51,39 @@ test('sparse or invalid metadata never silently hides alongside a valid construc
   assert.deepEqual(planContextualMake({fields,ctors:[valid,legitimateNonBijective]},fields),{id:'_c0',order:[0,1]});
   assert.throws(()=>planContextualMake({fields,ctors:[valid,{...legitimateNonBijective,id:valid.id}]},fields),/E_ATTACHED_STRUCT/);
 });
+
+// Exhaust all binary nominal-type assignments and both constructor and source
+// field orders through four fields. Nominal labels are opaque to the planner.
+// The independent oracle projects named inputs into formal-slot order.
+test('nominal identity and overload order are invariant under bounded permutations',()=>{
+  const perm=a=>a.length?a.flatMap((x,i)=>perm(a.filter((_,j)=>i!==j)).map(p=>[x,...p])):[[]];
+  let selected=0,ambiguous=0,ineligible=0,wrongNominal=0;
+  for(let n=0;n<=4;n++){
+    const indexes=Array.from({length:n},(_,i)=>i);
+    for(let mask=0;mask<(1<<n);mask++){
+      const fields=indexes.map(i=>({name:'f'+i,type:(mask&(1<<i))?'OwnerB':'OwnerA'}));
+      for(const slots of perm(indexes)){
+        const formals=indexes.map(slot=>({type:fields[slots.indexOf(slot)].type}));
+        const valid={id:'valid',formals,fieldParams:slots};
+        const duplicate={...valid,id:'duplicate'};
+        for(const order of perm(indexes)){
+          const entries=order.map(i=>fields[i]);
+          const expected={id:'valid',order:indexes.map(slot=>entries.findIndex(e=>e.name===fields[slots.indexOf(slot)].name))};
+          assert.deepEqual(planContextualMake({fields,ctors:[valid]},entries),expected);selected++;
+          for(const ctors of [[valid,duplicate],[duplicate,valid]]){
+            assert.throws(()=>planContextualMake({fields,ctors},entries),/missing or ambiguous fieldwise constructor/);ambiguous++;
+          }
+          if(n===0)continue;
+          const flip=t=>t==='OwnerA'?'OwnerB':'OwnerA';
+          const other={...valid,id:'other',formals:formals.map((f,i)=>i===0?{type:flip(f.type)}:f)};
+          for(const ctors of [[valid,other],[other,valid]]){
+            assert.deepEqual(planContextualMake({fields,ctors},entries),expected);ineligible++;
+          }
+          const wrong=entries.map((e,i)=>i===0?{...e,type:flip(e.type)}:e);
+          assert.throws(()=>planContextualMake({fields,ctors:[valid]},wrong),/invalid contextual field initializer/);wrongNominal++;
+        }
+      }
+    }
+  }
+  assert.deepEqual({selected,ambiguous,ineligible,wrongNominal},{selected:9523,ambiguous:19046,ineligible:19044,wrongNominal:9522});
+});

@@ -27,6 +27,8 @@ jobs:
           node tests/multi-pool-reservation-ledger-v1.mjs < "$RUNNER_TEMP/cases" > "$RUNNER_TEMP/actual"
           cmp "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
           node tests/multi-pool-retirement-boundary.mjs src/multi-pool-reservation-ledger-v1.mjs
-          timeout 60s node tests/multi-pool-stale-successor.mjs | tee "$RUNNER_TEMP/stale-successor"
-          echo 'MULTIPOOL_STALE_SUCCESSOR_PASS rounds=128' | diff - "$RUNNER_TEMP/stale-successor"
+          test "$(git hash-object tests/multi-pool-stale-successor.mjs)" = '78278d16a2876bcb34bb5b23f438820d79058522'
+          actual="$(timeout 60s node tests/multi-pool-stale-successor.mjs)"
+          printf '%s\n' "$actual"
+          test "$actual" = 'MULTIPOOL_STALE_SUCCESSOR_PASS rounds=128'
           echo MULTIPOOL_JS_PASS histories=164100 transitions=664600
