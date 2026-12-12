@@ -11,5 +11,6 @@ test("actual compiler lexer and scalar IR export preview",()=>{
   assert.throws(()=>inspectSchemaBody(source+" end",identity));
   assert.throws(()=>inspectSchemaBody(source.replace("i64 age","i64 age = 1"),identity));
   assert.throws(()=>inspectSchemaBody(source.replace("i64 age","i64 age; i64 age"),identity));
+  assert.throws(()=>inspectSchemaBody("define schema user as i64 susp; end",{object_id:"u",object_name:"user",fields:[{id:"a",name:"suspends"}]}));
   assert.throws(()=>compile(source));
 });
