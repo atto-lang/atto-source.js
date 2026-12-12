@@ -116,3 +116,19 @@ test('maximum family with a reader method executes both declaration orders and u
    assert.throws(()=>compileAttachedStruct(src,options),/E_ATTACHED_STRUCT/);
  }
 });
+
+test('maximum delegation family validates interior entry and rejects the complete cycle',async()=>{
+ const signature=i=>Array.from({length:6},(_,j)=>(i&(1<<j)?'bool':'int')+' p'+j).join(',');
+ const args=i=>Array.from({length:6},(_,j)=>i&(1<<j)?'true':'42').join(',');
+ const members=Array.from({length:63},(_,i)=>'constructor('+signature(i)+'){'+(i===0?'self.x=p0;':'constructor('+args(i-1)+');')+'}');
+ const reverse=[...members].reverse().join(' ');
+ const guest=await load(compileAttachedStruct(source(reverse,'let p=make Cell('+args(31)+');return p.read();'),options));
+ assert.equal(guest.main(),42n);
+ const cycle=[...members];cycle[0]='constructor('+signature(0)+'){constructor('+args(62)+');}';
+ for(const order of [cycle,[...cycle].reverse()]){
+  assert.throws(()=>compileAttachedStruct(source(order.join(' '),'let p=Cell('+args(0)+');return p.read();'),options),/constructor delegation cycle/);
+ }
+ // All 63 nodes, not just the selected constructor, must be certified.
+ const unused=[...members];unused[62]='constructor('+signature(62)+'){constructor('+args(62)+');}';
+ assert.throws(()=>compileAttachedStruct(source(unused.join(' '),'let p=Cell('+args(0)+');return p.read();'),options),/constructor delegation cycle/);
+});
