@@ -1,5 +1,6 @@
 import {Worker} from 'node:worker_threads';
 import {splitRows} from './parallel-partition.mjs';
+import {joinReductionWorker} from './fixed-tree-worker-join.node.mjs';
 
 // Host-only Node implementation. Input must remain stable during snapshot.
 // Workers are bounded and joined at each level; no worker may publish a
@@ -23,14 +24,7 @@ export async function fixedTreeSumNode(values, workers = 1) {
         const child = new Worker(new URL('./fixed-tree-f64-worker.node.mjs', import.meta.url), {
           workerData: {input: level.buffer, output: next.buffer, begin: Number(begin), end: Number(end)}
         });
-        jobs.push(new Promise((resolve, reject) => {
-          let failure;
-          child.once('error', err => { failure = err; });
-          child.once('exit', code => {
-            if (failure || code !== 0) reject(failure || new Error(`reduction worker exited ${code}`));
-            else resolve();
-          });
-        }));
+        jobs.push(joinReductionWorker(child, Number(begin), Number(end)));
       }
     } catch (err) { launchError = err; }
     const results = await Promise.allSettled(jobs);

@@ -1,7 +1,7 @@
-import {isMainThread, workerData} from 'node:worker_threads';
+import {isMainThread, parentPort, workerData} from 'node:worker_threads';
 
-// Fixed private worker entry. No messages, dynamic code or exposed output
-// before the parent observes successful exit.
+// Fixed private worker entry. Report completion only after all writes.
+// The parent waits for both the receipt and successful exit.
 if (isMainThread) throw new Error('reduction worker requires worker thread');
 const {input, output, begin, end} = workerData;
 if (!(input instanceof SharedArrayBuffer) || !(output instanceof SharedArrayBuffer) || input === output ||
@@ -12,3 +12,4 @@ if (!(input instanceof SharedArrayBuffer) || !(output instanceof SharedArrayBuff
 }
 const source = new Float64Array(input), target = new Float64Array(output);
 for (let i = begin; i < end; i++) target[i] = source[2*i] + source[2*i+1];
+parentPort.postMessage({kind: 'range-complete', begin, end});
