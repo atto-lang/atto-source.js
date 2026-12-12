@@ -1,17 +1,31 @@
 // Restricted sql<> unit decoder; no SQL checking or general AttoLang parsing.
+import {createHash} from 'node:crypto';
 import {CheckedSourceOccurrence} from './checked-source-occurrence.node.mjs';
 const space=c=>c===' '||c==='\t'||c==='\r'||c==='\n';
 export function collectSqlLiteralUnit(pkg,path,source) {
+  return collect(pkg,path,source,false);
+}
+export function collectNamedSqlLiteralUnit(pkg,path,source) {
+  return collect(pkg,path,source,true);
+}
+export function namedSqlOptions(schema,trim) {
+  if(typeof schema!=='string'||!(/^[a-z_][a-z0-9_]{0,127}(?![\s\S])/.test(schema))||typeof trim!=='boolean')throw new TypeError('options');
+  return createHash('sha256').update('atto.sql.named-schema-options.v1\n'+schema+'\n'+Number(trim)+'\n','ascii').digest('hex');
+}
+function collect(pkg,path,source,named) {
   if(!(source instanceof Uint8Array)||source.byteLength>65536)throw new TypeError('source budget');
   const bytes=Buffer.from(source), text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
   const snapshot=new CheckedSourceOccurrence(pkg,path,bytes), literals=[];
+  const header=/sql<[ \t\r\n]*schema[ \t\r\n]*=[ \t\r\n]*([a-z_][a-z0-9_]{0,127})[ \t\r\n]*(?:,[ \t\r\n]*trim[ \t\r\n]*=[ \t\r\n]*(true|false)[ \t\r\n]*)?>/y;
   let cursor=0,offset=0;
   while(cursor<text.length) {
     let start=cursor;while(start<text.length&&space(text[start]))start++;
     offset+=start-cursor;
     if(start===text.length)break;
-    if(literals.length>=4096||!text.startsWith('sql<>',start))throw new TypeError('expected sql<> literal');
-    let at=start+5,pipes=0;
+    if(literals.length>=4096)throw new TypeError('census');
+    let at=start+5,pipes=0,schema,trim;
+    if(named){header.lastIndex=start;const match=header.exec(text);if(!match)throw new TypeError('schema header');schema=match[1];trim=match[2]==='true';at=header.lastIndex;}
+    else if(!text.startsWith('sql<>',start))throw new TypeError('expected sql<> literal');
     while(text[at]==='|'){at++;pipes++;}
     if(pipes>32)throw new TypeError('fence limit');
     const quote=text[at++];
@@ -27,9 +41,11 @@ export function collectSqlLiteralUnit(pkg,path,source) {
     }
     if(end<0)throw new TypeError('unterminated literal');
     const endByte=offset+Buffer.byteLength(text.slice(start,end));
-    literals.push({start:offset,end:endByte,payload});cursor=end;offset=endByte;
+    literals.push({start:offset,end:endByte,payload,schema,trim});cursor=end;offset=endByte;
     while(cursor<text.length&&space(text[cursor])){cursor++;offset++;}
     if(text[cursor]!==';')throw new TypeError('semicolon');cursor++;offset++;
   }
-  return snapshot.census(literals);
+  const result=snapshot.census(literals);
+  if(!named)return result;
+  return result.map((item,i)=>{const {schema,trim}=literals[i];return {...item,schema,trim,options:namedSqlOptions(schema,trim),payload:trim?item.payload.replace(/^[ \t\r\n]+|[ \t\r\n]+(?![\s\S])/g,''):item.payload};});
 }
