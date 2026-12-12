@@ -3,27 +3,18 @@ set -euo pipefail
 cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-python3 -I - <<'PY'
-from pathlib import Path
-import subprocess
-s=Path('pair.smt2').read_text()
-def replay(src):
-    r=subprocess.run(['z3','-in','-smt2'],input=src,text=True,capture_output=True,check=True,timeout=60)
-    out=r.stdout.splitlines()
-    if r.stderr or len(out)!=8 or any(x not in ('sat','unsat') for x in out): raise RuntimeError((out,r.stderr))
-    return out
-expected=['sat']+['unsat']*5+['sat']*2
-out=replay(s)
-if out!=expected: raise RuntimeError(out)
-print('\n'.join(out))
-for name,old,new,index in [
- ('narrow-first','(bvadd ((_ sign_extend 32) p) ((_ sign_extend 32) q))','((_ sign_extend 32) (bvadd p q))',1),
- ('unsigned-first','(bvadd ((_ sign_extend 32) p) ((_ sign_extend 32) q))','(bvadd ((_ zero_extend 32) p) ((_ sign_extend 32) q))',1),
-]:
-    # The exact wide definition occurs once, the commuted expression differs.
-    if s.count(old)!=1 or replay(s.replace(old,new,1))[index]!='sat': raise RuntimeError(name)
-    print('NEON_MODEL_MUTANT_DETECTED '+name)
-PY
+proof_work=$(mktemp -d)
+trap 'rm -rf "$proof_work"' EXIT
+(
+    cd ../..
+    rustc --edition=2021 -D warnings --test formal/replay_abstract_model_suite.rs -o "$proof_work/model-tests"
+    "$proof_work/model-tests"
+    for opt in 0 3; do
+        rustc --edition=2021 -D warnings -C opt-level="$opt" formal/replay_abstract_model_suite.rs -o "$proof_work/model-replay"
+        "$proof_work/model-replay" q15_neon
+    done
+)
+rm -rf "$proof_work"
 cc=aarch64-linux-gnu-gcc
 for opt in 0 2; do
     "$cc" -std=c11 -march=armv8-a+simd -Wall -Wextra -Werror -static -O"$opt" reference.c -o "$work/ref"

@@ -3,30 +3,18 @@ set -euo pipefail
 cd "$(dirname "$0")"
 test "$(git hash-object finish.smt2)" = 39567e3fc1f4ef88e1a2720d7700c4236c424d45
 test "$(git hash-object reference.c)" = 9dbb88adaa4b40fac2186b5226635ff66f99205b
-python3 -I - <<'PY'
-from pathlib import Path
-import subprocess
-s=Path('finish.smt2').read_text()
-def replay(src):
-    r=subprocess.run(['z3','-in','-smt2'],input=src,text=True,capture_output=True,check=True,timeout=60)
-    out=r.stdout.splitlines()
-    if r.stderr or len(out)!=10 or any(x not in ('sat','unsat') for x in out):
-        raise RuntimeError((out,r.stderr))
-    return out
-expected=['sat']+['unsat']*5+['sat']*4
-out=replay(s)
-if out!=expected: raise RuntimeError(out)
-print('\n'.join(out))
-for tag,old,new,index in [
- ('no-bias','(ite (bvslt s zero) (bvadd s bias) s)','s',1),
- ('bias-plus-one','(bvadd s bias)','(bvadd s divisor)',1),
- ('logical-shift','(bvashr adjusted (_ bv15 64))','(bvlshr adjusted (_ bv15 64))',1),
- ('no-clamp','(clamp shifted)','shifted',3),
-]:
-    if s.count(old)!=1 or expected[index]!='unsat': raise RuntimeError(tag)
-    if replay(s.replace(old,new,1))[index]!='sat': raise RuntimeError('surviving '+tag)
-    print('MACHINE_FINISH_MODEL_MUTANT_DETECTED '+tag)
-PY
+proof_work=$(mktemp -d)
+trap 'rm -rf "$proof_work"' EXIT
+(
+    cd ../..
+    rustc --edition=2021 -D warnings --test formal/replay_abstract_model_suite.rs -o "$proof_work/model-tests"
+    "$proof_work/model-tests"
+    for opt in 0 3; do
+        rustc --edition=2021 -D warnings -C opt-level="$opt" formal/replay_abstract_model_suite.rs -o "$proof_work/model-replay"
+        "$proof_work/model-replay" q15_finish
+    done
+)
+rm -rf "$proof_work"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 for cc in gcc clang; do

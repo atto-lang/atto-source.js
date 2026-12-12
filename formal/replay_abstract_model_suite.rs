@@ -1,4 +1,4 @@
-//! Shared, fail-closed replay for nineteen unchanged abstract conformance models.
+//! Shared, fail-closed replay for twenty-two unchanged abstract conformance models.
 use std::{fs, io::Write, process::{Command, Stdio}};
 struct Mutation { name: &'static str, old: &'static str, new: &'static str, queries: &'static [usize] }
 struct Spec { key: &'static str, model: &'static str, hash: &'static str, expected: &'static [&'static str], first_only: bool, mutations: &'static [Mutation] }
@@ -101,6 +101,19 @@ const SPECS: &[Spec] = &[
         Mutation { name: "no-adjustment", old: "(ite (bvslt r zero) (ite (bvsgt d zero) (bvadd r d) (bvsub r d)) r)", new: "r", queries: &[1] },
         Mutation { name: "always-add", old: "(ite (bvslt r zero) (ite (bvsgt d zero) (bvadd r d) (bvsub r d)) r)", new: "(ite (bvslt r zero) (bvadd r d) r)", queries: &[1] },
         Mutation { name: "adjust-positive", old: "(ite (bvslt r zero) (ite (bvsgt d zero) (bvadd r d) (bvsub r d)) r)", new: "(bvadd r ((_ extract 63 0) mag))", queries: &[3] }] },
+    Spec { key: "q15_partition", model: "formal/q15-partition/partition-address.smt2", hash: "51b7d2125c61c1b476593eb2417a8295201ae709", expected: &["sat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat", "sat", "sat"], first_only: false, mutations: &[
+        Mutation { name: "drop-disjointness", old: "(or (<= (+ a bytes) b) (<= (+ b bytes) a))", new: "true", queries: &[4] },
+        Mutation { name: "partial-vector-load", old: "(<= (+ (* 8 v) 8) n)", new: "(< (* 8 v) n)", queries: &[3] },
+        Mutation { name: "inclusive-left-partition", old: "(and (<= 0 i) (< i k)) (and (<= k i) (< i n))", new: "(and (<= 0 i) (<= i k)) (and (<= k i) (< i n))", queries: &[5] },
+        Mutation { name: "drop-end-capacity", old: "(<= (+ a bytes) bound)", new: "(< a bound)", queries: &[2] }] },
+    Spec { key: "q15_finish", model: "formal/q15-machine-finish/finish.smt2", hash: "39567e3fc1f4ef88e1a2720d7700c4236c424d45", expected: &["sat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat", "sat"], first_only: false, mutations: &[
+        Mutation { name: "no-bias", old: "(ite (bvslt s zero) (bvadd s bias) s)", new: "s", queries: &[2] },
+        Mutation { name: "bias-plus-one", old: "(bvadd s bias)", new: "(bvadd s divisor)", queries: &[2] },
+        Mutation { name: "logical-shift", old: "(bvashr adjusted (_ bv15 64))", new: "(bvlshr adjusted (_ bv15 64))", queries: &[2] },
+        Mutation { name: "no-clamp", old: "(clamp shifted)", new: "shifted", queries: &[4] }] },
+    Spec { key: "q15_neon", model: "formal/q15-neon/pair.smt2", hash: "3ab9a93231bd6b4512e663b83f3f5300ba9d46d9", expected: &["sat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat"], first_only: false, mutations: &[
+        Mutation { name: "narrow-first", old: "(bvadd ((_ sign_extend 32) p) ((_ sign_extend 32) q))", new: "((_ sign_extend 32) (bvadd p q))", queries: &[2] },
+        Mutation { name: "unsigned-first", old: "(bvadd ((_ sign_extend 32) p) ((_ sign_extend 32) q))", new: "(bvadd ((_ zero_extend 32) p) ((_ sign_extend 32) q))", queries: &[2] }] },
 ];
 fn rows<'a>(out: &'a [u8], err: &[u8], ok: bool) -> Result<Vec<&'a str>, &'static str> {
     if !ok || !err.is_empty() { return Err("solver exit or diagnostics"); }
@@ -179,8 +192,8 @@ mod tests {
         assert!(change("a","","b",false).is_err());
     }
     #[test] fn census() {
-        assert_eq!(SPECS.len(),19);
-        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),93);
+        assert_eq!(SPECS.len(),22);
+        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),103);
         for s in SPECS { for m in s.mutations { for &n in m.queries { assert_eq!(s.expected[n-1],"unsat"); } } }
     }
 }
