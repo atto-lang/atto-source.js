@@ -17,7 +17,9 @@ export function createWorkerControlLoop({
     throw new TypeError('invalid control-loop configuration');
   }
 
-  const owners = new Map(), epochs = new Map(), waiting = new Map(), ticketEntries = new WeakMap();
+  const owners = new Map(), epochs = new Map(), waiting = new Map(), ticketIds = new WeakMap();
+  // Stale tickets retain only a primitive id; waiting owns callback records.
+  // Ids never repeat within a loop, including after cancellation or retirement.
   const ready = [], control = [], ordinaryControl = [], settled = [];
   let ordinaryBurst = 0;
   // Physical credits survive every park/resume until logical unwind quiesces.
@@ -262,14 +264,14 @@ export function createWorkerControlLoop({
       const ticket = Object.freeze({owner, epoch, id});
       const entry = {id, owner, epoch, resume, phase: 'waiting', value: undefined};
       waiting.set(id, entry);
-      ticketEntries.set(ticket, entry);
+      ticketIds.set(ticket, id);
       return ticket;
     },
     // Host-only ticket *object identity* prevents accidental cross-owner
     // completion. Serialized worker frames need a separate authenticated ABI.
     complete(ticket, value) {
       if (closed || !ticket || typeof ticket !== 'object') return false;
-      const entry = ticketEntries.get(ticket);
+      const entry = waiting.get(ticketIds.get(ticket));
       if (!entry || waiting.get(entry.id) !== entry || entry.phase !== 'waiting' ||
           !active(entry.owner, entry.epoch)) return false;
       if (ready.length >= maxReady || settled.length) {
@@ -285,7 +287,7 @@ export function createWorkerControlLoop({
     },
     cancel(ticket) {
       if (!ticket || typeof ticket !== 'object') return false;
-      const entry = ticketEntries.get(ticket);
+      const entry = waiting.get(ticketIds.get(ticket));
       if (!entry || waiting.get(entry.id) !== entry) return false;
       waiting.delete(entry.id);
       if (entry.phase === 'staged') {
