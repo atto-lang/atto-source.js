@@ -35,6 +35,18 @@ export function publishCheckedStrings(destination, census) {
 export function publishDescribedStrings(destination,census) {
   publish(destination,build(census,true));
 }
+function buildSourceBound(census,source) {
+  if(!digest(source))throw new TypeError('source digest');
+  const {files,manifest}=build(census,true);
+  const value=JSON.parse(manifest);
+  return {files,manifest:JSON.stringify({entries:value.entries,source,version:3})+'\n'};
+}
+export function publishSourceBoundStrings(destination,census,source) {
+  publish(destination,buildSourceBound(census,source));
+}
+export function matchesSourceBoundStrings(destination,census,source) {
+  return matches(destination,buildSourceBound(census,source));
+}
 function publish(destination,{files,manifest}) {
   mkdirSync(destination,{mode:0o700});
   for (const [file,data] of files) writeFileSync(join(destination,file),data,{flag:'wx',mode:0o600});
