@@ -43,7 +43,7 @@ jobs:
         run: |
           node --version
           node --test tests/wasm-i64-kernel-v1.test.mjs
-          node --jitless --expose-wasm --test tests/wasm-i64-kernel-v1.test.mjs
+          node --liftoff-only --test tests/wasm-i64-kernel-v1.test.mjs
       - name: Replay full-width signed overflow proof and mutation controls
         run: |
           set -eu
