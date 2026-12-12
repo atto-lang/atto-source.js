@@ -1,4 +1,4 @@
-//! Shared, fail-closed replay for five unchanged abstract conformance models.
+//! Shared, fail-closed replay for nineteen unchanged abstract conformance models.
 use std::{fs, io::Write, process::{Command, Stdio}};
 struct Mutation { name: &'static str, old: &'static str, new: &'static str, queries: &'static [usize] }
 struct Spec { key: &'static str, model: &'static str, hash: &'static str, expected: &'static [&'static str], first_only: bool, mutations: &'static [Mutation] }
@@ -88,6 +88,19 @@ const SPECS: &[Spec] = &[
         Mutation { name: "reserve_exhausted", old: "(and (not a) (distinct g maxgen))", new: "(not a)", queries: &[11] },
         Mutation { name: "retain_active", old: "(and a (not ok))", new: "a", queries: &[12] }] },
     Spec { key: "cas_rank", model: "formal/CheckedAtomicCasRetryRank.smt2", hash: "f9e89e68e880e733286223dc9cef0bdce5be5107", expected: &["rank_positive", "unsat", "preserves_nonnegative_budgets", "unsat", "all_admitted_steps_decrease_rank", "unsat", "strong_retry_requires_interference", "unsat", "zero_budgets_deny_retry", "unsat", "terminal_does_not_consume_budget", "unsat", "strong_has_no_spurious_budget_after_retry", "unsat", "retry_budget_bound_induction", "unsat", "interference_retry_feasible", "sat", "weak_spurious_retry_feasible", "sat", "mutation_free_retry_breaks_ranking", "sat", "mutation_budget_underflow", "sat", "unbounded_interference_not_ruled_out", "sat"], first_only: false, mutations: &[] },
+    Spec { key: "exceptional_ssa", model: "verification/exceptional-ssa/exceptional_ssa.smt2", hash: "dc46c18f7de14e9ca670a749dd01e0b3aca950c9", expected: &["unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat", "sat"], first_only: false, mutations: &[
+        Mutation { name: "ignore-fault", old: "(and running (not fault))", new: "running", queries: &[1] },
+        Mutation { name: "ignore-running", old: "(and running (not fault))", new: "(not fault)", queries: &[1] },
+        Mutation { name: "always-normal-value", old: "(ite normal v2 fallback)", new: "v2", queries: &[4] },
+        Mutation { name: "earlier-ssa-value", old: "(ite normal v2 fallback)", new: "(ite normal v0 fallback)", queries: &[6] }] },
+    Spec { key: "integer_norm", model: "formal/NamedIntegerNormalization.smt2", hash: "ae8b4b17414d1592501e8493c68a764a320ef004", expected: &["unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat"], first_only: false, mutations: &[
+        Mutation { name: "no-adjustment", old: "(ite (< r 0) (ite (> d 0) (+ r d) (- r d)) r)", new: "r", queries: &[1] },
+        Mutation { name: "always-add", old: "(ite (< r 0) (ite (> d 0) (+ r d) (- r d)) r)", new: "(ite (< r 0) (+ r d) r)", queries: &[1] },
+        Mutation { name: "adjust-positive", old: "(ite (< r 0) (ite (> d 0) (+ r d) (- r d)) r)", new: "(+ r mag)", queries: &[4] }] },
+    Spec { key: "integer_norm_bv", model: "formal/NamedIntegerNormalizationBV.smt2", hash: "b0be94e45b7e552e857744b63890ab810fee1ada", expected: &["unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat"], first_only: false, mutations: &[
+        Mutation { name: "no-adjustment", old: "(ite (bvslt r zero) (ite (bvsgt d zero) (bvadd r d) (bvsub r d)) r)", new: "r", queries: &[1] },
+        Mutation { name: "always-add", old: "(ite (bvslt r zero) (ite (bvsgt d zero) (bvadd r d) (bvsub r d)) r)", new: "(ite (bvslt r zero) (bvadd r d) r)", queries: &[1] },
+        Mutation { name: "adjust-positive", old: "(ite (bvslt r zero) (ite (bvsgt d zero) (bvadd r d) (bvsub r d)) r)", new: "(bvadd r ((_ extract 63 0) mag))", queries: &[3] }] },
 ];
 fn rows<'a>(out: &'a [u8], err: &[u8], ok: bool) -> Result<Vec<&'a str>, &'static str> {
     if !ok || !err.is_empty() { return Err("solver exit or diagnostics"); }
@@ -166,8 +179,8 @@ mod tests {
         assert!(change("a","","b",false).is_err());
     }
     #[test] fn census() {
-        assert_eq!(SPECS.len(),16);
-        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),83);
+        assert_eq!(SPECS.len(),19);
+        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),93);
         for s in SPECS { for m in s.mutations { for &n in m.queries { assert_eq!(s.expected[n-1],"unsat"); } } }
     }
 }
