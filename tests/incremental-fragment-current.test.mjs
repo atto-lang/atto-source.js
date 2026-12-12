@@ -41,10 +41,29 @@ test('revalidation, resolved call identity and profile boundaries prevent stale 
  assert.throws(()=>s.build(src,{metered:'yes'}),/invalid incremental options/);
  assert.throws(()=>s.buildConsumer(src,p,{cold:'yes'}),/invalid incremental options/);
 });
-test('resolved call target changes invalidate caller fragment',async()=>{
+test('declaration reorder relocates all validated function slots',async()=>{
  const s=new IncrementalSession();
  const a='fnc a():int{return 10;} fnc b():int{return 20;} pub fnc main():int{return a();}';
  const b='fnc b():int{return 20;} fnc a():int{return 10;} pub fnc main():int{return a();}';
  s.build(a);const r=s.build(b);
- assert.equal(r.emitted,3);assert.equal(r.code,compile(b));assert.equal((await load(r.code)).main(),10n);
+ assert.deepEqual([r.emitted,r.reused],[0,3]);assert.equal(r.code,compile(b));assert.equal((await load(r.code)).main(),10n);
+});
+
+test('all permutations, nested repeated calls, rebinding and insertion reuse templates',async()=>{
+ const decls=['fnc a():int{return 10;}','fnc b():int{return 20;}','fnc add(int x,int y):int{return x+y;}','pub fnc main():int{return add(a(),add(b(),a()));}'];
+ const src=decls.join(' '),s=new IncrementalSession();s.build(src);
+ function* permutations(xs){if(!xs.length){yield [];return;}for(let i=0;i<xs.length;i++)for(const rest of permutations(xs.filter((_,j)=>i!==j)))yield [xs[i],...rest];}
+ let count=0;
+ for(const p of permutations(decls)){
+   const source=p.join(' '),r=s.build(source);
+   assert.deepEqual([r.emitted,r.reused],[0,4]);assert.equal(r.code,compile(source));
+   assert.equal((await load(r.code)).main(),40n);count++;
+ }
+ assert.equal(count,24);
+ const rebound=src.replace('add(b(),a())','add(a(),a())'),r=s.build(rebound);
+ assert.deepEqual([r.emitted,r.reused],[0,4]);assert.equal(r.code,compile(rebound));assert.equal((await load(r.code)).main(),30n);
+ const inserted='fnc z():int{return 99;} '+rebound,added=s.build(inserted);
+ assert.deepEqual([added.emitted,added.reused],[1,4]);assert.equal(added.code,compile(inserted));assert.equal((await load(added.code)).main(),30n);
+ const metered=s.build(inserted,{metered:true});
+ assert.deepEqual([metered.emitted,metered.reused],[5,0]);assert.equal(metered.code,compileUntrusted(inserted));
 });
