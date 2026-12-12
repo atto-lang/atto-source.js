@@ -4,7 +4,8 @@ import {constants} from 'node:fs';
 import {basename, dirname, join, resolve, isAbsolute} from 'node:path';
 import {randomBytes,createHash} from 'node:crypto';
 import {TextDecoder} from 'node:util';
-import {compile, check, compileUntrusted} from '../src/compiler.mjs';
+import {ProgramIRError} from '../src/program-ir-v2.mjs';
+import {compile, check, compileUntrusted, checkPortableUnresolvedName} from '../src/compiler.mjs';
 import {compileCountedReadyV1} from '../src/counted-select-ready-compiler.mjs';
 import {staticFactsV0} from '../src/static-facts-v0.node.mjs';
 import {compileProgramV2, checkProgramV2, compileAttoScalarV1, checkAttoScalarV1} from '../src/program-v2.mjs';
@@ -66,7 +67,46 @@ async function readSource(path, {rejectBom = false} = {}) {
 let temp=null;
 try {
   const rawArgs=process.argv.slice(2);
-  if(rawArgs.includes('--venv-compiler-facts-v1')) {
+  if(rawArgs[0]==='--permission-check=runtime') {
+    // Exact check-only transport into the already admitted canonical scalar profile.
+    // No guest execution, output files, or scope/mode overrides.
+    process.exitCode=2;
+    if(rawArgs.length!==3||rawArgs[1]!=='--check'||rawArgs[2].startsWith('-')||!rawArgs[2].endsWith('.atto')){
+      console.error('E_ARGS: runtime-policy transport requires exactly one .atto check input');
+    } else {
+      try {
+        const source=await readSource(resolve(rawArgs[2]),{rejectBom:true});
+        checkAttoScalarV1(source);
+        await writeStdout('OK\n');
+        process.exitCode=0;
+      } catch(error) {
+        // The legacy IR validator has no typed code for this observed diagnostic.
+        // Classify only this exact existing semantic failure; other errors are
+        // no-verdict until a structured diagnostic mapping is available.
+        if(error instanceof ProgramIRError&&error.message==='error: program IR: boolean value cannot be used as non-bool'){
+          process.exitCode=1;
+        }
+        console.error(error instanceof Error?error.message:'E_CHECK: no verdict');
+      }
+    }
+  } else if(rawArgs[0]==='--diagnostic-format=jsonl') {
+    const failure=(code,phase,message)=>({exitCode:2,record:{schemaVersion:1,code,severity:'error',phase,message,subject:null,primary:null,related:[],fixes:[]}});
+    let result;
+    if(rawArgs.length!==3||rawArgs[1]!=='--check'||rawArgs[2].startsWith('-'))
+      result=failure('ATTO-E-CAPABILITY-UNSUPPORTED','capability','Portable diagnostic mode requires a single check input.');
+    else {
+      try {
+        const source=await readSource(resolve(rawArgs[2]),{rejectBom:true});
+        result=checkPortableUnresolvedName(source,basename(rawArgs[2]));
+      } catch {result=failure('ATTO-E-IO','io','Source input unavailable.');}
+    }
+    process.exitCode=result.exitCode;
+    if(result.record) {
+      // An incomplete stream is not semantic rejection evidence.
+      process.stderr.on('error',()=>{process.exitCode=2;});
+      await new Promise(done=>process.stderr.write(JSON.stringify(result.record)+'\n',error=>{if(error)process.exitCode=2;done();}));
+    }
+  } else if(rawArgs.includes('--venv-compiler-facts-v1')) {
     if(rawArgs.length!==1) throw Error('--venv-compiler-facts-v1 must be used alone');
     const {readFile}=await import('node:fs/promises');
     const pkg=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
