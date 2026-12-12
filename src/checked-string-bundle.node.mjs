@@ -1,10 +1,10 @@
 // Inert checked-census publisher. Trusted POSIX parent, fresh output only.
 import {createHash} from 'node:crypto';
-import {mkdirSync, writeFileSync, renameSync} from 'node:fs';
+import {mkdirSync, writeFileSync, renameSync, lstatSync, readdirSync, openSync, fstatSync, readSync, closeSync, constants} from 'node:fs';
 import {join} from 'node:path';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const digest = v => typeof v === 'string' && v.length === 64 && /^[0-9a-f]+$/.test(v);
-export function publishCheckedStrings(destination, census) {
+function build(census) {
   if (!Array.isArray(census) || census.length > 4096) throw new TypeError('census');
   const files = new Map(), records = [];
   let total = 0;
@@ -20,9 +20,47 @@ export function publishCheckedStrings(destination, census) {
   }
   records.sort((a,b) => a.literal < b.literal ? -1 : a.literal > b.literal ? 1 : 0);
   const manifest = JSON.stringify({entries:records,version:1})+'\n';
+  return {files,manifest};
+}
+export function publishCheckedStrings(destination, census) {
+  const {files,manifest}=build(census);
   mkdirSync(destination,{mode:0o700});
   for (const [file,data] of files) writeFileSync(join(destination,file),data,{flag:'wx',mode:0o600});
   const temp = join(destination,'.manifest.tmp');
   writeFileSync(temp,manifest,{flag:'wx',mode:0o600});
   renameSync(temp,join(destination,'manifest.json'));
+}
+
+// Compare to an independent checked census, never trust the bundle's manifest.
+// Trusted parent and quiescent output required; Node lacks directory-relative open.
+export function matchesCheckedStrings(destination,census) {
+  const {files,manifest}=build(census);
+  files.set('manifest.json',Buffer.from(manifest,'ascii'));
+  const names=[...files.keys()].sort();
+  const sameNames=() => {
+    const actual=readdirSync(destination).sort();
+    return actual.length===names.length && actual.every((n,i)=>n===names[i]);
+  };
+  try {
+    if (!lstatSync(destination).isDirectory() || !sameNames()) return false;
+    for (const [name,data] of files) {
+      const fd=openSync(join(destination,name),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+      try {
+        const info=fstatSync(fd);
+        if (!info.isFile() || info.size!==data.length) return false;
+        const actual=Buffer.alloc(data.length+1);
+        let read=0;
+        while(read<actual.length) {
+          const count=readSync(fd,actual,read,actual.length-read,null);
+          if(count===0) break;
+          read+=count;
+        }
+        if(read!==data.length || !actual.subarray(0,read).equals(data)) return false;
+      } finally { closeSync(fd); }
+    }
+    return sameNames();
+  } catch(error) {
+    if (error && typeof error.code==='string') return false;
+    throw error;
+  }
 }
