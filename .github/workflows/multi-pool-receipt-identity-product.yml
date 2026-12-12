@@ -1,17 +1,17 @@
 name: Multi-pool receipt identity product proof
 on:
   pull_request:
-    paths: ['formal/MultiPoolReceiptIdentityProduct.smt2', 'formal/verify_receipt_identity_product.py', '.github/workflows/multi-pool-receipt-identity-product.yml']
+    paths: ['formal/MultiPoolReceiptIdentityProduct.smt2', 'formal/verify_receipt_identity_product.rs', '.github/workflows/multi-pool-receipt-identity-product.yml']
   push:
     branches: [main]
-    paths: ['formal/MultiPoolReceiptIdentityProduct.smt2', 'formal/verify_receipt_identity_product.py', '.github/workflows/multi-pool-receipt-identity-product.yml']
+    paths: ['formal/MultiPoolReceiptIdentityProduct.smt2', 'formal/verify_receipt_identity_product.rs', '.github/workflows/multi-pool-receipt-identity-product.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   proof:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -25,10 +25,21 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          for src in formal/MultiPoolReceiptIdentityProduct.smt2 formal/verify_receipt_identity_product.py; do
+          for src in formal/MultiPoolReceiptIdentityProduct.smt2 formal/verify_receipt_identity_product.rs; do
             test "$(git hash-object "$src")" = "$(git rev-parse "HEAD:$src")"
           done
           z3 --version
-          python3 formal/verify_receipt_identity_product.py
+          test "$(git hash-object formal/MultiPoolReceiptIdentityProduct.smt2)" = bcb10c1c55e2162cd76803ebf2e4b8cb8a40fa6f
+          rustc --version
+          for mode in debug release; do
+            opts=()
+            if [ "$mode" = release ]; then opts+=(-O); fi
+            rustc --edition=2021 -D warnings "${opts[@]}" --test formal/verify_receipt_identity_product.rs -o "$RUNNER_TEMP/receipt-tests"
+            "$RUNNER_TEMP/receipt-tests"
+            rustc --edition=2021 -D warnings "${opts[@]}" formal/verify_receipt_identity_product.rs -o "$RUNNER_TEMP/receipt-replay"
+            scratch="$(mktemp -d "$RUNNER_TEMP/receipt-proof.XXXXXXXX")"
+            "$RUNNER_TEMP/receipt-replay" "$scratch"
+            rmdir "$scratch"
+          done
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='QUALIFIED_SOURCE_HEAD_TREE %H %T'
