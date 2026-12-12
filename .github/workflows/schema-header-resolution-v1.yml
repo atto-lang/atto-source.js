@@ -5,6 +5,9 @@ on:
       - 'src/compiler.mjs'
       - 'src/schema-header-resolution-v1.mjs'
       - 'src/schema-field-contract-v1.mjs'
+      - 'src/schema-body-v1.mjs'
+      - 'tests/schema-body-v1.test.mjs'
+      - 'tests/schema-body-lexer-v1.test.mjs'
       - 'tests/schema-field-contract-v1.test.mjs'
       - 'tests/schema-header-*-v1.test.mjs'
       - '.github/workflows/schema-header-resolution-v1.yml'
@@ -26,4 +29,4 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           node --version
-          node --test tests/schema-header-resolution-v1.test.mjs tests/schema-header-lexer-v1.test.mjs tests/schema-field-contract-v1.test.mjs
+          node --test tests/schema-header-resolution-v1.test.mjs tests/schema-header-lexer-v1.test.mjs tests/schema-field-contract-v1.test.mjs tests/schema-body-v1.test.mjs tests/schema-body-lexer-v1.test.mjs
