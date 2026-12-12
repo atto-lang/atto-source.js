@@ -194,7 +194,15 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
               throw NEXT;
             },
           }));
-          const error_view = Object.freeze({message:pending.error.message, is_raise:pending.kind==='raise'});
+          let error_view;
+          try {
+            error_view = Object.freeze({message:pending.error.message, is_raise:pending.kind==='raise'});
+          } catch (host_error) {
+            // A host fault during recovery preparation must not bypass the
+            // remaining cleanup inventory or strand the scheduler lease.
+            merge_failure(pending,'host-fatal',host_error instanceof Error ? host_error : new Error('E_HOST_RECOVER_VIEW_FAILED'));
+            break;
+          }
           enter_callback(true);
           try {
             const result = yield { ...handler, args:[error_view,cursor], diagnostic:'E_ASYNC_RECOVER_UNSUPPORTED' };
@@ -245,7 +253,7 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
   // A compiled body quantum uses the same physical lease and ticket driver.
   // Preserve the original failure identity; only escaping cleanup/recovery
   // errors become panic, never ordinary body raise/throw.
-  function* run_body_steps(handler) {
+  function* run_body_steps(handler, capture_slot = false, capture_value = undefined) {
     check_available();
     if (!frames.length) throw new Error('E_NO_ACTIVE_FRAME');
     const pending=pending_outcome('return',null);
@@ -253,7 +261,7 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
     busy=true;active_pending=pending;cancel_requested=false;
     enter_callback();
     try {
-      value=yield {handler,suspends:true,scheduled:true,args:[]};
+      value=yield {handler,suspends:true,scheduled:true,args:[],capture_slot,capture_value};
     } catch(error) {
       const signal=active_callback?.signals.get(error);
       if(signal) {
@@ -274,14 +282,20 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
     if (frames.some(f => [...f.defers,...f.recovers].some(c => c?.suspends)))
       throw new Error('E_SUSPENDING_UNWIND_REQUIRES_ASYNC_ENTRY');
   }
+  // Trusted host built-ins and ordinary Promise species only. Observe native
+  // Promise rejection without consulting a possibly shadowed then/catch or
+  // invoking arbitrary thenables. Cross-realm native Promises also match.
+  function forbidden_thenable(value) {
+    if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return false;
+    try {
+      Promise.prototype.then.call(value, undefined, () => {});
+      return true;
+    } catch { /* not an ordinary native Promise; inspect then without calling it */ }
+    return typeof value.then === 'function';
+  }
   function invoke_sync(action) {
     const result = action.handler(...action.args);
-    if (result && typeof result.then === 'function') {
-      // A mistakenly returned native Promise must not trigger an unhandled
-      // rejection. No success or suspension support is inferred from it.
-      if (result instanceof Promise) result.catch(()=>{});
-      throw new TypeError(action.diagnostic);
-    }
+    if (forbidden_thenable(result)) throw new TypeError(action.diagnostic);
     return result;
   }
   function run_sync(steps) {
@@ -363,10 +377,7 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
         tag==='[object AsyncGeneratorFunction]') throw new TypeError('E_SYNC_QUANTUM_REQUIRED');
   }
   function reject_thenable(value) {
-    if (value && typeof value.then==='function') {
-      if (value instanceof Promise) value.catch(()=>{});
-      throw new TypeError('E_SCHEDULED_PROMISE_FORBIDDEN');
-    }
+    if (forbidden_thenable(value)) throw new TypeError('E_SCHEDULED_PROMISE_FORBIDDEN');
   }
   // arm is a trusted reactor registration callback; it may publish completion
   // synchronously, but never runs guest code. resume is a generated quantum.
@@ -441,7 +452,9 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
         has_result=true; failed=false;
         try {
           require_quantum(action.handler);
-          result=action.handler(...action.args);
+          result=action.capture_slot
+            ? action.handler(context,action.capture_value,...action.args)
+            : action.handler(...action.args);
         } catch(e) { result=e; failed=true; }
       }
     }
@@ -468,7 +481,7 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
     require_error(error);
     return start_scheduled(dispatch_failure_steps(kind,error),scheduler,owner_key,on_done);
   }
-  return Object.freeze({
+  const context = Object.freeze({
     owner,
     get depth() { return frames.length; },
     push_frame(scope_id) {
@@ -501,6 +514,17 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
       const frame=current_frame(); require_quantum(handler); reserve();
       frame.recovers.push({handler,suspends:true,scheduled:true});
     },
+    // Trusted static handler + explicit logical frame capture record.
+    // No per-registration callback closure is needed. Host object allocation
+    // and GC are not eliminated by this representation.
+    register_scheduled_defer_slot(handler, value) {
+      const frame=current_frame(); require_quantum(handler); reserve();
+      frame.defers.push({handler,suspends:true,scheduled:true,capture_slot:true,capture_value:value});
+    },
+    register_scheduled_recover_slot(handler, value) {
+      const frame=current_frame(); require_quantum(handler); reserve();
+      frame.recovers.push({handler,suspends:true,scheduled:true,capture_slot:true,capture_value:value});
+    },
     register_catch(error_type, handler) {
       const frame = current_frame(); require_function(handler);
       if (typeof error_type !== 'function' ||
@@ -517,7 +541,13 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
     return_frame_scheduled,
     run_body_scheduled(handler,scheduler,owner_key,on_done) {
       require_quantum(handler);
+      if (!frames.length) throw new Error('E_NO_ACTIVE_FRAME');
       return start_scheduled(run_body_steps(handler),scheduler,owner_key,on_done);
+    },
+    run_body_scheduled_slot(handler,value,scheduler,owner_key,on_done) {
+      require_quantum(handler);
+      if (!frames.length) throw new Error('E_NO_ACTIVE_FRAME');
+      return start_scheduled(run_body_steps(handler,true,value),scheduler,owner_key,on_done);
     },
     dispatch_failure_scheduled,
     suspend_step,
@@ -530,4 +560,5 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
       retired = true;
     },
   });
+  return context;
 }

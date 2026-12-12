@@ -1,0 +1,28 @@
+name: JS continuation execution lease bounded oracle
+on:
+  pull_request:
+    paths: ['src/select-continuation-fence.mjs','verification/standalone/continuation-lease-oracle.mjs','tests/select-continuation-fence.test.mjs','.github/workflows/continuation-lease-oracle.yml']
+permissions:
+  contents: read
+jobs:
+  oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute production fence oracle and focused regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node --version
+          node verification/standalone/continuation-lease-oracle.mjs "$PWD/src/select-continuation-fence.mjs" | tee "$RUNNER_TEMP/oracle"
+          grep -Fx 'CONTINUATION_FENCE_REFINEMENT traces=32768 transitions=163840' "$RUNNER_TEMP/oracle"
+          node --test tests/select-continuation-fence.test.mjs
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

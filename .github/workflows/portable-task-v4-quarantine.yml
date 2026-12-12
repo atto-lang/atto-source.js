@@ -1,0 +1,22 @@
+name: Portable task v4 quarantine host regressions
+on:
+  pull_request:
+    paths: ['src/portable-task-host-v4.mjs','src/worker-control-loop.mjs','tests/portable-task-host-v4.test.mjs','.github/workflows/portable-task-v4-quarantine.yml']
+  push:
+    branches: [main]
+    paths: ['src/portable-task-host-v4.mjs','src/worker-control-loop.mjs','tests/portable-task-host-v4.test.mjs','.github/workflows/portable-task-v4-quarantine.yml']
+permissions:
+  contents: read
+jobs:
+  host-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: node --test tests/portable-task-host-v4.test.mjs

@@ -66,7 +66,15 @@ async function readSource(path, {rejectBom = false} = {}) {
 let temp=null;
 try {
   const rawArgs=process.argv.slice(2);
-  if(rawArgs[0]==='--index-facts-v1'||rawArgs[0]==='--index-call-graph-v1'||rawArgs[0]==='--index-cfg-v1'){
+  if(rawArgs.includes('--venv-compiler-facts-v1')) {
+    if(rawArgs.length!==1) throw Error('--venv-compiler-facts-v1 must be used alone');
+    const {readFile}=await import('node:fs/promises');
+    const pkg=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
+    if(typeof pkg.version!=='string'||!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(pkg.version)) throw Error('invalid package version');
+    const arch=({x64:'x86_64',arm64:'aarch64',ia32:'x86'})[process.arch]??'unknown';
+    const os=({linux:'linux',win32:'windows',darwin:'macos',freebsd:'freebsd'})[process.platform]??'unknown';
+    await writeStdout(`atto-compiler-facts-v1\nbackend=js\nversion=${pkg.version}\ncompiler_host_arch=${arch}\ncompiler_host_os=${os}\noutput_family=esm-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized\n`);
+  } else if(rawArgs[0]==='--index-facts-v1'||rawArgs[0]==='--index-call-graph-v1'||rawArgs[0]==='--index-cfg-v1'){
     if(rawArgs.length!==3||!rawArgs[1].endsWith('.atto')||rawArgs[1].startsWith('-'))
       throw Error('usage: oreslang-jsc --index-facts-v1|--index-call-graph-v1|--index-cfg-v1 SOURCE.atto LOGICAL.atto');
     const {indexFactsV1,indexCallGraphV1,indexCfgV1}=await import('../src/index-facts-v1.node.mjs');

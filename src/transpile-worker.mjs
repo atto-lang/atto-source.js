@@ -545,9 +545,24 @@ function transpile_actor_tokens(tokens) {
   if(handlerPayload!=='int')throw new TranspileError('E_ACTOR_RECEIVES');
   const mail=identifier();
   expect(')');expect(':');expect('void');expect('{');
-  expect('self');expect('.');expect(field);expect('=');
-  expect('self');expect('.');expect(field);expect('+');
-  expect(mail);expect('.');expect('value');expect(';');
+  // Closed bounded counter variant: parse every token and bind each
+  // field/mail occurrence. No arbitrary statement or expression lowering.
+  const bounded=peek()==='if';
+  if(bounded){
+    if(initial!==0n)throw new TranspileError('E_UNSUPPORTED_ACTOR_LITERAL');
+    const fieldRef=()=>{expect('self');expect('.');expect(field);};
+    const mailRef=()=>{expect(mail);expect('.');expect('value');};
+    expect('if');mailRef();expect('eq');expect('0');expect('then');
+    expect('if');fieldRef();expect('<');expect('100');expect('then');
+    fieldRef();expect('=');fieldRef();expect('+');expect('1');expect(';');
+    expect('fi');expect('fi');
+    expect('if');mailRef();expect('eq');expect('1');expect('then');
+    fieldRef();expect('=');expect('0');expect(';');expect('fi');
+  }else{
+    expect('self');expect('.');expect(field);expect('=');
+    expect('self');expect('.');expect(field);expect('+');
+    expect(mail);expect('.');expect('value');expect(';');
+  }
   expect('stdio');expect('.');expect('println');expect('(');
   expect('self');expect('.');expect(field);expect(')');expect(';');
   if(peek()==='^')i++;else expect('return');expect(';');expect('}');expect('end');
@@ -583,7 +598,7 @@ function transpile_actor_tokens(tokens) {
     "   if(wire_type!=='i64'||!(buffer instanceof ArrayBuffer)||buffer.byteLength!==8)",
     "    throw new Error('E_ROUTE_WIRE');",
     '   try {',
-    '    const next=checked(total+new DataView(buffer).getBigInt64(0,true));',
+    bounded ? '    const command=new DataView(buffer).getBigInt64(0,true); const next=command===1n?0n:command===0n&&total<100n?total+1n:total;' : '    const next=checked(total+new DataView(buffer).getBigInt64(0,true));',
     '    total=next;',
     "    return {value:'delivered',stdout:String(total)+'\\n',actors:1};",
     '   } catch(error) {',
