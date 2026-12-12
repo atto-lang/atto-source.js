@@ -98,3 +98,21 @@ test('all bounded rank vectors agree with independent terminal elimination',()=>
  }
  assert.equal(checked,161766);assert.equal(accepted,145);
 });
+
+test('maximum family with a reader method executes both declaration orders and unused invalid constructors reject',async()=>{
+ const signature=i=>Array.from({length:6},(_,j)=>(i&(1<<j)?'bool':'int')+' p'+j).join(',');
+ const args=i=>Array.from({length:6},(_,j)=>i&(1<<j)?'true':'42').join(',');
+ const family=Array.from({length:63},(_,i)=>'constructor('+signature(i)+'){'+(i===0?'self.x=p0;':'constructor('+args(i-1)+');')+'}');
+ for(const reverse of [false,true]){
+   const src=source((reverse?[...family].reverse():family).join(' '),'let p=Cell('+args(62)+');return p.read();');
+   const esm=compileAttachedStruct(src,options);
+   assert.equal(esm,compileAttachedStruct(src,options));
+   const guest=await load(esm);
+   for(let i=0;i<2;i++)assert.equal(guest.main(),42n);
+ }
+ assert.throws(()=>compileAttachedStruct(source(family.join(' ')+' constructor(){constructor('+args(63)+');}','let p=Cell('+args(0)+');return p.read();'),options),/E_ATTACHED_STRUCT/);
+ for(const invalid of ['constructor(bool b){}','constructor(bool b){constructor(b);}','constructor(bool b){constructor(b,b);}']){
+   const src=source('constructor(int n){self.x=n;} '+invalid,'let p=Cell(42);return p.read();');
+   assert.throws(()=>compileAttachedStruct(src,options),/E_ATTACHED_STRUCT/);
+ }
+});
