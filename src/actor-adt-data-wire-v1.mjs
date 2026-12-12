@@ -52,7 +52,14 @@ export function snapshotWire(input) {
   } catch { deny(); }
 }
 export function decode(input) {
+  return decodeSnapshot(snapshotWire(input));
+}
+// Decode and charge the very same owned snapshot; never expose its storage.
+export function decodeWithExtent(input) {
   const wire=snapshotWire(input);
+  return {length:wire.length,value:decodeSnapshot(wire)};
+}
+function decodeSnapshot(wire) {
   if(!header.every((b,i)=>wire[i]===b))deny();
   const view=new DataView(wire.buffer);
   switch(wire[6]){
