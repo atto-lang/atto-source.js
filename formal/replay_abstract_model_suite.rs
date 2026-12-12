@@ -1,4 +1,4 @@
-//! Shared, fail-closed replay for twelve unchanged abstract conformance models.
+//! Shared, fail-closed replay for thirteen unchanged abstract conformance models.
 use std::{fs, io::Write, process::{Command, Stdio}};
 struct Mutation { name: &'static str, old: &'static str, new: &'static str, queries: &'static [usize] }
 struct Spec { key: &'static str, model: &'static str, hash: &'static str, expected: &'static [&'static str], first_only: bool, mutations: &'static [Mutation] }
@@ -76,6 +76,12 @@ const SPECS: &[Spec] = &[
         Mutation { name: "update_on_denial", old: "(ite ok (bvadd g one) g)", new: "(bvadd g one)", queries: &[8, 9] },
         Mutation { name: "reserve_exhausted", old: "(and (not a) (distinct g maxgen))", new: "(not a)", queries: &[11] },
         Mutation { name: "retain_active", old: "(and a (not ok))", new: "a", queries: &[12] },
+    ] },
+    Spec { key: "refund", model: "formal/RefundDurableReceipt.smt2", hash: "1e1b4e6ab709061ad08e10b465edcdd35c63da7e", expected: &["unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat"], first_only: false, mutations: &[
+        Mutation { name: "duplicate-refund", old: "(not receipt)))", new: "true))", queries: &[3] },
+        Mutation { name: "split-receipt", old: "(or receipt apply)", new: "receipt", queries: &[2] },
+        Mutation { name: "premature-ack", old: "(and (= op 1) auth receipt)", new: "(and (= op 1) auth)", queries: &[5] },
+        Mutation { name: "refund-on-fault", old: "(not pre-fault)", new: "true", queries: &[4] },
     ] },
 ];
 fn rows<'a>(out: &'a [u8], err: &[u8], ok: bool) -> Result<Vec<&'a str>, &'static str> {
@@ -155,8 +161,8 @@ mod tests {
         assert!(change("a","","b",false).is_err());
     }
     #[test] fn census() {
-        assert_eq!(SPECS.len(),12);
-        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),68);
+        assert_eq!(SPECS.len(),13);
+        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),72);
         for s in SPECS { for m in s.mutations { for &n in m.queries { assert_eq!(s.expected[n-1],"unsat"); } } }
     }
 }
