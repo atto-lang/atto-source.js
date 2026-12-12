@@ -11,6 +11,9 @@ export class CheckedSourceOccurrence {
     new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(this.#bytes);
     this.#prefix='atto.checked-source-occurrence.v1\n'+pkg+'\n'+path+'\n'+hash(this.#bytes)+'\n';
   }
+  snapshotIdentity() {
+    return hash(Buffer.from('atto.checked-source-snapshot.v1\n'+this.#prefix,'ascii'));
+  }
   identity(start,end) {
     const boundary=n=>n===this.#bytes.length || (this.#bytes[n]&0xc0)!==0x80;
     if(!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start<0 || end<=start || end>this.#bytes.length || !boundary(start) || !boundary(end)) throw new TypeError('span');
