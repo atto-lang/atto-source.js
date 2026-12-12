@@ -272,3 +272,25 @@ test('canonical bool actor negatives use exact shared fixture blobs and compiler
     reject(source,code);
   }
 });
+
+// Exhaustive one-byte boolean DATA domain. Every rejection must preserve the
+// live receiver, and both canonical encodings must remain executable.
+test('boolean never-outbound receiver admits exactly two of 256 byte values', async () => {
+  const actor = await instantiate(boolActor);
+  await actor.on_message();
+  let admitted = 0, rejected = 0;
+  for (let byte = 0; byte < 256; byte++) {
+    if (byte <= 1) {
+      const result = await actor.on_route(boolRoute(byte));
+      assert.equal(result.stdout, byte === 1 ? 'true\n' : 'false\n');
+      admitted++;
+    } else {
+      await assert.rejects(actor.on_route(boolRoute(byte)), /E_ROUTE_WIRE/);
+      rejected++;
+      assert.equal((await actor.on_route(boolRoute(byte & 1))).stdout,
+        byte & 1 ? 'true\n' : 'false\n');
+    }
+  }
+  assert.equal(admitted, 2);
+  assert.equal(rejected, 254);
+});

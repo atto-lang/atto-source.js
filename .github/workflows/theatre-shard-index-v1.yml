@@ -1,0 +1,32 @@
+name: Theatre candidate JS shard projection
+on:
+  pull_request:
+    paths:
+      - 'runtime/theatre-shard-index-v1.mjs'
+      - 'tests/theatre-shard-index-v1.test.mjs'
+      - '.github/workflows/theatre-shard-index-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-blob JS reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object runtime/theatre-shard-index-v1.mjs)" = 28ec97549dd2635a1da109b4cacf2509c89436fc
+          test "$(git hash-object tests/theatre-shard-index-v1.test.mjs)" = d17e8c69dd5dcf07cb7b37fd8248ba6d5f51b0b1
+          node --version
+          node tests/theatre-shard-index-v1.test.mjs | tee "$RUNNER_TEMP/shard-result"
+          grep -Fx '{"goldens":156,"comparisons":100000,"rejected":12}' "$RUNNER_TEMP/shard-result"
+          git diff --exit-code
+          echo 'HOST_REFERENCE_ONLY; compiled Atto guest NOT_EXECUTED'

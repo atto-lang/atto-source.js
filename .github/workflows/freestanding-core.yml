@@ -9,6 +9,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  shared-source:
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@8e8b77f53b81b9bf45cd339c8822b196af4a34c1
+    with:
+      tool_revision: '8e8b77f53b81b9bf45cd339c8822b196af4a34c1'
+      upstream_ref: refs/remotes/origin/feat/atto-shared-stdlib-20261210
+      require_lock: true
   core:
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -41,9 +47,7 @@ jobs:
           CHROME_BIN: google-chrome
         run: npm run test:core-browser
       - name: Compile static core aliases and execute Node CLI
-        run: |
-          python3 tools/shared-stdlib.py check
-          npm run test:core-linked
+        run: npm run test:core-linked
       - name: Execute linked core in Chrome
         env:
           CHROME_BIN: google-chrome
