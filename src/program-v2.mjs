@@ -1,4 +1,5 @@
 import {instantiateSharedReturnV1} from './shared-return-lifetime-v1.mjs';
+import {selectCheckedI64KernelsV1} from './wasm-i64-kernel-v1.mjs';
 import {lowerContextualScalar} from './contextual-scalar-v1.mjs';
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {validateNamedStageBody,emitNamedStage} from './closed-named-stage.mjs';
@@ -3737,7 +3738,8 @@ function resolveProgram(parsed, indexLocals) {
     ...(resolvedClasses.length?{classes:resolvedClasses}:{})
   };
 }
-function emitProgram(program) {
+function emitProgram(program, options) {
+  const kernels=selectCheckedI64KernelsV1(program,options?.wasmKernels);
   const hosted=program.functions.some(f=>hasStdout(f.body));
   function hasStdout(n){return !!n&&typeof n==='object'&&(['rootStdoutDefer','stdoutSeq','taskDefer','loopStdoutDefer'].includes(n.kind)||Object.values(n).some(hasStdout));}
   const hostArgs=args=>hosted?['_stdout',...args]:args;
@@ -3751,6 +3753,7 @@ function emitProgram(program) {
     // code, NOT the portable guest Error wire ABI or actor CONTROL signal.
     'function _rem(a,b){_check(a);_check(b);if(b===0n)throw _arith("division_by_zero","ORES_I64_DIVISION_BY_ZERO: checked signed 64-bit remainder by zero");return _check(a%b);}'
   ];
+  for(const [index,bytes] of kernels)out.push('const _wasmKernel'+index+'=new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from('+JSON.stringify(bytes)+'))).exports.run;');
   if(hosted)out.push('function _writeStdout(sink,message){try{if(sink(message)!==undefined)throw new TypeError("stdout sink must return undefined");}catch{throw new TypeError("stdout capability failed");}}');
   function emitExpr(expr,depth=0) {
     if(depth > MAX_DEPTH) fail('codegen depth exceeded');
@@ -4188,7 +4191,14 @@ function emitProgram(program) {
     const returnType=fn.returnType??'int';
     const check={int:'_check',bool:'_checkbool',symbol:'_checksymbol','option<int>':'_checkoption','result<int,int>':'_checkresult'}[returnType];
     // Private string Result has a separate checked representation; preserve it.
-    if(returnType==='void')out.push('return;');
+    if(kernels.has(i)){
+      // Parameter checks above prevent WebAssembly's implicit modulo coercion.
+      // Translate overflow through the original guest error brand, not a host trap.
+      out.push('const [_result,_status]=_wasmKernel'+i+'(_p0,_p1);');
+      const zeroOperation=fn.body.op==='/'?'division':'remainder';
+      out.push('if(_status===2)throw _arith("division_by_zero","ORES_I64_DIVISION_BY_ZERO: checked signed 64-bit '+zeroOperation+' by zero");if(_status===1)_check(9223372036854775808n);if(_status!==0)throw new TypeError("E_WASM_KERNEL_STATUS");return _check(_result);');
+    }
+    else if(returnType==='void')out.push('return;');
     else if(check)out.push('return '+check+'('+emitExpr(fn.body)+');');
     else if(returnType==='result<int,string>'&&!fn.pub)out.push('return '+emitExpr(fn.body)+';');
     else fail('unsupported portable return type');
@@ -4428,10 +4438,10 @@ export function compileVerifiedStrict(source) {
   },true));
 }
 export function compileProgramIRV2(ir, options) {
-  return emitProgram(validateProgramIRV2(ir,false,options?.stdout===true));
+  return emitProgram(validateProgramIRV2(ir,false,options?.stdout===true),options);
 }
 export function compileProgramV2(source, options) {
-  return emitProgram(compileToProgramIRV2(source,options));
+  return emitProgram(compileToProgramIRV2(source,options),options);
 }
 export function checkProgramV2(source) {
   compileProgramV2(source);
