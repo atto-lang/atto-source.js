@@ -203,6 +203,7 @@ export function transpile_to_worker(source) {
   if(tokens.includes('<<')||tokens.includes('>>'))throw new TranspileError('E_IO_UNSUPPORTED');
   if(tokens[0]==='define'&&tokens.includes('handle_state'))
     return compile_actor_state_counter(tokens,code=>{throw new TranspileError(code);});
+  if(tokens[0]==='define'&&tokens[1]==='enum')return transpile_nominal_enum_actor_tokens(tokens);
   if(tokens[0]==='define')return transpile_actor_tokens(tokens);
   if(tokens.includes('Result')||tokens.includes('match')||tokens.includes('parse')) {
     try { return transpile_result_int_parse_tokens(tokens); }
@@ -694,3 +695,82 @@ export function compile_durable_counter_actor_v1(source) {
 
 // Schema-only AOT checkpoint emitter; not ordinary worker admission.
 export {compile_durable_scalar_codec_v1} from './durable-scalar-codec-v1.mjs';
+
+/** Closed local enum inbox profile: one nullary and one i64 variant.
+ * No network identity, arbitrary ADTs, guest send, or supervisor authority. */
+function transpile_nominal_enum_actor_tokens(tokens) {
+  let i=0;
+  const fail=(code='E_ENUM_ACTOR_PROFILE')=>{throw new TranspileError(code);};
+  const expect=t=>{if(tokens[i++]!==t)fail();};
+  const id=()=>{
+    const n=tokens[i++];
+    if(!/^[A-Za-z_][A-Za-z_0-9]{0,63}$/.test(n??'') ||
+       DURABLE_COUNTER_RESERVED_NAMES.has(n) ||
+       ['enum','receives','sends','never','on','bool','string','ActorMail','ActorRef','Option','Result','Symbol','Any','main','stdio','String','Object','Error','Future','Task','Channel','Array'].includes(n))fail();
+    return n;
+  };
+  const integer=()=>{
+    const neg=tokens[i]==='-';if(neg)i++;
+    const t=tokens[i++];if(!/^\d+$/.test(t??''))fail();
+    const value=checked_decimal(t,neg?INT_MAX+1n:INT_MAX);
+    return neg?-value:value;
+  };
+  const tag=()=>{const t=integer();if(t<0n||t>255n)fail();return Number(t);};
+  expect('define');expect('enum');const family=id();expect('as');
+  const empty=id();expect('=');const emptyTag=tag();
+  const payload=id();expect(':');expect('int');expect('=');const payloadTag=tag();
+  if(empty===payload||emptyTag===payloadTag)fail('E_ENUM_ACTOR_DUPLICATE');
+  expect('end');expect('define');expect('actor');const actor=id();
+  if(actor===family)fail();
+  expect('receives');if(tokens[i++]!==family)fail('E_ACTOR_RECEIVES');
+  expect('sends');expect('never');expect('as');
+  expect('receive');expect('(');expect('ActorMail');expect('<');
+  if(tokens[i++]!==family)fail('E_ACTOR_RECEIVES');
+  expect('>');const mail=id();expect(')');expect(':');expect('void');expect('{');
+  expect('match');expect(mail);expect('.');expect('value');expect('over');
+  let emptyOut=null, payloadSeen=false;
+  for(let arm=0;arm<2;arm++){
+    expect('on');if(tokens[i++]!==family)fail('E_ACTOR_RECEIVES');expect('.');
+    const variant=id();let binding=null;
+    if(variant===payload){if(payloadSeen)fail('E_ENUM_ACTOR_DUPLICATE');expect('(');binding=id();if(binding===mail)fail();expect(')');}
+    else if(variant===empty){if(emptyOut!==null)fail('E_ENUM_ACTOR_DUPLICATE');}
+    else fail('E_ENUM_ACTOR_VARIANT');
+    expect('->');expect('{');expect('stdio');expect('.');expect('println');expect('(');
+    if(binding!==null){expect(binding);payloadSeen=true;}else{emptyOut=integer();}
+    expect(')');expect(';');expect('}');
+  }
+  if(emptyOut===null||!payloadSeen)fail('E_ENUM_ACTOR_EXHAUSTIVE');
+  expect('end');expect('return');expect(';');expect('}');expect('end');
+  expect('pub');expect('fnc');expect('main');expect('(');expect(')');expect(':');expect('int');expect('{');
+  expect('val');id();expect('=');expect('spawn');expect(actor);expect('(');expect(')');expect(';');
+  expect('return');const main=integer();expect(';');expect('}');
+  if(i!==tokens.length)fail('E_TRAILING_SOURCE');
+  // Exact local declaration descriptor, not a globally authenticated schema.
+  // Source strings enter emitted code only via JSON literal encoding.
+  const wireType='atto.enum.local.v1:'+family+':'+empty+'='+emptyTag+':'+payload+':int='+payloadTag;
+  const code=[
+    '// Generated bounded source-local nominal enum receiver.',
+    'export async function create_tenant({tenant,generation}={}){',
+    " if(typeof tenant!=='string'||!tenant.length||tenant.length>128||tenant.trim()!==tenant)throw new Error('E_TENANT_ID');",
+    " if(!Number.isSafeInteger(generation)||generation<1||generation>2147483647)throw new Error('E_TENANT_GENERATION');",
+    ' let initialized=false;',
+    ' return {async on_message(){',
+    " if(initialized)throw new Error('E_MAIN_ALREADY_CALLED'); initialized=true;",
+    ' return {value:'+JSON.stringify(String(main))+',stdout:"",actors:1};',
+    ' }, async on_route({actor_id,wire_type,buffer}){',
+    " if(!initialized)throw new Error('E_GUEST_NOT_READY');",
+    " if(actor_id!==1)throw new Error('E_ACTOR_REF');",
+    ' if(wire_type!=='+JSON.stringify(wireType)+"||!(buffer instanceof ArrayBuffer))throw new Error('E_ROUTE_WIRE');",
+    " const view=new DataView(buffer); if(view.byteLength!==1&&view.byteLength!==9)throw new Error('E_ROUTE_WIRE');",
+    ' const tag=view.getUint8(0); let output;',
+    ' if(tag==='+emptyTag+'&&view.byteLength===1) output='+JSON.stringify(String(emptyOut))+';',
+    ' else if(tag==='+payloadTag+'&&view.byteLength===9)output=String(view.getBigInt64(1,true));',
+    " else throw new Error('E_ROUTE_WIRE');",
+    " return {value:'delivered',stdout:output+'\\n',actors:1};",
+    ' }};',
+    '}',
+    ''
+  ].join('\n');
+  return {backend:'js',trusted:true,guest_abi:'atto.js.browser.nominal-enum-local.v1',module_source:code,wire_type:wireType};
+}
+

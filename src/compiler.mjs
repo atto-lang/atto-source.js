@@ -1,6 +1,6 @@
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
-import {createScalarIR, validateScalarIR} from './scalar-ir.mjs';
+import {createScalarIR, validateScalarIR, UnresolvedScalarName} from './scalar-ir.mjs';
 import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
 import {scanStringLiteral} from './string-literal-syntax.mjs';
@@ -1534,7 +1534,9 @@ export function compileToIR(source) {
     // strict "scalar IR" diagnostics for direct compileIR callers.
     if(error?.name==='ScalarIRError' && typeof error.message==='string' &&
        error.message.startsWith('error: scalar IR: ')) {
-      throw new CompileError(error.message.slice('error: scalar IR: '.length));
+      const mapped = new CompileError(error.message.slice('error: scalar IR: '.length));
+      if(error instanceof UnresolvedScalarName) mapped.unresolvedName=error.fact;
+      throw mapped;
     }
     throw error;
   }
@@ -1735,4 +1737,33 @@ export function compileUntrusted(source) {
 export function check(source) {
   compile(source);
   return true;
+}
+
+// Closed check-only portable v1 pilot. Never infer identity from prose.
+// File identity is a logical leaf supplied by the caller; no host paths.
+export function checkPortableUnresolvedName(source,file) {
+  const failure=(code,phase,message)=>({exitCode:2,record:{schemaVersion:1,code,severity:'error',phase,message,subject:null,primary:null,related:[],fixes:[]}});
+  const unsupported=()=>failure('ATTO-E-CAPABILITY-UNSUPPORTED','capability','Portable diagnostic mapping unavailable in this closed scalar profile.');
+  const ascii=s=>typeof s==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(s);
+  if(typeof file!=='string'||!file.endsWith('.atto')||!ascii(file.slice(0,-5)))return failure('ATTO-E-IO','io','Source input unavailable.');
+  if(typeof source!=='string'||source.startsWith('\uFEFF')||source.includes('\0'))
+    return failure('ATTO-E-IO','io','Source input unavailable.');
+  let t;
+  try {t=checkedSourceTokens(source);} catch {return unsupported();}
+  const fixed=['pub','fnc','main','(',')',':','int','{','return',null,';','}','<eof>'];
+  if(t.length!==fixed.length||fixed.some((v,j)=>v!==null&&t[j].value!==v)||
+    !['id','int'].includes(t[9].kind))return unsupported();
+  try {check(source);return {exitCode:0,record:null};}
+  catch(error) {
+    const tok=t[9],name=tok.value;
+    if(!(error instanceof CompileError)||error.unresolvedName?.kind!=='value'||
+      error.unresolvedName.subject!==name||tok.kind!=='id'||!ascii(name)||
+      !Number.isSafeInteger(tok.offset)||tok.offset<0||
+      source.slice(tok.offset,tok.offset+name.length)!==name)return unsupported();
+    const encoder=new TextEncoder();
+    const startByte=encoder.encode(source.slice(0,tok.offset)).length;
+    return {exitCode:1,record:{schemaVersion:1,code:'ATTO-E-NAME-UNRESOLVED',severity:'error',
+      phase:'resolve',message:"Cannot resolve name '"+name+"'.",subject:name,
+      primary:{file,startByte,endByte:startByte+name.length},related:[],fixes:[]}};
+  }
 }
