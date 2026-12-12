@@ -14,13 +14,16 @@ export class RetirementLedger {
   // A scheduler must hold the dispatch/retirement exclusion while admitting work.
   beginHandler(){if(this.#closing)throw new Error('closing');return this.#add('handler');}
   launchIo(handler){this.#require(handler,'handler');return this.#add('io');}
-  completeIo(token){this.#require(token,'io');this.#live.set(token,'callback');}
+  #requireIo(token){const stage=this.#live.get(token);if(stage!=='io'&&stage!=='io_cancel_requested')throw new Error('obligation');return stage;}
+  // Intent only: retain the obligation until physical completion.
+  requestCancel(token){if(this.#requireIo(token)==='io_cancel_requested')return false;this.#live.set(token,'io_cancel_requested');return true;}
+  completeIo(token){this.#requireIo(token);this.#live.set(token,'callback');}
   startCallback(token){this.#require(token,'callback');this.#live.set(token,'handler');}
   finishHandler(token){this.#require(token,'handler');this.#live.delete(token);}
   close(){this.#closing=true;}
   // Only the tracked obligation domain, not mailbox or physical quiescence.
   tryRetire(){if(!this.#closing||this.#live.size!==0)return false;this.#retired=true;return true;}
   stats(){let handlers=0,io=0,callbacks=0;for(const stage of this.#live.values()){
-    if(stage==='handler')handlers++;else if(stage==='io')io++;else callbacks++;
+    if(stage==='handler')handlers++;else if(stage==='io'||stage==='io_cancel_requested')io++;else callbacks++;
   }return {handlers,io,callbacks,closing:this.#closing,retired:this.#retired};}
 }

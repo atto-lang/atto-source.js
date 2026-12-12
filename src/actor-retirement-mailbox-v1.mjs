@@ -28,6 +28,7 @@ export class RetirementMailbox {
     this.#sealIfDrained();return {kind:'message',value:message.value,handler};
   }
   launchIo(handler){return this.#ledger.launchIo(handler);}
+  requestCancel(token){return this.#ledger.requestCancel(token);}
   completeIo(token){this.#ledger.completeIo(token);}
   startCallback(token){this.#ledger.startCallback(token);}
   finishHandler(token){this.#ledger.finishHandler(token);}
