@@ -1,0 +1,62 @@
+name: Queue lease actual IR proof and portable guests
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'contracts/queue-delivery-v1/**'
+      - 'verification/queue-lease-ir-proof.mjs'
+      - 'tests/queue-lease-ir-proof.test.mjs'
+      - '.github/workflows/queue-lease-ir-proof.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require source-local head
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact compiler and proof inputs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters src/program-v2.mjs)" = 9c364b1087818af5b838811ffe7bd42b9a41b40a
+          test "$(git hash-object --no-filters src/shared-return-lifetime-v1.mjs)" = 7b3ef282796f0a48d3d58f2285c6a2196c4ef8f9
+          test "$(git hash-object --no-filters src/contextual-scalar-v1.mjs)" = 337c6fd3ed578f9102df584c54c51af3b24859be
+          test "$(git hash-object --no-filters src/portable-unicode-identifier-v1.mjs)" = 7292c531d0e15569398f65a02d1045c037290adc
+          test "$(git hash-object --no-filters src/closed-named-stage.mjs)" = c81a000c0f38c051a56a1943c7a85f8819e3cbc8
+          test "$(git hash-object --no-filters src/verified-quantity-source.mjs)" = 02e4035ccdf35b01adadaa5482693c64bc4695d0
+          test "$(git hash-object --no-filters src/measure-prelude.mjs)" = 53e107f4333299ca3b86af5d2a26e15f7aeb0c9a
+          test "$(git hash-object --no-filters src/bang-keyword-separator.mjs)" = 4f411b621d4abc27ddb3931e41b52838ef3a67c2
+          test "$(git hash-object --no-filters src/program-ir-v2.mjs)" = c684137aa02a876a9da88a67c3f69c3d15c522e4
+          test "$(git hash-object --no-filters src/compiler-owned-testing-scalar.mjs)" = 851c70ab1a136a4669363380c27561a5032541d4
+          test "$(git hash-object --no-filters src/execution-domain-admission.mjs)" = f3f3aafa86d152571cae870e98353b0d6cd474bf
+          test "$(git hash-object --no-filters src/http-actor-admission.mjs)" = 68e5c40ed87b963b4f3eac3634ae9e2879d13076
+          test "$(git hash-object --no-filters src/automatic-prelude.mjs)" = d31b0dfba5c904cce0bd304e384477905b4cfbd4
+          test "$(git hash-object --no-filters src/core-boolean-intrinsics.mjs)" = b5e07b0ef31049f0e5eb7bef4f9b24096a66f8d6
+          test "$(git hash-object --no-filters src/lifetime-regions-v1.mjs)" = 8bfe2211125d13cf114b9a1cc73b47fa14fe361c
+          test "$(git hash-object --no-filters src/ir-data-snapshot.mjs)" = 50529a0b404ea1f531be405f1e59955d989ac16c
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/boundary-guests.mjs)" = 5d77157e763d7bf6d90f0fcfb0247d176b1b4cfb
+          test "$(git hash-object --no-filters verification/queue-lease-ir-proof.mjs)" = 9b157e9c53e693f60e30ed21a50466ff4356ff15
+          test "$(git hash-object --no-filters tests/queue-lease-ir-proof.test.mjs)" = 317ed586ef7205508fe8e94bb56faa66e3990966
+      - name: Execute proof generated from compiled IR and portable guests
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          node --version
+          node --test tests/queue-lease-ir-proof.test.mjs | tee "$RUNNER_TEMP/results"
+          grep -F 'QUEUE_LEASE_IR_PROOF_PASS unsat=4 sat_controls=4 rejected_ir_controls=6' "$RUNNER_TEMP/results"
+          grep -F 'QUEUE_LEASE_PORTABLE_BOUNDARY_PASS cases=140 admitted=51 guests=20 wrong_oracle_controls=4' "$RUNNER_TEMP/results"
+          git diff --exit-code HEAD --
