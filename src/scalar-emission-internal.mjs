@@ -4,15 +4,17 @@
 import {validateScalarIR} from './scalar-ir.mjs';
 import {CompileError} from './compile-error.mjs';
 import {ENTRY_METERING_PRELUDE} from './entry-metering-v1.mjs';
-export function emitValidated(input,prior,metered=false,externalCount=0) {
+export function emitValidated(input,prior,metered=false,externalCount=0,symbolic=false) {
   const ir = validateScalarIR(input);
   if(!Number.isSafeInteger(externalCount)||externalCount<0||externalCount>128||externalCount>=ir.functions.length||
      (externalCount&&metered)||ir.functions.slice(0,externalCount).some(f=>f.pub||f.body.kind!=='int'||f.body.value!=='0'))
     throw new CompileError('invalid external scalar slot boundary');
+  if(symbolic&&(metered||externalCount))throw new CompileError('symbolic session requires closed trusted scalar profile');
   const next=new Map();let emitted=0,reused=0;
   const fns = ir.functions;
   // Placeholder 0 is the definition; calls receive preorder occurrence IDs.
   let occurrence=0;
+  let callLabel=t=>'_f@'+(++occurrence)+'@';
   function lower(e, depth = 0) {
     if (depth > 384) throw new CompileError('expression depth limit during lowering');
     if (e.kind === 'int') return e.value + 'n';
@@ -33,7 +35,7 @@ export function emitValidated(input,prior,metered=false,externalCount=0) {
         lower(e.first, depth+1)+','+lower(e.second, depth+1)+')';
     }
     if (e.kind === 'call') {
-      return '_f@' + (++occurrence) + '@(' + e.args.map(arg => lower(arg, depth+1)).join(',') + ')';
+      return callLabel(e.target) + '(' + e.args.map(arg => lower(arg, depth+1)).join(',') + ')';
     }
     throw new CompileError('invalid IR expression');
   }
@@ -55,31 +57,56 @@ export function emitValidated(input,prior,metered=false,externalCount=0) {
   }
   fns.forEach((f,i) => {
     if(i<externalCount)return;
-    // validateScalarIR canonicalizes call records with target before args.
-    // Its JSON preorder therefore agrees with lowering's expression preorder.
-    // Current validated slots, not historical call identities, bind each use.
-    const slots=[i];
-    const shape=JSON.stringify(f.body,function(name,value){
-      if(name==='target'&&this.kind==='call'){slots.push(value);return slots.length-1;}
-      return value;
-    });
-    const key=JSON.stringify(['scalar-reloc-v1',metered,externalCount,f.params.length,shape]);
-    let template=prior.get(key);
-    if(template===undefined){
-      occurrence=0;
-      const params=f.params.map((_,j)=>'_p'+j);
-      template=['function _f@0@('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
-      emitted++;
-    }else reused++;
-    // All generated @ markers must occur exactly once in order. Validated IR
-    // cannot introduce literal @ characters into generated function bodies.
-    let cursor=0;
-    const body=template.replace(/@(\d+)@/g,(_,id)=>{
-      if(id!==String(cursor)||cursor>=slots.length)throw new CompileError('invalid scalar relocation template');
-      return String(slots[cursor++]);
-    });
-    if(cursor!==slots.length||body.includes('@'))throw new CompileError('incomplete scalar relocation template');
-    next.set(key,template);out.push(body);
+    if(symbolic){
+      // Names and visibility affect the rebuilt export table, not the numeric
+      // function fragment. The validated body contains resolved slot indices.
+      // Symbolic templates live only in the opt-in private in-memory session.
+      // All source and IR checks still execute before this branch.
+      const slots=[i], ordinals=new Map();
+      const key=JSON.stringify(['symbolic-v1',f.name,f.params.length,
+        JSON.stringify(f.body,(k,v)=>{
+          if(k!=='target')return v;
+          if(!ordinals.has(v)){ordinals.set(v,slots.length);slots.push(v);}
+          return fns[v].name;
+        })]);
+      let body=prior.get(key);
+      if(body===undefined){
+        const params=f.params.map((_,j)=>'_p'+j);
+        callLabel=t=>'@'+ordinals.get(t)+'@';
+        body=['function @0@('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
+        emitted++;
+      }else reused++;
+      next.set(key,body);
+      // No user text or export names occur in validated scalar fragments;
+      // the @ordinal@ markers are introduced solely at symbolic label sites.
+      out.push(body.replace(/@(\d+)@/g,(_,n)=>'_f'+slots[Number(n)]));
+    }else{
+      // validateScalarIR canonicalizes call records with target before args.
+      // Its JSON preorder therefore agrees with lowering's expression preorder.
+      // Current validated slots, not historical call identities, bind each use.
+      const slots=[i];
+      const shape=JSON.stringify(f.body,function(name,value){
+        if(name==='target'&&this.kind==='call'){slots.push(value);return slots.length-1;}
+        return value;
+      });
+      const key=JSON.stringify(['scalar-reloc-v1',metered,externalCount,f.params.length,shape]);
+      let template=prior.get(key);
+      if(template===undefined){
+        occurrence=0;
+        const params=f.params.map((_,j)=>'_p'+j);
+        template=['function _f@0@('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
+        emitted++;
+      }else reused++;
+      // All generated @ markers must occur exactly once in order. Validated IR
+      // cannot introduce literal @ characters into generated function bodies.
+      let cursor=0;
+      const body=template.replace(/@(\d+)@/g,(_,id)=>{
+        if(id!==String(cursor)||cursor>=slots.length)throw new CompileError('invalid scalar relocation template');
+        return String(slots[cursor++]);
+      });
+      if(cursor!==slots.length||body.includes('@'))throw new CompileError('incomplete scalar relocation template');
+      next.set(key,template);out.push(body);
+    }
   });
   if(externalCount){
     out.push('const api=Object.create(null);');
