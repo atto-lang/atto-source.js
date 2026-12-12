@@ -5,6 +5,7 @@ on:
       - 'src/actor-adt-mailbox-v1.mjs'
       - 'src/actor-adt-data-wire-v1.mjs'
       - 'tests/actor-adt-mailbox-two-live-interleavings-v1.test.mjs'
+      - 'tests/actor-adt-mailbox-terminal-observation-v1.test.mjs'
       - '.github/workflows/two-live-mailbox-interleavings-v1.yml'
   workflow_dispatch:
 permissions:
@@ -18,8 +19,11 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - run: |
+      - env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git rev-parse HEAD HEAD^{tree}
           node --version
-          node --test tests/actor-adt-mailbox-two-live-interleavings-v1.test.mjs
+          node --test tests/actor-adt-mailbox-two-live-interleavings-v1.test.mjs tests/actor-adt-mailbox-terminal-observation-v1.test.mjs
