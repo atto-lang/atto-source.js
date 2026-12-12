@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import {compile,IncrementalSession} from '../src/compiler.mjs';
 const first='fnc helper(int x): int { return x+1; } pub fnc main(): int { return helper(41); }';
 const run=async code=>(await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'))).main();
-test('real scalar IR code generation reuses only exact checked function fragments',async()=>{
+test('real scalar IR code generation reuses checked relocatable templates',async()=>{
  const s=new IncrementalSession();const a=s.build(first,{cold:true});assert.deepEqual([a.emitted,a.reused],[2,0]);assert.equal(a.code,compile(first));assert.equal(await run(a.code),42n);
  const b=s.build(first);assert.deepEqual([b.emitted,b.reused],[0,2]);assert.equal(b.code,a.code);
  const edit=first.replace('x+1','x+2');const c=s.build(edit);assert.deepEqual([c.emitted,c.reused],[1,1]);assert.equal(c.code,compile(edit));assert.equal(await run(c.code),43n);
  const bad=edit.replace('helper(41)','missing(41)');let diagnostic;try{compile(bad)}catch(e){diagnostic=e.message;}assert.ok(diagnostic);assert.throws(()=>s.build(bad),e=>e.message===diagnostic);
  const recovered=s.build(edit);assert.deepEqual([recovered.emitted,recovered.reused],[0,2]);
- const shifted='fnc extra(): int { return 0; } '+edit;const d=s.build(shifted);assert.equal(d.code,compile(shifted));assert.equal(await run(d.code),43n);assert.equal(d.emitted,3);
+ const shifted='fnc extra(): int { return 0; } '+edit;const d=s.build(shifted);assert.equal(d.code,compile(shifted));assert.equal(await run(d.code),43n);assert.deepEqual([d.emitted,d.reused],[1,2]);
  console.log('INCREMENTAL_JS|actual-esm=42/43|fragments=2/0,0/2,1/1|slot-shift|rollback');
 });
 
@@ -61,7 +61,7 @@ test('persistent compiler output executes across process restart',async()=>{
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
-test('64-function edit regenerates one fragment with clean-build equivalence',async()=>{
+test('64-function edits reuse matching shapes and lower genuinely new shapes',async()=>{
  const units=Array.from({length:63},(_,i)=>`fnc helper_${i}(int x): int { return x+${i}; }`);
  const source=units.join('\n')+'\npub fnc main(): int { return helper_41(1); }';
  const s=new IncrementalSession();
@@ -75,10 +75,16 @@ test('64-function edit regenerates one fragment with clean-build equivalence',as
  const edited=source.replace('helper_41(int x): int { return x+41; }','helper_41(int x): int { return x+42; }');
  assert.notEqual(edited,source);
  const next=s.build(edited);
- assert.deepEqual([next.emitted,next.reused],[1,63]);
+ assert.deepEqual([next.emitted,next.reused],[0,64]);
  assert.equal(next.code,compile(edited));
  assert.equal(await run(next.code),43n);
  const rebuilt=s.build(edited,{cold:true});
  assert.deepEqual([rebuilt.emitted,rebuilt.reused],[64,0]);
  assert.equal(rebuilt.code,next.code);
+ const unique=edited.replace('helper_41(int x): int { return x+42; }','helper_41(int x): int { return x+1001; }');
+ assert.notEqual(unique,edited);
+ const miss=s.build(unique);
+ assert.deepEqual([miss.emitted,miss.reused],[1,63]);
+ assert.equal(miss.code,compile(unique));
+ assert.equal(await run(miss.code),1002n);
 });
