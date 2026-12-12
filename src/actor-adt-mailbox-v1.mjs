@@ -11,6 +11,8 @@ export class Mailbox {
     this.#queued=new Array(slots).fill(undefined);
   }
   stats(){return {reserved:this.#pending.size,queued:this.#count,bytes:this.#bytes,closed:this.#closed};}
+  // Stable logical mailbox observation; not handler or physical I/O retirement.
+  closedAndDrained(){return this.#closed&&this.#pending.size===0&&this.#count===0&&this.#bytes===0;}
   reserve(frame){
     if(this.#closed)throw new Error('closed');
     const snapshot=snapshotWire(frame);
