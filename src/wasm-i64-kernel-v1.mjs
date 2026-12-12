@@ -12,17 +12,22 @@ export function lowerCheckedI64KernelV1(fn) {
      (fn.returnType??'int')!=='int'||(fn.paramTypes??['int','int']).some(t=>t!=='int')||fn.throws)
     fail('public root two-int function required');
   const e=fn.body;
-  if(e.kind!=='binary'||!['+','-'].includes(e.op)||
+  if(e.kind!=='binary'||!['+','-','/'].includes(e.op)||
      e.left.kind!=='param'||e.right.kind!=='param'||
      ![0,1].includes(e.left.index)||![0,1].includes(e.right.index))
-    fail('only direct parameter addition/subtraction is supported');
+    fail('only direct parameter addition/subtraction/division is supported');
   const a=get(e.left.index),b=get(e.right.index),r=get(2);
   // Wasm wraps i64; compute signed-overflow bit from original operands and wrapped result.
   // add: (a ^ r) & (b ^ r); subtract: (a ^ b) & (a ^ r).
   const overflow=e.op==='+'
     ? [...a,...r,0x85,...b,...r,0x85,0x83]
     : [...a,...b,0x85,...a,...r,0x85,0x83];
-  const body=[1,1,0x7e,...a,...b,e.op==='+'?0x7c:0x7d,0x21,2,
+  const body=e.op==='/' ? [0,
+    // Return an explicit guest status before either Wasm div_s trap condition.
+    ...b,0x50,0x04,0x40,0x42,0,0x41,2,0x0f,0x0b,
+    ...a,0x42,...Array(9).fill(0x80),0x7f,0x51,
+    ...b,0x42,0x7f,0x51,0x71,0x04,0x40,0x42,0,0x41,1,0x0f,0x0b,
+    ...a,...b,0x7f,0x41,0,0x0b] : [1,1,0x7e,...a,...b,e.op==='+'?0x7c:0x7d,0x21,2,
     ...r,...overflow,0x42,0,0x53,0x0b];
   return [0,97,115,109,1,0,0,0,
     ...section(1,[1,0x60,2,0x7e,0x7e,2,0x7e,0x7f]),

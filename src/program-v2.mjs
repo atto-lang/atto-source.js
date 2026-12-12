@@ -4194,8 +4194,8 @@ function emitProgram(program, options) {
     if(kernels.has(i)){
       // Parameter checks above prevent WebAssembly's implicit modulo coercion.
       // Translate overflow through the original guest error brand, not a host trap.
-      out.push('const [_result,_overflow]=_wasmKernel'+i+'(_p0,_p1);');
-      out.push('if(_overflow)_check(9223372036854775808n);return _check(_result);');
+      out.push('const [_result,_status]=_wasmKernel'+i+'(_p0,_p1);');
+      out.push('if(_status===2)throw _arith("division_by_zero","ORES_I64_DIVISION_BY_ZERO: checked signed 64-bit division by zero");if(_status===1)_check(9223372036854775808n);if(_status!==0)throw new TypeError("E_WASM_KERNEL_STATUS");return _check(_result);');
     }
     else if(returnType==='void')out.push('return;');
     else if(check)out.push('return '+check+'('+emitExpr(fn.body)+');');

@@ -1,12 +1,15 @@
 name: Checked i64 Wasm kernel qualification
 on:
   push:
-    branches: [main, 'feat/checked-i64-wasm-kernel-v1-20261212']
+    branches: [main, 'feat/checked-i64-wasm-kernel-v1-20261212', 'feat/hybrid-checked-division-20261212']
     paths:
       - 'src/program-v2.mjs'
       - 'src/program-ir-v2.mjs'
       - 'src/wasm-i64-kernel-v1.mjs'
       - 'tests/wasm-i64-kernel-v1.test.mjs'
+      - 'tests/wasm-i64-division-v1.test.mjs'
+      - 'tests/fixtures/research-lazy-division-corpus-v1.json'
+      - 'verification/formal/qualified-provider-status-publication.smt2'
       - 'verification/formal/checked-i64-wasm-overflow.smt2'
       - '.github/workflows/wasm-i64-kernel-v1.yml'
   pull_request:
@@ -15,6 +18,9 @@ on:
       - 'src/program-ir-v2.mjs'
       - 'src/wasm-i64-kernel-v1.mjs'
       - 'tests/wasm-i64-kernel-v1.test.mjs'
+      - 'tests/wasm-i64-division-v1.test.mjs'
+      - 'tests/fixtures/research-lazy-division-corpus-v1.json'
+      - 'verification/formal/qualified-provider-status-publication.smt2'
       - 'verification/formal/checked-i64-wasm-overflow.smt2'
       - '.github/workflows/wasm-i64-kernel-v1.yml'
 permissions:
@@ -42,8 +48,8 @@ jobs:
       - name: Execute emitted Wasm, hybrid guests and admission negatives
         run: |
           node --version
-          node --test tests/wasm-i64-kernel-v1.test.mjs
-          node --liftoff-only --test tests/wasm-i64-kernel-v1.test.mjs
+          node --test tests/wasm-i64-kernel-v1.test.mjs tests/wasm-i64-division-v1.test.mjs
+          node --liftoff-only --test tests/wasm-i64-kernel-v1.test.mjs tests/wasm-i64-division-v1.test.mjs
       - name: Replay full-width signed overflow proof and mutation controls
         run: |
           set -eu
@@ -53,6 +59,10 @@ jobs:
           result="$(z3 -smt2 verification/formal/checked-i64-wasm-overflow.smt2)"
           printf '%s\n' "$result"
           test "$result" = "$(printf 'unsat\nunsat\nsat\nsat')"
+          test "$(git hash-object verification/formal/qualified-provider-status-publication.smt2)" = 072229579e41c31a0812c34511275b30bbbc05bc
+          result="$(z3 -smt2 verification/formal/qualified-provider-status-publication.smt2)"
+          printf '%s\n' "$result"
+          test "$result" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
       - name: Execute full compiler suite and syntax checks
         run: |
           npm test
