@@ -2,19 +2,20 @@
 import {decode,snapshotWire} from './actor-adt-data-wire-v1.mjs';
 const maxTicket=(1n<<64n)-1n;
 export class Mailbox {
-  #pending=new Map(); #queued=[]; #bytes=0; #closed=false; #serial=0n;
+  #pending=new Map(); #queued; #head=0; #count=0; #bytes=0; #closed=false; #serial=0n;
   #slots; #capacity;
   constructor(slots,capacity){
     if(!Number.isSafeInteger(slots)||slots<1||slots>4096||
        !Number.isSafeInteger(capacity)||capacity<7||capacity>4096*265)throw new RangeError('bounds');
     this.#slots=slots;this.#capacity=capacity;
+    this.#queued=new Array(slots).fill(undefined);
   }
-  stats(){return {reserved:this.#pending.size,queued:this.#queued.length,bytes:this.#bytes,closed:this.#closed};}
+  stats(){return {reserved:this.#pending.size,queued:this.#count,bytes:this.#bytes,closed:this.#closed};}
   reserve(frame){
     if(this.#closed)throw new Error('closed');
     const snapshot=snapshotWire(frame);
     const value=decode(snapshot);
-    if(this.#pending.size+this.#queued.length>=this.#slots||snapshot.length>this.#capacity-this.#bytes)throw new Error('full');
+    if(this.#pending.size+this.#count>=this.#slots||snapshot.length>this.#capacity-this.#bytes)throw new Error('full');
     if(this.#serial===maxTicket)throw new Error('exhausted');
     const ticket=Object.freeze({});
     this.#pending.set(ticket,{length:snapshot.length,value});
@@ -26,28 +27,34 @@ export class Mailbox {
   commit(ticket){
     if(this.#closed)throw new Error('closed');
     const entry=this.#entry(ticket);
-    this.#queued.push(entry);this.#pending.delete(ticket);
+    this.#queued[(this.#head+this.#count)%this.#slots]=entry;
+    this.#count++;this.#pending.delete(ticket);
   }
   rollback(ticket){
     const entry=this.#entry(ticket);this.#pending.delete(ticket);this.#bytes-=entry.length;
   }
+  // Clear the consumed reference before reusing the fixed-capacity slot.
+  #dequeue(){
+    if(!this.#count)return undefined;
+    const entry=this.#queued[this.#head];
+    this.#queued[this.#head]=undefined;
+    this.#head=(this.#head+1)%this.#slots;
+    this.#count--;this.#bytes-=entry.length;
+    return entry;
+  }
   // Dequeue is not handler completion, durable settlement or application ACK.
   poll(){
-    const entry=this.#queued[0];
-    if(!entry)return {kind:this.#closed?'closed_drained':'open_empty'};
-    const result={kind:'message',value:entry.value};
-    this.#queued.shift();this.#bytes-=entry.length;return result;
+    if(!this.#count)return {kind:this.#closed?'closed_drained':'open_empty'};
+    const result={kind:'message',value:this.#queued[this.#head].value};
+    this.#dequeue();return result;
   }
-  receive(){
-    const entry=this.#queued.shift();if(!entry)return undefined;
-    this.#bytes-=entry.length;return entry.value;
-  }
+  receive(){return this.#dequeue()?.value;}
   // Graceful close retains committed DATA. Forced abort discards it.
   // The count is not a per-message settlement receipt.
   abort(){
     this.close();
-    const discarded=this.#queued.length;
-    this.#queued.length=0;this.#bytes=0;
+    const discarded=this.#count;
+    while(this.#count)this.#dequeue();
     return discarded;
   }
   close(){
