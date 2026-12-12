@@ -60,20 +60,36 @@ class Reader{
   resolveDelegates(o){
     if(!o.ctors.some(c=>c.delegate))return;
     demand(o.ctors.length<=64,'invalid delegation certificate size');
+    const signatures=new Map();
+    for(let i=0;i<o.ctors.length;i++){
+      const key=o.ctors[i].formals.map(p=>p.type).join(',');
+      demand(!signatures.has(key),'ambiguous constructor signature');
+      signatures.set(key,i);
+    }
     const edges=o.ctors.map(c=>{
       if(!c.delegate)return -1;
-      const matches=o.ctors.map((t,i)=>({t,i})).filter(({t})=>t.formals.length===c.delegate.length&&t.formals.every((p,i)=>p.type===c.delegate[i].type));
-      demand(matches.length===1,'unresolved constructor delegation or ambiguous signature');
-      return matches[0].i;
+      const key=c.delegate.map(a=>a.type).join(',');
+      demand(signatures.has(key),'unresolved constructor delegation or ambiguous signature');
+      return signatures.get(key);
     });
-    const ranks=Array(edges.length).fill(0);
+    // Each vertex enters the active path at most once. Reuse a certified
+    // suffix instead of traversing it once per predecessor.
+    const ranks=edges.map(e=>e===-1?0:-1);
+    const active=new Uint8Array(edges.length),path=new Uint8Array(edges.length);
     for(let start=0;start<edges.length;start++){
-      let current=start,distance=0;
-      while(edges[current]!==-1){
-        demand(++distance<edges.length,'constructor delegation cycle');
+      let current=start,length=0;
+      while(ranks[current]<0){
+        demand(!active[current],'constructor delegation cycle');
+        active[current]=1;
+        path[length++]=current;
         current=edges[current];
       }
-      ranks[start]=distance;
+      let rank=ranks[current];
+      while(length){
+        const vertex=path[--length];
+        ranks[vertex]=++rank;
+        active[vertex]=0;
+      }
     }
     validateDelegationRanks(edges,ranks);
     // Rebind every checked edge to its exact source signature before emission.

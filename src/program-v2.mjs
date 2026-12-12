@@ -1107,11 +1107,28 @@ class Parser {
         if(GENERATOR_RESERVED.has(name)||isProtectedPreludeIdentity(name)||name==='Error')
           fail('E_CATCH_BINDING: invalid catch binding',this.peek());
         this.expect('{');const handler=this.statementSequence(['}'],depth+1);this.expect('}');
+        // One literal stdout cleanup per finally region. Reuse the already
+        // capability-checked lexical cleanup node, outside both protected and
+        // handler regions. General cleanup statements remain unsupported.
+        let cleanup=null;
+        if(this.eat('finally')){
+          this.expect('{');
+          if(this.peek().value!=='}'){
+            if(!['stdio . out . write (','process . stdout . write (','stdio . stdout . write ('].includes(this.tokens.slice(this.i,this.i+6).map(t=>t.value).join(' ')))
+              fail('E_FINALLY_PROFILE: expected one literal stdout write',this.peek());
+            this.i+=6;
+            const message=this.peek();
+            if(message.kind!=='localString')fail('E_STDOUT_LITERAL: bounded string literal required',message);
+            this.i++;this.expect(')');this.expect(';');
+            cleanup=message.literal;
+          }
+          this.expect('}');
+        }
         // The expression IR has no explicit fallthrough continuation yet. Never
         // execute a subsequent statement inside the protected catch region.
         if(!this.returnsOnAllPaths(body)||!this.returnsOnAllPaths(handler))
           fail('E_TRY_FALLTHROUGH_UNSUPPORTED: both protected and handler paths must terminate',this.peek());
-        statements.push({kind:'tryCatch',name,body,handler});
+        statements.push({kind:'tryCatch',name,body,handler,cleanup});
       } else if(this.eat('defer')){
         if(depth!==0||!['stdio . out . write (','process . stdout . write ('].includes(this.tokens.slice(this.i,this.i+6).map(t=>t.value).join(' ')))fail('E_STDOUT_PROFILE: only root literal stdout defer supported',this.peek());
         this.i+=6;const message=this.peek();
@@ -1459,7 +1476,10 @@ class Parser {
         if(result===null)fail('RETURN_EXPLICIT_REQUIRED: conditional return needs a fallback');
         result={kind:'conditionalReturn',subject:stmt.subject,selectors:stmt.selectors,fallback:result};
       }
-      else if(stmt.kind==='tryCatch')result={kind:'tryCatch',name:stmt.name,body:this.lowerStatements(stmt.body,null),handler:this.lowerStatements(stmt.handler,null)};
+      else if(stmt.kind==='tryCatch'){
+        result={kind:'tryCatch',name:stmt.name,body:this.lowerStatements(stmt.body,null),handler:this.lowerStatements(stmt.handler,null)};
+        if(stmt.cleanup!==null)result={kind:'rootStdoutDefer',message:stmt.cleanup,body:result};
+      }
       else if(stmt.kind==='ordinaryLoop'){
         if(result===null)fail('RETURN_EXPLICIT_REQUIRED: loop requires continuation');
         result={kind:'ordinaryLoop',condition:stmt.condition,steps:stmt.steps,body:result};
@@ -1521,7 +1541,7 @@ class Parser {
         if(total>MAX_TOKENS)fail('expanded conditional IR node budget exceeded');
       }
       switch(expr.kind){
-        case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'stageArg':break;
+        case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'caughtTypeTest':case 'stageArg':break;
         case 'stageSelf':add(expr.inner);break;
         case 'closedNamedStage':add(expr.input);add(expr.body);break;
         case 'tryCatch':add(expr.body);add(expr.handler);break;
@@ -1959,6 +1979,18 @@ class Parser {
             if(op==='>'&&['val','const','let'].includes(this.tokens[this.i+2]?.value))break;
             fail('typed I/O requires capability and suspension lowering; not a numeric shift',token);
           }
+        }
+        if(op==='is' && min<=8 && this.tokens[this.i+1]?.value==='type' &&
+           ['ArithmeticOverflowError','DivisionByZeroError'].includes(this.tokens[this.i+2]?.value)){
+          if(left.kind!=='variable')fail('E_CAUGHT_TYPE: expected caught Error binding',token);
+          const errorType=this.tokens[this.i+2].value;
+          if(this.denotationTargets.has(errorType)||this.literalDenotations.has(errorType)||
+             this.patternTypeNames.has(errorType)||this.patternTypeAliases.has(errorType)||
+             this.patternEnums.has(errorType)||this.patternConstants.has(errorType))
+            fail('E_CAUGHT_TYPE: shadowed core arithmetic error',token);
+          this.i+=3;
+          left={kind:'caughtTypeTest',name:left.name,errorType};
+          continue;
         }
         if (op==='?' && min<=1) {
           this.i++;
@@ -2976,7 +3008,7 @@ function resolveProgram(parsed, indexLocals) {
       case 'trapOptionCapture':return 'trapOptionResult';
       case 'trapMethod':return expr.name==='unwrap'?'int':'bool';
       case 'trapOptionMethod':return expr.name==='unwrap'?'option<int>':'bool';
-      case 'bool':case 'not':case 'compare':case 'boolCompare':case 'stringCompare':case 'numericCompare':case 'symbolCompare':return 'bool';
+      case 'caughtTypeTest':case 'bool':case 'not':case 'compare':case 'boolCompare':case 'stringCompare':case 'numericCompare':case 'symbolCompare':return 'bool';
       case 'symbol':return 'symbol';
       case 'string':case 'stringCapture':return 'string';
       case 'boolCapture':return 'bool';
@@ -3185,6 +3217,14 @@ function resolveProgram(parsed, indexLocals) {
           fail('E_EFFECT_PROFILE: explicit result type and unshadowed core Error required');
         return expr;
       case 'int':case 'float':case 'bool':case 'string':case 'symbol':return expr;
+      case 'caughtTypeTest':{
+        const binding=bindings.findLast(b=>b.name===expr.name);
+        const type=expr.errorType;
+        if(binding?.type!=='caughtError'||owner.params.includes(type)||bindings.some(b=>b.name===type)||
+           classByName.has(type)||modules.includes(type)||[...functions,...generators].some(f=>f.name===type))
+          fail('E_CAUGHT_TYPE: scoped catch and unshadowed core arithmetic error required');
+        return {kind:'caughtTypeTest',slot:binding.slot,errorType:type};
+      }
       case 'intTypeTest': {
         const inner=resolve(expr.inner,owner,depth+1,bindings);
         if(resolvedType(inner,owner)!=='int')fail('int type test requires statically proven int in program-v2');
@@ -3716,6 +3756,11 @@ function emitProgram(program) {
     if(depth > MAX_DEPTH) fail('codegen depth exceeded');
     switch(expr.kind) {
       case 'tryCatch':return '(()=>{try{return '+emitExpr(expr.body,depth+1)+';}catch(_v'+expr.slot+'){if(!_isOrdinaryGuest(_v'+expr.slot+'))throw _v'+expr.slot+';return '+emitExpr(expr.handler,depth+1)+';}})()';
+      case 'caughtTypeTest':{
+        const error='_v'+expr.slot;
+        const code=expr.errorType==='ArithmeticOverflowError'?'integer_overflow':'division_by_zero';
+        return '(_arithmeticBrand.has('+error+')&&'+error+'.code==='+JSON.stringify(code)+')';
+      }
       case 'rethrow':return '(()=>{throw _v'+expr.slot+';})()';
       case 'throwError':return '(()=>{throw _checkGuestError('+emitExpr(expr.value,depth+1)+');})()';
       case 'guestEffect':return '_guestEffect('+JSON.stringify(expr.effect)+','+JSON.stringify(expr.message)+')';
