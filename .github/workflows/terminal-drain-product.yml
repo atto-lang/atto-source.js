@@ -1,0 +1,52 @@
+name: Terminal drain independent-lane product
+on:
+  pull_request:
+    paths:
+      - 'src/actor-terminal-drain.mjs'
+      - 'tests/terminal-drain-product.test.mjs'
+      - 'formal/terminal-drain-product.smt2'
+      - 'formal/terminal-drain-n-lane.smt2'
+      - 'formal/terminal-drain-generation.smt2'
+      - '.github/workflows/terminal-drain-product.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  product:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Execute exact reducer and product contract
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/actor-terminal-drain.mjs)" = ce1b68ee19786d57e1d8bd26590468f182811ce3
+          test "$(git hash-object tests/terminal-drain-product.test.mjs)" = 32d338f471ca94aff3e2fef5e6d11a24bc667782
+          test "$(git hash-object formal/terminal-drain-product.smt2)" = 1ed916c7487304da8b6d2beef8452d7a8437933c
+          node --test tests/terminal-drain-product.test.mjs | tee "$RUNNER_TEMP/product.txt"
+          grep -Fxq '# PASS PRODUCT schedules=14406 steps=28812 commutations=4802' "$RUNNER_TEMP/product.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 formal/terminal-drain-product.smt2 > "$RUNNER_TEMP/product-proof.txt"
+          printf '%s\n' unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/product-expected.txt"
+          diff -u "$RUNNER_TEMP/product-expected.txt" "$RUNNER_TEMP/product-proof.txt"
+          cat "$RUNNER_TEMP/product-proof.txt"
+          test "$(git hash-object formal/terminal-drain-n-lane.smt2)" = bf038a19a413c31d68fceb85924a5bc24fe87332
+          z3 formal/terminal-drain-n-lane.smt2 > "$RUNNER_TEMP/n-lane-proof.txt"
+          diff -u "$RUNNER_TEMP/product-expected.txt" "$RUNNER_TEMP/n-lane-proof.txt"
+          cat "$RUNNER_TEMP/n-lane-proof.txt"
+          test "$(git hash-object formal/terminal-drain-generation.smt2)" = e9621a4ba128ec163cae4ddf2aebad8218cd5280
+          z3 formal/terminal-drain-generation.smt2 > "$RUNNER_TEMP/generation-proof.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/generation-expected.txt"
+          diff -u "$RUNNER_TEMP/generation-expected.txt" "$RUNNER_TEMP/generation-proof.txt"
+          cat "$RUNNER_TEMP/generation-proof.txt"
