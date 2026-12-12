@@ -1,3 +1,4 @@
+import {schemaHeaderFromTokens} from "./schema-header-resolution-v1.mjs";
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
 import {createScalarIR, validateScalarIR, UnresolvedScalarName} from './scalar-ir.mjs';
@@ -45,6 +46,12 @@ function validateSourceText(src) {
   }
   if (new TextEncoder().encode(src).byteLength > MAX_BYTES)
     throw new CompileError('invalid or oversized source');
+}
+/** Bounded metadata-only header inspection; does not compile a schema program. */
+export function inspectSchemaHeader(source) {
+  if(typeof source!=="string"||!source.length||source.length>4096||!/^[A-Za-z0-9_, \t\r\n]+$/.test(source))
+    throw new CompileError("E_SCHEMA_HEADER: unsupported header source");
+  return schemaHeaderFromTokens(lex(source).tokens);
 }
 function lex(src, allowLambdaPairs = false) {
   validateSourceText(src);
