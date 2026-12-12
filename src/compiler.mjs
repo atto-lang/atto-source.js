@@ -58,7 +58,11 @@ export function inspectSchemaHeader(source) {
 export function inspectSchemaBody(source, identity) {
   if(typeof source!=="string"||source.length>32768||!/^[A-Za-z0-9_,; \t\r\n]+$/.test(source))
     throw new CompileError("E_SCHEMA_BODY: unsupported body source");
-  const ir=schemaBodyFromTokens(lex(source).tokens,identity);
+  const tokens=lex(source).tokens;
+  // This preview preserves wire names exactly; do not admit lexer-normalized aliases.
+  for(const t of tokens)if(t.kind==="id"&&source.slice(t.offset,t.offset+t.value.length)!==t.value)
+    throw new CompileError("E_SCHEMA_BODY: normalized identifier not representable");
+  const ir=schemaBodyFromTokens(tokens,identity);
   return {ir,canonical:canonicalBodyIR(ir)};
 }
 function lex(src, allowLambdaPairs = false) {
