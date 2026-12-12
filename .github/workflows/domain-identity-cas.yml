@@ -1,9 +1,11 @@
 name: Domain identity CAS safety
 on:
-  push:
-    paths: ['formal/DomainIdentityCas.smt2', '.github/workflows/domain-identity-cas.yml']
   pull_request:
-    paths: ['formal/DomainIdentityCas.smt2', '.github/workflows/domain-identity-cas.yml']
+    paths: [formal/DomainIdentityCas.smt2, formal/verify_domain_identity_cas.rs, .github/workflows/domain-identity-cas.yml]
+  push:
+    branches: [main]
+    paths: [formal/DomainIdentityCas.smt2, formal/verify_domain_identity_cas.rs, .github/workflows/domain-identity-cas.yml]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -15,27 +17,22 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: 1.88.0
       - name: Install solver
         run: |
-          sudo apt-get update
-          sudo apt-get install -y z3
-          z3 --version
-      - name: Exact transcript
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+      - name: Compile and execute exact CAS transcript
         env:
-          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object formal/DomainIdentityCas.smt2)" = 792f23a928c862966d2c87be3f6c85f0a4532954
-          timeout 60s z3 -smt2 formal/DomainIdentityCas.smt2 2> "$RUNNER_TEMP/cas.err" | tee "$RUNNER_TEMP/cas.out"
-          test ! -s "$RUNNER_TEMP/cas.err"
-          python3 - <<'PY'
-          from pathlib import Path
-          import os
-          labels=["no counter decrease UNSAT","exhaustion sticky UNSAT","zero sticky UNSAT","duplicate successful ID UNSAT","stale CAS denied UNSAT","two final IDs SAT","mutant fetch-add wraps SAT","mutant stale read store duplicates SAT"]
-          expected=[v for l in labels for v in (l,l.split()[-1].lower())]
-          if (Path(os.environ["RUNNER_TEMP"])/"cas.out").read_text().splitlines()!=expected:
-              raise SystemExit("unexpected solver transcript")
-          print("DOMAIN_IDENTITY_CAS_PASS 5 UNSAT 3 SAT")
-          PY
-          git diff --exit-code HEAD --
+          test "$(git hash-object formal/verify_domain_identity_cas.rs)" = '06d5eb88fc6fbb8a1689c62b806f1cce4e4e80c6'
+          rustc --edition=2021 -D warnings formal/verify_domain_identity_cas.rs -o "$RUNNER_TEMP/domain-identity-cas"
+          timeout 60s "$RUNNER_TEMP/domain-identity-cas"
+          test -z "$(git status --porcelain --untracked-files=all)"

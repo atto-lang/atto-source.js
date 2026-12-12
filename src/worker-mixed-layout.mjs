@@ -1,8 +1,10 @@
 import {MixedLayoutGeometry} from "./mixed-layout-geometry.mjs";
+import {RuntimeRowsV1} from "./runtime-rows-v1.mjs";
 
 // Worker-private heterogeneous payloads. Neither the backing ArrayBuffer nor
 // a live DataView/TypedArray is ever returned to guest or host callers.
 const nativeInteger = Number.isInteger;
+const nativeSafeInteger = Number.isSafeInteger;
 const nativeFinite = Number.isFinite;
 const NativeArray = Array;
 const arrayPush = Array.prototype.push;
@@ -19,6 +21,7 @@ const fill=Uint8Array.prototype.fill;
 
 export class WorkerMixedLayout {
   #geometry;
+  #rows;
   #buffer;
   #view;
   #retired=false;
@@ -27,10 +30,15 @@ export class WorkerMixedLayout {
     this.#geometry=new MixedLayoutGeometry(options);
     if(this.#geometry.rows===0 || this.#geometry.byteLength===0)
       throw new RangeError("actor store requires nonzero storage");
+    // Fixed-row callers retain their original fully initialized semantics.
+    // Opt-in append-only stores fence their uninitialized capacity tail.
+    this.#rows=new RuntimeRowsV1(this.#geometry.rows,options?.initialLength);
     this.#buffer=new NativeBuffer(this.#geometry.byteLength);
     this.#view=new NativeDataView(this.#buffer);
   }
-  get rows(){return this.#geometry.rows;}
+  get rows(){return this.#rows.length;}
+  get capacity(){return this.#rows.capacity;}
+  appendZeroedRow(){this.#live();return this.#rows.append();}
   get fields(){return this.#geometry.fields;}
   get layout(){return this.#geometry.layout;}
   get byteLength(){return this.#geometry.byteLength;}
@@ -38,10 +46,16 @@ export class WorkerMixedLayout {
   get retired(){return this.#retired;}
 
   #live(){if(this.#retired)throw new Error("mixed actor layout retired");}
-  address(row,field){this.#live();return this.#geometry.address(row,field);}
+  #checkRow(row){
+    if (!nativeSafeInteger(row)||row<0||row>=this.#rows.capacity)
+      throw new RangeError("mixed row/field out of bounds");
+    this.#rows.checkRow(row);
+  }
+  address(row,field){this.#live();this.#checkRow(row);return this.#geometry.address(row,field);}
 
   read(row,field) {
     this.#live();
+    this.#checkRow(row);
     const at=this.#geometry.offsetAt(row,field);
     switch(this.#geometry.typeOf(field)){
       case "u32":case "ref32":return getU32.call(this.#view,at,true);
@@ -57,6 +71,7 @@ export class WorkerMixedLayout {
 
   write(row,field,value){
     this.#live();
+    this.#checkRow(row);
     const at=this.#geometry.offsetAt(row,field);
     switch(this.#geometry.typeOf(field)){
       case "u32":case "ref32":

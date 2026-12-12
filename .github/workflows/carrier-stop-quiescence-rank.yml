@@ -1,10 +1,10 @@
 name: Carrier STOP quiescence ranking
 on:
   pull_request:
-    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.py', 'verification/bounded_stop.py', 'verification/carrier_stop_exact_length_mutations.py', '.github/workflows/carrier-stop-quiescence-rank.yml']
+    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.py', 'verification/bounded_stop.py', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
   push:
     branches: [main]
-    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.py', 'verification/bounded_stop.py', 'verification/carrier_stop_exact_length_mutations.py', '.github/workflows/carrier-stop-quiescence-rank.yml']
+    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.py', 'verification/bounded_stop.py', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,6 +17,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: 1.88.0
       - name: Install solver
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
       - name: Verify conservation, ranking, and negative controls
@@ -42,8 +45,8 @@ jobs:
           test ! -s "$RUNNER_TEMP/stop-length.err"
           cat "$RUNNER_TEMP/stop-length.log"
           { for i in {1..6}; do echo unsat; done; for i in {1..2}; do echo sat; done; } | diff - "$RUNNER_TEMP/stop-length.log"
-          test "$(git hash-object verification/carrier_stop_exact_length_mutations.py)" = e58d9920608769872ee69637cc3c5861d8fefcc1
-          python3 -I verification/carrier_stop_exact_length_mutations.py
-          python3 -I -O verification/carrier_stop_exact_length_mutations.py
+          test "$(git hash-object verification/carrier_stop_exact_length_mutations.rs)" = '112c7888204f688576d755582279880c5cb46946'
+          rustc --edition=2021 -D warnings verification/carrier_stop_exact_length_mutations.rs -o "$RUNNER_TEMP/stop-length-mutants"
+          timeout 90s "$RUNNER_TEMP/stop-length-mutants"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

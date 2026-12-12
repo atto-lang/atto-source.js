@@ -8,16 +8,18 @@ const validOwner = x => typeof x === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(x
 
 export function createWorkerControlLoop({
   maxOwners = 256, maxSuspended = 1024, maxReady = 1024, maxControl = 4,
+  maxOrdinaryControl = 4, maxOrdinaryBurst = 2,
   postTurn = callback => setTimeout(callback, 0),
   onTurnError = () => {}
 } = {}) {
-  if (![maxOwners,maxSuspended,maxReady,maxControl].every(n => validLimit(n, 65536)) ||
+  if (![maxOwners,maxSuspended,maxReady,maxControl,maxOrdinaryControl,maxOrdinaryBurst].every(n => validLimit(n, 65536)) ||
       typeof postTurn !== 'function' || typeof onTurnError !== 'function') {
     throw new TypeError('invalid control-loop configuration');
   }
 
   const owners = new Map(), epochs = new Map(), waiting = new Map(), ticketEntries = new WeakMap();
-  const ready = [], control = [], settled = [];
+  const ready = [], control = [], ordinaryControl = [], settled = [];
+  let ordinaryBurst = 0;
   // Physical credits survive every park/resume until logical unwind quiesces.
   const ownerFences = new Map();
   let retainedOwners = 0;
@@ -52,7 +54,7 @@ export function createWorkerControlLoop({
     }
     return true;
   };
-  const backlog = () => ready.length + control.length;
+  const backlog = () => ready.length + control.length + ordinaryControl.length;
 
   function report(error) {
     errors++;
@@ -63,7 +65,7 @@ export function createWorkerControlLoop({
     if (closed) return;
     closed = true;
     owners.clear(); epochs.clear(); waiting.clear(); cooperatePending.clear(); ready.length = 0;
-    control.length = 0; settled.length = 0;
+    control.length = 0; ordinaryControl.length = 0; settled.length = 0; ordinaryBurst = 0;
     report(error);
   }
 
@@ -106,8 +108,15 @@ export function createWorkerControlLoop({
     executing = true;
     try {
       // CONTROL has reserved queue capacity independent of DATA readiness.
-      const isControl = control.length > 0;
-      const item = isControl ? control.shift() : ready.shift();
+      // Existing CONTROL remains urgent and strictly prioritized. Only the
+      // explicitly classified ordinary lane is subject to the burst bound.
+      const urgent = control.length > 0;
+      const ordinary = !urgent && ordinaryControl.length > 0 &&
+        (ready.length === 0 || ordinaryBurst < maxOrdinaryBurst);
+      const isControl = urgent || ordinary;
+      const item = urgent ? control.shift() : ordinary ? ordinaryControl.shift() : ready.shift();
+      if (ordinary) ordinaryBurst = Math.min(maxOrdinaryBurst, ordinaryBurst + 1);
+      else if (!urgent && item) ordinaryBurst = 0;
       if (!item) return;
       if (!active(item.owner, item.epoch) ||
           (item.entry && waiting.get(item.entry.id) !== item.entry)) {
@@ -176,7 +185,7 @@ export function createWorkerControlLoop({
         entry.value = undefined;
       }
     }
-    for (const queue of [ready, control, settled]) {
+    for (const queue of [ready, control, ordinaryControl, settled]) {
       for (let i = queue.length - 1; i >= 0; i--) {
         if (queue[i].owner === owner && queue[i].epoch === epoch) {
           queue.splice(i, 1);
@@ -229,6 +238,10 @@ export function createWorkerControlLoop({
     },
     admitControl(owner, epoch, run, value) {
       return enqueue(control, maxControl, owner, epoch, run, value);
+    },
+    // Trusted host classification only; panic/STOP/safety traffic uses admitControl.
+    admitOrdinaryControl(owner, epoch, run, value) {
+      return enqueue(ordinaryControl, maxOrdinaryControl, owner, epoch, run, value);
     },
     requestCooperate(owner, epoch) {
       if (!validOwner(owner) || !validEpoch(epoch))
@@ -303,11 +316,12 @@ export function createWorkerControlLoop({
       if (executing || retainedOwners!==0) return false;
       if (closed) return;
       closed = true;
-      owners.clear(); epochs.clear(); waiting.clear(); cooperatePending.clear(); ready.length = 0; control.length = 0; settled.length = 0;
+      owners.clear(); epochs.clear(); waiting.clear(); cooperatePending.clear(); ready.length = 0; control.length = 0; ordinaryControl.length = 0; settled.length = 0; ordinaryBurst = 0;
     },
     get stats() {
       return Object.freeze({closed, owners: owners.size, suspended: waiting.size,
-        ready: ready.length, control: control.length, settled: settled.length, completed, dropped, errors,
+        ready: ready.length, control: control.length, ordinaryControl: ordinaryControl.length,
+        ordinaryBurst, settled: settled.length, completed, dropped, errors,
         cooperatePending: cooperatePending.size, cooperateRequests, cooperateDeferrals,
         cooperateCoalesced, retainedOwners});
     }
