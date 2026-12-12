@@ -1,5 +1,5 @@
 // Serialized trusted-host DATA copy mailbox. No guest/runtime authority.
-import {decode,snapshotWire} from './actor-adt-data-wire-v1.mjs';
+import {decodeWithExtent} from './actor-adt-data-wire-v1.mjs';
 const maxTicket=(1n<<64n)-1n;
 export class Mailbox {
   #pending=new Map(); #queued; #head=0; #count=0; #bytes=0; #closed=false; #serial=0n;
@@ -15,13 +15,12 @@ export class Mailbox {
   closedAndDrained(){return this.#closed&&this.#pending.size===0&&this.#count===0&&this.#bytes===0;}
   reserve(frame){
     if(this.#closed)throw new Error('closed');
-    const snapshot=snapshotWire(frame);
-    const value=decode(snapshot);
-    if(this.#pending.size+this.#count>=this.#slots||snapshot.length>this.#capacity-this.#bytes)throw new Error('full');
+    const {length,value}=decodeWithExtent(frame);
+    if(this.#pending.size+this.#count>=this.#slots||length>this.#capacity-this.#bytes)throw new Error('full');
     if(this.#serial===maxTicket)throw new Error('exhausted');
     const ticket=Object.freeze({});
-    this.#pending.set(ticket,{length:snapshot.length,value});
-    this.#serial++;this.#bytes+=snapshot.length;return ticket;
+    this.#pending.set(ticket,{length,value});
+    this.#serial++;this.#bytes+=length;return ticket;
   }
   #entry(ticket){
     const entry=this.#pending.get(ticket);if(!entry)throw new Error('ticket');return entry;

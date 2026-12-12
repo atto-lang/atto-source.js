@@ -8,6 +8,7 @@ on:
       - 'tests/actor-adt-mailbox-mixed-abort-v1.test.mjs'
       - 'tests/actor-adt-mailbox-identity-history-v1.test.mjs'
       - 'tests/actor-adt-mailbox-ring-v1.test.mjs'
+      - 'tests/actor-adt-mailbox-extent-v1.test.mjs'
       - '.github/workflows/actor-adt-mailbox-host-v1.yml'
   workflow_dispatch:
 permissions:
@@ -23,4 +24,4 @@ jobs:
       - run: |
           set -euo pipefail
           git rev-parse HEAD HEAD^{tree}
-          node --test tests/actor-adt-mailbox-v1.test.mjs tests/actor-adt-mailbox-mixed-abort-v1.test.mjs tests/actor-adt-mailbox-identity-history-v1.test.mjs tests/actor-adt-mailbox-ring-v1.test.mjs
+          node --test tests/actor-adt-mailbox-v1.test.mjs tests/actor-adt-mailbox-mixed-abort-v1.test.mjs tests/actor-adt-mailbox-identity-history-v1.test.mjs tests/actor-adt-mailbox-ring-v1.test.mjs tests/actor-adt-mailbox-extent-v1.test.mjs
