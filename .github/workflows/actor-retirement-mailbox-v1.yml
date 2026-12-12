@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/actor-retirement-mailbox-v1.mjs'
       - 'tests/actor-retirement-mailbox-v1.test.mjs'
+      - 'tests/actor-retirement-cancel-v1.test.mjs'
       - '.github/workflows/actor-retirement-mailbox-v1.yml'
       - 'src/actor-adt-mailbox-v1.mjs'
       - 'src/actor-adt-data-wire-v1.mjs'
@@ -26,4 +27,4 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - run: node --test tests/actor-adt-mailbox-extent-v1.test.mjs tests/actor-adt-mailbox-ring-v1.test.mjs tests/actor-adt-mailbox-v1.test.mjs tests/actor-retirement-ledger-v1.test.mjs tests/actor-adt-mailbox-identity-history-v1.test.mjs tests/actor-adt-mailbox-mixed-abort-v1.test.mjs tests/actor-retirement-mailbox-v1.test.mjs
+      - run: node --test tests/actor-adt-mailbox-extent-v1.test.mjs tests/actor-adt-mailbox-ring-v1.test.mjs tests/actor-adt-mailbox-v1.test.mjs tests/actor-retirement-ledger-v1.test.mjs tests/actor-adt-mailbox-identity-history-v1.test.mjs tests/actor-adt-mailbox-mixed-abort-v1.test.mjs tests/actor-retirement-mailbox-v1.test.mjs tests/actor-retirement-cancel-v1.test.mjs
