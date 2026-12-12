@@ -1,0 +1,46 @@
+// Opt-in pure checked-i64 kernel lowering. The caller supplies validated Program V2 IR.
+// No imports, linear memory, suspension, or ownership transfer in this profile.
+function fail(reason) { throw new TypeError('E_WASM_KERNEL_PROFILE: '+reason); }
+const get = i => [0x20,i];
+function section(id,bytes) {
+  // All sections in this fixed two-parameter profile are shorter than 128 bytes.
+  if(bytes.length>=128)fail('section limit');
+  return [id,bytes.length,...bytes];
+}
+export function lowerCheckedI64KernelV1(fn) {
+  if(fn.kind!=='fnc'||fn.module!==null||!fn.pub||fn.params.length!==2||
+     (fn.returnType??'int')!=='int'||(fn.paramTypes??['int','int']).some(t=>t!=='int')||fn.throws)
+    fail('public root two-int function required');
+  const e=fn.body;
+  if(e.kind!=='binary'||!['+','-'].includes(e.op)||
+     e.left.kind!=='param'||e.right.kind!=='param'||
+     ![0,1].includes(e.left.index)||![0,1].includes(e.right.index))
+    fail('only direct parameter addition/subtraction is supported');
+  const a=get(e.left.index),b=get(e.right.index),r=get(2);
+  // Wasm wraps i64; compute signed-overflow bit from original operands and wrapped result.
+  // add: (a ^ r) & (b ^ r); subtract: (a ^ b) & (a ^ r).
+  const overflow=e.op==='+'
+    ? [...a,...r,0x85,...b,...r,0x85,0x83]
+    : [...a,...b,0x85,...a,...r,0x85,0x83];
+  const body=[1,1,0x7e,...a,...b,e.op==='+'?0x7c:0x7d,0x21,2,
+    ...r,...overflow,0x42,0,0x53,0x0b];
+  return [0,97,115,109,1,0,0,0,
+    ...section(1,[1,0x60,2,0x7e,0x7e,2,0x7e,0x7f]),
+    ...section(3,[1,0]),...section(7,[1,3,114,117,110,0,0]),
+    ...section(10,[1,body.length,...body])];
+}
+export function selectCheckedI64KernelsV1(program,names) {
+  const result=new Map();
+  if(names===undefined)return result;
+  if(!Array.isArray(names)||names.length<1||names.length>32)fail('one to 32 explicit kernel names required');
+  const seen=new Set();
+  for(const name of names){
+    if(typeof name!=='string'||seen.has(name))fail('invalid or duplicate kernel name');
+    seen.add(name);
+    const indices=program.functions.flatMap((f,i)=>f.module===null&&f.pub&&f.name===name?[i]:[]);
+    if(indices.length!==1||(program.generators??[]).some(g=>g.module===null&&g.pub&&g.name===name))
+      fail('unknown or overloaded kernel');
+    const i=indices[0];result.set(i,lowerCheckedI64KernelV1(program.functions[i]));
+  }
+  return result;
+}
