@@ -135,6 +135,10 @@ export function createWorkerControlLoop({
       }
       // The queued completion remains cancellable until this exact dispatch.
       if (item.entry) waiting.delete(item.entry.id);
+      // Accepted staged completions have first claim on freed ready capacity.
+      // Promote before running a callback that could otherwise refill the slot
+      // indefinitely. Do not promote before the cooperation deferral above.
+      promoteSettled();
       runningOwner = item.owner;
       try {
         const result = item.run(item.value);
