@@ -4,26 +4,38 @@ import {mkdirSync, writeFileSync, renameSync, lstatSync, readdirSync, openSync, 
 import {join} from 'node:path';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const digest = v => typeof v === 'string' && v.length === 64 && /^[0-9a-f]+$/.test(v);
-function build(census) {
+function build(census, described = false) {
   if (!Array.isArray(census) || census.length > 4096) throw new TypeError('census');
   const files = new Map(), records = [];
   let total = 0;
   for (const entry of census) {
-    if (!Array.isArray(entry) || entry.length !== 5) throw new TypeError('entry');
-    const [literal, provider, schema, options, payload] = entry;
+    if (!Array.isArray(entry) || entry.length !== (described ? 6 : 5)) throw new TypeError('entry');
+    const [literal, provider, schema, options, payload, metadata] = entry;
+    if (described && (!Buffer.isBuffer(metadata) || metadata.length > 1048576)) throw new TypeError('metadata');
     if (![literal, provider, schema, options].every(digest) || !Buffer.isBuffer(payload)) throw new TypeError('value');
     const file = literal + '.payload';
-    if (files.has(file) || (total += payload.length) > 16*1024*1024) throw new TypeError('duplicate or budget');
+    if (files.has(file) || (total += payload.length + (described ? metadata.length : 0)) > 16*1024*1024) throw new TypeError('duplicate or budget');
     const data = Buffer.from(payload);
     files.set(file,data);
-    records.push({file,literal,options,payload:hash(data),provider,schema,size:data.length});
+    const extra = {};
+    if (described) {
+      const bytes=Buffer.from(metadata), name=literal+'.metadata';
+      files.set(name,bytes);
+      Object.assign(extra,{metadata:hash(bytes),metadata_file:name,metadata_size:bytes.length});
+    }
+    records.push({file,literal,...extra,options,payload:hash(data),provider,schema,size:data.length});
   }
   records.sort((a,b) => a.literal < b.literal ? -1 : a.literal > b.literal ? 1 : 0);
-  const manifest = JSON.stringify({entries:records,version:1})+'\n';
+  const manifest = JSON.stringify({entries:records,version:described?2:1})+'\n';
   return {files,manifest};
 }
 export function publishCheckedStrings(destination, census) {
-  const {files,manifest}=build(census);
+  publish(destination,build(census));
+}
+export function publishDescribedStrings(destination,census) {
+  publish(destination,build(census,true));
+}
+function publish(destination,{files,manifest}) {
   mkdirSync(destination,{mode:0o700});
   for (const [file,data] of files) writeFileSync(join(destination,file),data,{flag:'wx',mode:0o600});
   const temp = join(destination,'.manifest.tmp');
@@ -34,7 +46,12 @@ export function publishCheckedStrings(destination, census) {
 // Compare to an independent checked census, never trust the bundle's manifest.
 // Trusted parent and quiescent output required; Node lacks directory-relative open.
 export function matchesCheckedStrings(destination,census) {
-  const {files,manifest}=build(census);
+  return matches(destination,build(census));
+}
+export function matchesDescribedStrings(destination,census) {
+  return matches(destination,build(census,true));
+}
+function matches(destination,{files,manifest}) {
   files.set('manifest.json',Buffer.from(manifest,'ascii'));
   const names=[...files.keys()].sort();
   const sameNames=() => {
