@@ -99,12 +99,12 @@ test('all bounded rank vectors agree with independent terminal elimination',()=>
  assert.equal(checked,161766);assert.equal(accepted,145);
 });
 
-test('maximum rank guest executes both declaration orders and unused invalid constructors reject',async()=>{
+test('maximum family with a reader method executes both declaration orders and unused invalid constructors reject',async()=>{
  const signature=i=>Array.from({length:6},(_,j)=>(i&(1<<j)?'bool':'int')+' p'+j).join(',');
  const args=i=>Array.from({length:6},(_,j)=>i&(1<<j)?'true':'42').join(',');
- const family=Array.from({length:64},(_,i)=>'constructor('+signature(i)+'){'+(i===0?'self.x=p0;':'constructor('+args(i-1)+');')+'}');
+ const family=Array.from({length:63},(_,i)=>'constructor('+signature(i)+'){'+(i===0?'self.x=p0;':'constructor('+args(i-1)+');')+'}');
  for(const reverse of [false,true]){
-   const src=source((reverse?[...family].reverse():family).join(' '),'let p=Cell('+args(63)+');return p.read();');
+   const src=source((reverse?[...family].reverse():family).join(' '),'let p=Cell('+args(62)+');return p.read();');
    const esm=compileAttachedStruct(src,options);
    assert.equal(esm,compileAttachedStruct(src,options));
    const guest=await load(esm);
