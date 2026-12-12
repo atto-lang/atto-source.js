@@ -1,0 +1,24 @@
+name: Physical reservation ledger parity
+on:
+  pull_request:
+    paths: ['src/physical-reservation-ledger-v1.mjs','tests/physical-ledger-final-generation-v1.mjs','tests/physical-reservation-ledger-v1.test.mjs','tests/physical-ledger-u64-boundaries-v1.mjs','.github/workflows/physical-reservation-ledger-v1.yml']
+permissions:
+  contents: read
+jobs:
+  ledger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          node --test tests/physical-reservation-ledger-v1.test.mjs
+          timeout 60s node tests/physical-ledger-u64-boundaries-v1.mjs | tee "$RUNNER_TEMP/ledger-u64.log"
+          grep -Fx 'LEDGER_U64_PASS cases=784 admits=622 denies=946' "$RUNNER_TEMP/ledger-u64.log"
+          timeout 60s node tests/physical-ledger-final-generation-v1.mjs | tee "$RUNNER_TEMP/final-generation.log"
+          grep -Fx 'LEDGER_FINAL_GENERATION_PASS actual_rounds=256 instrumented_rounds=256' "$RUNNER_TEMP/final-generation.log"
+          test -z "$(git status --porcelain --untracked-files=all)"

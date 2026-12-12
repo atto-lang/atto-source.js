@@ -1,0 +1,26 @@
+name: Actual JS checked arithmetic composition
+on:
+  pull_request:
+    paths: ['src/**', 'tests/checked-i64-composition-differential.test.mjs', '.github/workflows/checked-i64-composition-differential.yml']
+  push:
+    branches: [main]
+    paths: ['src/**', 'tests/checked-i64-composition-differential.test.mjs', '.github/workflows/checked-i64-composition-differential.yml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile source and validated IR, execute emitted ESM
+        run: |
+          set -euo pipefail
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/checked-i64-composition-differential.test.mjs)" = 8cd3f535214d4178be75af62f171a69e498858a9
+          node --version
+          node --test tests/checked-i64-composition-differential.test.mjs tests/checked-i64-arithmetic-differential.test.mjs tests/checked-quotient-parity.test.mjs tests/immutable-local-numeric-parity.test.mjs | tee "$RUNNER_TEMP/js.log"
+          grep -F 'JS_CHECKED_COMPOSITION_PASS' "$RUNNER_TEMP/js.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
