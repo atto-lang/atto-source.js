@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 proof_work=$(mktemp -d)
-trap 'rm -rf "$proof_work"' EXIT
+trap 'rm -rf "$work" "$proof_work"' EXIT
 (
     cd ../..
     rustc --edition=2021 -D warnings --test formal/replay_abstract_model_suite.rs -o "$proof_work/model-tests"
