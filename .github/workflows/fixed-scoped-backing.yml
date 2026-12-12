@@ -1,10 +1,10 @@
 name: Fixed scoped backing bank
 on:
   pull_request:
-    paths: ['src/multi-pool*','tests/multi-pool-scoped-backing-v1.mjs','tests/scoped-array-rollback-v1.mjs','formal/ScopedBankGeometry.smt2','.github/workflows/fixed-scoped-backing.yml']
+    paths: ['src/multi-pool*','tests/multi-pool-scoped-backing-v1.mjs','tests/scoped-array-rollback-v1.mjs','formal/ScopedBankGeometry.smt2','formal/ScopedBankParametric.smt2','tests/scoped-bank-parametric-v1.mjs','.github/workflows/fixed-scoped-backing.yml']
   push:
     branches: [main]
-    paths: ['src/multi-pool*','tests/multi-pool-scoped-backing-v1.mjs','tests/scoped-array-rollback-v1.mjs','formal/ScopedBankGeometry.smt2','.github/workflows/fixed-scoped-backing.yml']
+    paths: ['src/multi-pool*','tests/multi-pool-scoped-backing-v1.mjs','tests/scoped-array-rollback-v1.mjs','formal/ScopedBankGeometry.smt2','formal/ScopedBankParametric.smt2','tests/scoped-bank-parametric-v1.mjs','.github/workflows/fixed-scoped-backing.yml']
 permissions:
   contents: read
 jobs:
@@ -42,3 +42,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends z3
           printf '%s\n' unsat unsat unsat sat sat > "$RUNNER_TEMP/geometry.expected"
           z3 -T:60 formal/ScopedBankGeometry.smt2 | diff -u "$RUNNER_TEMP/geometry.expected" -
+          test "$(git hash-object tests/scoped-bank-parametric-v1.mjs)" = ec1864e09b5c78113ddde13a6c4306867e364bb4
+          test "$(git hash-object formal/ScopedBankParametric.smt2)" = 944992092c11790fd8bf500474efe5a9b0876a2b
+          for mode in default no-opt; do
+            flags=()
+            if [ "$mode" = no-opt ]; then flags=(--no-opt); fi
+            node "${flags[@]}" tests/scoped-bank-parametric-v1.mjs > "$RUNNER_TEMP/parametric.out"
+            printf '%s\n' 'SCOPED_BANK_PARAMETRIC_PASS mode=array-buffer shapes=1360 cycles=3400 reads=87640' 'SCOPED_BANK_PARAMETRIC_PASS mode=linear-memory shapes=1360 cycles=3400 reads=87640' | diff -u - "$RUNNER_TEMP/parametric.out"
+            cat "$RUNNER_TEMP/parametric.out"
+          done
+          z3 -T:60 formal/ScopedBankParametric.smt2 | diff -u "$RUNNER_TEMP/geometry.expected" -
