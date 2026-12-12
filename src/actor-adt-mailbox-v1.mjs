@@ -13,6 +13,14 @@ export class Mailbox {
   stats(){return {reserved:this.#pending.size,queued:this.#count,bytes:this.#bytes,closed:this.#closed};}
   // Stable logical mailbox observation; not handler or physical I/O retirement.
   closedAndDrained(){return this.#closed&&this.#pending.size===0&&this.#count===0&&this.#bytes===0;}
+  // Coherent diagnostic credits in this serialized host adapter, not an admission lease.
+  resourceSnapshot(){
+    const reserved=this.#pending.size,queued=this.#count,bytes=this.#bytes;
+    return {slotCapacity:this.#slots,freeSlots:this.#slots-reserved-queued,
+      byteCapacity:this.#capacity,freeBytes:this.#capacity-bytes,reserved,queued,bytes,
+      closed:this.#closed,drained:this.#closed&&reserved===0&&queued===0&&bytes===0,
+      ticketExhausted:this.#serial===maxTicket};
+  }
   reserve(frame){
     if(this.#closed)throw new Error('closed');
     const {length,value}=decodeWithExtent(frame);
