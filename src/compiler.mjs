@@ -1,3 +1,4 @@
+import {schemaBodyFromTokens,canonicalBodyIR} from "./schema-body-v1.mjs";
 import {schemaHeaderFromTokens} from "./schema-header-resolution-v1.mjs";
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
@@ -52,6 +53,13 @@ export function inspectSchemaHeader(source) {
   if(typeof source!=="string"||!source.length||source.length>4096||!/^[A-Za-z0-9_, \t\r\n]+$/.test(source))
     throw new CompileError("E_SCHEMA_HEADER: unsupported header source");
   return schemaHeaderFromTokens(lex(source).tokens);
+}
+/** Proposed restricted native schema metadata export, not ordinary guest compilation. */
+export function inspectSchemaBody(source, identity) {
+  if(typeof source!=="string"||source.length>32768||!/^[A-Za-z0-9_,; \t\r\n]+$/.test(source))
+    throw new CompileError("E_SCHEMA_BODY: unsupported body source");
+  const ir=schemaBodyFromTokens(lex(source).tokens,identity);
+  return {ir,canonical:canonicalBodyIR(ir)};
 }
 function lex(src, allowLambdaPairs = false) {
   validateSourceText(src);
