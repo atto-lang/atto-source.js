@@ -131,7 +131,7 @@ pub fnc main(): int { return kernel_add(20, 22); }
 
 Selection occurs after the ordinary source/serialized IR validator. It is
 limited to unique public root two-int functions returning direct parameter
-addition, subtraction or signed truncating division. The compiler emits import-free Wasm binary bytes
+addition, subtraction, multiplication, signed truncating division, named Integer.rem or Integer.mod. The compiler emits import-free Wasm binary bytes
 inside the ESM and routes both internal and exported calls through them.
 The normal JS parameter checks prevent Wasm argument wrapping, and a Wasm
 overflow flag feeds the existing branded checked-i64 error path. No runtime
@@ -151,3 +151,10 @@ MIN/-1 overflow (status 1) before executing Wasm div_s; status 0 alone
 publishes a result. The generated JS uses the existing branded guest errors.
 The shared 72-row Cranelift lazy-division corpus is reused as data with a
 JS hybrid call adapter (not the original unchanged ternary source).
+
+Multiplication checks the wrapped product using guarded signed division;
+remainder and Euclidean modulus distinguish zero divisor from overflow and
+admit MIN/-1 as zero. Negative modulus correction never materializes abs(MIN)
+in a signed i64. The original guest division-versus-remainder error message
+is retained. This remains the direct-parameter kernel subset, not a general
+Wasm expression compiler.

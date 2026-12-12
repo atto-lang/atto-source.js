@@ -72,8 +72,8 @@ test('explicit kernel selection fails closed for unsupported or ambiguous functi
   for(const names of [[],null,'kernel_add',['missing'],['main'],['relay'],['kernel_add','kernel_add'],[1]]){
     assert.throws(()=>compileProgramV2(source,{wasmKernels:names}),/E_WASM_KERNEL_PROFILE/);
   }
-  const mul='pub fnc kernel(int a, int b): int {return a * b;}';
-  assert.throws(()=>compileProgramV2(mul,{wasmKernels:['kernel']}),/E_WASM_KERNEL_PROFILE/);
+  const compound='pub fnc kernel(int a, int b): int {return (a * b) + 1;}';
+  assert.throws(()=>compileProgramV2(compound,{wasmKernels:['kernel']}),/E_WASM_KERNEL_PROFILE/);
   const mixed='pub fnc kernel(bool a, int b): int {if a then return b; fi return 0;}';
   assert.throws(()=>compileProgramV2(mixed,{wasmKernels:['kernel']}),/E_WASM_KERNEL_PROFILE/);
   const bad=JSON.parse(JSON.stringify(compileToProgramIRV2(source)));
