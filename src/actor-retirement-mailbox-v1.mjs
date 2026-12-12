@@ -4,9 +4,9 @@ import {RetirementLedger} from './actor-retirement-ledger-v1.mjs';
 
 export class RetirementMailbox {
   #mailbox; #ledger; #limit;
-  constructor(slots,bytes,obligations){
+  constructor(slots,bytes,obligations,ioBytes=Number.MAX_SAFE_INTEGER){
     this.#mailbox=new Mailbox(slots,bytes);
-    this.#ledger=new RetirementLedger(obligations);this.#limit=obligations;
+    this.#ledger=new RetirementLedger(obligations,ioBytes);this.#limit=obligations;
   }
   reserve(frame){return this.#mailbox.reserve(frame);}
   commit(ticket){this.#mailbox.commit(ticket);}
@@ -27,7 +27,9 @@ export class RetirementMailbox {
     if(message.kind!=='message'){this.#ledger.finishHandler(handler);throw new Error('dispatch invariant');}
     this.#sealIfDrained();return {kind:'message',value:message.value,handler};
   }
-  launchIo(handler){return this.#ledger.launchIo(handler);}
+  checkIoAdmission(handler,bytes=0){this.#ledger.checkIoAdmission(handler,bytes);}
+  launchIo(handler,bytes=0){return this.#ledger.launchIo(handler,bytes);}
+  ioBudget(){return this.#ledger.ioBudget();}
   requestCancel(token){return this.#ledger.requestCancel(token);}
   completeIo(token){this.#ledger.completeIo(token);}
   startCallback(token){this.#ledger.startCallback(token);}
