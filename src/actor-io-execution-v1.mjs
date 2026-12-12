@@ -3,8 +3,10 @@
 // pass a Promise.race timeout or early abort notification as completion.
 export function launchTrackedIo(ledger,handler,bytes,operation){
   if(!Number.isSafeInteger(bytes)||bytes<0||typeof operation!=='function')throw new TypeError('I/O arguments');
-  const buffer=new Uint8Array(bytes); // allocate before charging the obligation
-  const ticket=ledger.launchIo(handler);
+  // Trusted serialized host: reject over-budget buffers before allocation.
+  ledger.checkIoAdmission(handler,bytes);
+  const buffer=new Uint8Array(bytes); // allocation failure leaves the ledger unchanged
+  const ticket=ledger.launchIo(handler,bytes);
   const completion=(async()=>{
     // Publish the request handle before invoking trusted worker code.
     await Promise.resolve();
