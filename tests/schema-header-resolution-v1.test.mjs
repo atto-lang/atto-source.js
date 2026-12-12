@@ -6,6 +6,7 @@ function runSchemaTests(schemaHeaderFromTokens,formatSchemaHeader,resolveSchemaH
   let checks=0;const check=x=>{if(!x)throw Error("check "+checks);checks++};
   const equal=(a,b)=>check(JSON.stringify(a)===JSON.stringify(b));
   const reject=f=>{let rejected=false;try{f()}catch{rejected=true}check(rejected)};
+  for(const value of [undefined,null,1,{},["X"]]){const malformed=tokens("define schema X as");malformed[2].value=value;reject(()=>schemaHeaderFromTokens(malformed))}
   const clauses=["extends Z","implements A,B","conforms C,D"];
   let valid=0,invalid=0;
   for(let len=0,count=1;len<=5;len++,count*=3)for(let n=0;n<count;n++){
