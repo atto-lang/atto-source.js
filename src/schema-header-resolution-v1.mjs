@@ -6,7 +6,7 @@ export function schemaHeaderFromTokens(tokens) {
   const fail=m=>{throw Error("E_SCHEMA_HEADER: "+m)};
   const take=v=>{if(!at(v)||tokens[i]?.kind!=="id")fail("expected "+v);i++};
   const reserved=new Set(["define","pub","schema","extends","implements","conforms","as","end","contract","class","struct","actor","interface","trait"]);
-  const name=()=>{const t=tokens[i++];if(t?.kind!=="id"||!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(t.value)||reserved.has(t.value))fail("expected simple name");return t.value};
+  const name=()=>{const t=tokens[i++];if(t?.kind!=="id"||typeof t.value!=="string"||!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(t.value)||reserved.has(t.value))fail("expected simple name");return t.value};
   take("define");const exported=at("pub");if(exported)take("pub");take("schema");
   const header={name:name(),pub:exported,extends:null,implements:[],conforms:[]};
   const seen=new Set();
