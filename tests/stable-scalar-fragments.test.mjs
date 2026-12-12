@@ -4,6 +4,8 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
+import {readdirSync,readFileSync} from 'node:fs';
 import {compile,compileUntrusted,compileScalarConsumer,IncrementalSession} from '../src/compiler.mjs';
 import {compileCachedScalarFragments as build,compileCachedScalarConsumerFragments as consumer} from '../src/compiler-fragment-cache.node.mjs';
 import {installationDigest} from '../src/compiler-cache-identity.node.mjs';
@@ -48,6 +50,32 @@ test('stable mode rejects nonboolean options and retains legacy defaults',()=>{
  const s=new IncrementalSession();assert.throws(()=>s.build(a,{stable:'yes'}));s.build(a);const r=s.build(b);assert.deepEqual([r.emitted,r.reused],[2,1]);assert.equal(r.code,compile(b));
 });
 
+test('stable graph fragment generation survives independent process with relocated slots',async()=>{
+ const providerEntries=[{name:'provider',params:['x'],resultType:'int'}];
+ const providers=[{packageId:'provider@1',publicInterface:[{name:'value',params:['x'],resultType:'int'}],imports:[{alias:'provider',exportName:'value'}]}];
+ const source='fnc a(int x):int{return provider(x);} pub fnc main():int{return a(41);}';
+ const reordered='pub fnc main():int{return a(41);} fnc a(int x):int{return provider(x);}';
+ const config={...base,providers,expectedCompilerSha256:installationDigest('graph')};
+ const childRoot=process.env.ATTO_STABLE_GRAPH_CHILD;
+ if(childRoot){
+   const r=graph({...config,root:childRoot,source:reordered});
+   assert.deepEqual([r.emitted,r.reused],[0,2]);
+   assert.deepEqual(r.artifact,buildScalarGraph({source:reordered,providers}));
+   assert.equal((await load(r.artifact.moduleSource)).bindProvider([x=>x+1n]).main(),42n);
+   console.log('STABLE_GRAPH_RESTART_RELOCATED');return;
+ }
+ const root=mkdtempSync(join(tmpdir(),'atto-stable-restart-'));
+ try{
+   const x=graph({...config,root,source});assert.deepEqual([x.emitted,x.reused],[2,0]);
+   const env={...process.env,ATTO_STABLE_GRAPH_CHILD:root};delete env.NODE_TEST_CONTEXT;
+   const p=spawnSync(process.execPath,['--test','--test-name-pattern=stable graph fragment generation',new URL(import.meta.url).pathname],{env,encoding:'utf8',timeout:60000});
+   assert.equal(p.status,0,p.stdout+p.stderr);assert.match(p.stdout,/STABLE_GRAPH_RESTART_RELOCATED/);
+   const before=readdirSync(root).sort().map(f=>[f,readFileSync(join(root,f)).toString('hex')]);
+   assert.throws(()=>graph({...config,root,source:reordered.replace('a(41)','missing(41)')}));
+   assert.deepEqual(readdirSync(root).sort().map(f=>[f,readFileSync(join(root,f)).toString('hex')]),before);
+   const again=graph({...config,root,source});assert.deepEqual([again.emitted,again.reused],[0,2]);assert.deepEqual(again.artifact,x.artifact);
+ }finally{rmSync(root,{recursive:true,force:true});}
+});
 // Independent exhaustive four-declaration reorder/edit/rollback differential gate.
 test('every four-declaration order pair preserves stable fragments and guest outcomes',async()=>{
  const defs={a:'fnc a():int{return 10;}',b:'fnc b():int{return 20;}',c:'fnc c():int{return a()+b();}',main:'pub fnc main():int{return c();}'};
@@ -64,4 +92,5 @@ test('every four-declaration order pair preserves stable fragments and guest out
  console.log(JSON.stringify({transitions,edits,checks,scope:'actual JS guest, stable scalar subset only'}));
  
  assert.deepEqual({transitions,edits,checks},{transitions:576,edits:1728,checks:2880});
+
 });
