@@ -38,23 +38,27 @@ const chrome=spawn(process.env.CHROME_BIN||'google-chrome',[
 let exited=false,launchError=null,exitStatus=null,socket;
 let stderrTail='';
 chrome.stderr.setEncoding('utf8');
-chrome.stderr.on('data',chunk=>{stderrTail=(stderrTail+chunk).slice(-8192);});
+chrome.stderr.on('data',chunk=>{stderrTail=(stderrTail+chunk).slice(-16000);});
 chrome.once('error',e=>{launchError=e;exited=true;});
 chrome.once('exit',(code,signal)=>{exitStatus={code,signal};exited=true;});
 const startupError=message=>new Error(message+'; launch='+String(launchError)+'; exit='+JSON.stringify(exitStatus)+'; stderr tail='+stderrTail);
 try {
   let port;
-  const startupDeadline=performance.now()+30000;
+  // Match the existing Worker smoke startup allowance. The guest result
+  // deadline and required PASS markers remain unchanged.
+  const startupDeadline=performance.now()+60000;
   while(performance.now()<startupDeadline){
     if(exited)throw startupError('browser process unavailable');
     try {
       const data=await readFile(join(profile,'DevToolsActivePort'),'utf8');
       const candidate=Number(data.split('\n')[0]);
       if(Number.isInteger(candidate)&&candidate>=1&&candidate<=65535){port=candidate;break;}
-    }catch{}
+    }catch(error){
+      if(error?.code!=='ENOENT')throw error;
+    }
     await sleep(100);
   }
-  if(!port)throw startupError('browser startup timed out after 30 seconds');
+  if(!port)throw startupError('browser startup timed out after 60 seconds');
   const tabs=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();
   const tab=tabs.find(t=>t.type==='page');
   if(!tab?.webSocketDebuggerUrl)throw new Error('no Chrome debugging page');
