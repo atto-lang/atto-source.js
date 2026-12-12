@@ -1,0 +1,43 @@
+// Trusted serialized host pool. Operations and callbacks must stop accessing
+// the buffer before settling; no retained aliases or transfer are permitted.
+// This bounds preallocated payload storage, not JS object/Promise allocations.
+export class IoBufferPool {
+  #free; #capacity; #extent; #quarantined=0;
+  constructor(slots,extent){
+    if(!Number.isSafeInteger(slots)||slots<1||slots>4096||
+       !Number.isSafeInteger(extent)||extent<1||extent>Math.floor(Number.MAX_SAFE_INTEGER/slots))throw new RangeError('pool bounds');
+    this.#capacity=slots;this.#extent=extent;
+    this.#free=Array.from({length:slots},()=>new Uint8Array(extent));
+  }
+  stats(){return {capacity:this.#capacity,extent:this.#extent,available:this.#free.length,quarantined:this.#quarantined};}
+  #release(buffer){
+    // A detached buffer cannot safely be reissued. Quarantine it instead of
+    // allocating a replacement or claiming the original capacity is available.
+    if(buffer.byteLength!==this.#extent){this.#quarantined++;return;}
+    buffer.fill(0);this.#free.push(buffer);
+  }
+  launch(ledger,handler,operation){
+    if(typeof operation!=='function')throw new TypeError('operation');
+    if(!this.#free.length)throw new Error('pool full');
+    const buffer=this.#free.pop();let ticket;
+    try{ticket=ledger.launchIo(handler,this.#extent);}
+    catch(error){this.#release(buffer);throw error;}
+    let stage='running',outcome;
+    const ready=(async()=>{
+      await Promise.resolve();
+      try{outcome={kind:'ok',value:await operation(buffer)};}
+      catch(error){outcome={kind:'error',error};}
+      ledger.completeIo(ticket);stage='callback';
+    })();
+    return Object.freeze({ready,requestCancel:()=>ledger.requestCancel(ticket),settle:async callback=>{
+      if(typeof callback!=='function')throw new TypeError('callback');
+      if(stage!=='callback')throw new Error('execution stage');
+      stage='settling';ledger.startCallback(ticket);
+      try{return await callback(buffer,outcome);}
+      finally{
+        // Physical slot becomes available before logical credit is refunded.
+        this.#release(buffer);ledger.finishHandler(ticket);stage='settled';
+      }
+    }});
+  }
+}
