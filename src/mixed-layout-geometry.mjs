@@ -23,7 +23,7 @@ const hasOwn = Object.hasOwn;
 const TYPES = Object.freeze({u32:Object.freeze({bytes:4,alignment:4}),f64:Object.freeze({bytes:8,alignment:8}),bool:Object.freeze({bytes:1,alignment:1}),ref32:Object.freeze({bytes:4,alignment:4})});
 const align = (v,a)=>(v+a-1n)/a*a;
 class MixedLayoutGeometry {
-  #fields; #byName; #segments; #locators; #rows; #layout; #tileWidth; #allocationBytes; #totalBytes;
+  #fields; #byName; #segments; #locators; #rows; #layout; #tileWidth; #allocationBytes; #totalBytes; #allocationAlignment; #alignedReservationBytes;
   constructor({fields,rows,layout,tileWidth,groups,maxBytes=16*1024*1024}={}) {
     if (!isArray(fields)||fields.length===0||fields.length>1024) throw new TypeError("1..1024 field declarations required");
     if (!safeInteger(rows)||rows<0) throw new RangeError("invalid logical row count");
@@ -86,7 +86,7 @@ class MixedLayoutGeometry {
         if(!groupEntry || !hasOwn(groupEntry,"value") || !isArray(groupEntry.value))
           throw new TypeError("SoAoS requires own data group entries");
         const group=groupEntry.value;
-        if(group.length===0)throw new TypeError("SoAoS empty group");
+        if(group.length===0||group.length>fields.length)throw new TypeError("SoAoS invalid group size");
         const members=[];
         for(let j=0;j<group.length;j++){
           const nameEntry=ownDescriptor(group,String(j));
@@ -104,9 +104,10 @@ class MixedLayoutGeometry {
       }
       if(used.size!==fields.length)throw new TypeError("SoAoS groups must partition fields");
     }
-    let physical=0n,total=0n;
+    let physical=0n,total=0n,allocationAlignment=1n;
     for(let si=0;si<segments.length;si++) {
       const seg=segments[si];
+      if(seg.alignment>allocationAlignment)allocationAlignment=seg.alignment;
       physical=align(physical,seg.alignment);
       seg.base=physical;physical+=seg.bytes;total+=seg.bytes;
     }
@@ -118,10 +119,16 @@ class MixedLayoutGeometry {
       segment:loc.segment,offset:NativeNumber(loc.offset),stride:NativeNumber(loc.stride)
     })));
     this.#rows=rows;this.#layout=layout;this.#tileWidth=tileWidth??1;this.#allocationBytes=NativeNumber(physical);this.#totalBytes=NativeNumber(total);
+    this.#allocationAlignment=NativeNumber(allocationAlignment);
+    this.#alignedReservationBytes=NativeNumber(align(physical,allocationAlignment));
   }
   get rows(){return this.#rows;} get layout(){return this.#layout;}
   get fields(){return this.#fields;} get segments(){return this.#segments;}
   get byteLength(){return this.#allocationBytes;} get payloadBytes(){return this.#totalBytes;}
+  // The current JS owner allocates and charges byteLength. The rounded
+  // reservation is geometry for allocators that require trailing alignment.
+  get allocationAlignment(){return this.#allocationAlignment;}
+  get alignedReservationBytes(){return this.#alignedReservationBytes;}
   typeOf(name){
     if(typeof name!=="string" || !mapHas.call(this.#byName,name))
       throw new RangeError("unknown mixed field");
