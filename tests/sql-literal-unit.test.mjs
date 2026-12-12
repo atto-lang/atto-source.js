@@ -18,7 +18,7 @@ test('restricted source unit, exact Java occurrence IDs and payloads',()=>{
   }
   assert.deepEqual(run(' \t\r\n'),[]);
   let fences=0;
-  for(const quote of ["'",'"','\x60'])for(let n=1;n<=32;n++) {
+  for(const quote of ["'",'"','`'])for(let n=1;n<=32;n++) {
     const p='|'.repeat(n),payload='é😀\r\n'+quote+'|'.repeat(n-1)+'x';
     assert.equal(run('sql<>'+p+quote+payload+quote+p+';')[0].payload,payload);fences++;
   }
