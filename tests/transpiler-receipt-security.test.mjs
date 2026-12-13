@@ -10,6 +10,7 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 const inputs=[
   "src/program-v2.mjs",
   "src/parity-json-strict.mjs",
+  "src/wasm-i64-kernel-v1.mjs",
   "src/shared-return-lifetime-v1.mjs",
   "src/contextual-scalar-v1.mjs",
   "src/portable-unicode-identifier-v1.mjs",
