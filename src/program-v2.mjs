@@ -753,6 +753,13 @@ class Parser {
       if(this.peek().kind==='eof')fail('unterminated class '+name,this.peek());
       if(methods.length>=256)fail('method count limit',this.peek());
       const methodPub=this.eat('pub');
+      // This profile has checked method-only classes. Field declarations
+      // need typed storage, initialization and ownership lowering; do not
+      // misreport them as malformed callable names or accept them as methods.
+      const fieldHead=this.peek();
+      if(['let','val','final','const'].includes(fieldHead.value)&&
+         this.tokens[this.i+1]?.value!=='(')
+        fail('E_CLASS_FIELD_UNSUPPORTED: class field storage requires typed lowering',fieldHead);
       this.eatMethodMarker();
       const wrapped=this.eat('<');
       const bare=!wrapped&&['int','bool','void'].includes(this.peek().value)&&['<-','•'].includes(this.tokens[this.i+1]?.value);

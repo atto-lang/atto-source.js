@@ -204,3 +204,20 @@ test('obsolete method introducer rejects while contextual names execute',async()
     assert.equal(mod.main(),42n);
   }
 });
+
+// The class-field gap is an explicit non-qualification, not a borrow verdict.
+test('program-v2 denies field storage with a stable unsupported-feature diagnostic',()=>{
+  for(const declaration of [
+    'pub let int value = 0;',
+    'let int value = 0;',
+    'pub val int value = 42;',
+    'final int value: 42;',
+    'pub const int value: 42;'
+  ]){
+    const source='define class ParityCell as '+declaration+' end pub fnc main():int{return 42;}';
+    assert.throws(()=>compileToProgramIRV2(source),/E_CLASS_FIELD_UNSUPPORTED/);
+    assert.throws(()=>compileProgramV2(source),/E_CLASS_FIELD_UNSUPPORTED/);
+  }
+  assert.throws(()=>compileProgramV2('define class X as pub let():int{return 42;} end'),
+    /invalid or reserved callable name let/);
+});
