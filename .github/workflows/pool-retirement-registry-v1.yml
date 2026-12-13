@@ -7,6 +7,7 @@ on:
       - 'src/actor-retirement-ledger-v1.mjs'
       - 'tests/pool-retirement-registry-v1.test.mjs'
       - 'tests/physical-worker-tail-v1.test.mjs'
+      - 'tests/pool-receipt-product-v1.test.mjs'
       - '.github/workflows/pool-retirement-registry-v1.yml'
   workflow_dispatch:
 permissions:
@@ -29,4 +30,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          timeout 180 node --test tests/physical-worker-tail-v1.test.mjs tests/pool-retirement-registry-v1.test.mjs tests/actor-pooled-io-association-v1.test.mjs tests/actor-pooled-io-v1.test.mjs tests/actor-pooled-io-close-v1.test.mjs tests/actor-pooled-io-release-v1.test.mjs
+          timeout 180 node --test tests/pool-receipt-product-v1.test.mjs tests/physical-worker-tail-v1.test.mjs tests/pool-retirement-registry-v1.test.mjs tests/actor-pooled-io-association-v1.test.mjs tests/actor-pooled-io-v1.test.mjs tests/actor-pooled-io-close-v1.test.mjs tests/actor-pooled-io-release-v1.test.mjs | tee "$RUNNER_TEMP/registry.log"
+          grep -Fx '# JS_RECEIPT_PRODUCT_PASS histories=11520 leases=46080 receipts=23040' "$RUNNER_TEMP/registry.log"
+          grep -Fx '# JS_RECEIPT_QUARANTINE_PASS cases=64' "$RUNNER_TEMP/registry.log"
+          git diff --exit-code HEAD --
