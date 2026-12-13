@@ -1,5 +1,6 @@
 // Restricted sql<> unit decoder; no SQL checking or general AttoLang parsing.
 import {createHash} from 'node:crypto';
+import {logicalSqlSchemaFingerprint} from './sql-schema-fingerprint.node.mjs';
 import {parseSqlSchemaDeclarations} from './sql-schema-declarations.node.mjs';
 import {CheckedSourceOccurrence} from './checked-source-occurrence.node.mjs';
 const space=c=>c===' '||c==='\t'||c==='\r'||c==='\n';
@@ -53,5 +54,7 @@ function collect(pkg,path,source,named,declared=false) {
   const result=snapshot.census(literals);
   if(!named)return result;
   const resolved=result.map((item,i)=>{const {schema,trim}=literals[i];return {...item,schema,trim,options:namedSqlOptions(schema,trim),payload:trim?item.payload.replace(/^[ \t\r\n]+|[ \t\r\n]+(?![\s\S])/g,''):item.payload};});
-  return declared?{schemas:prefix.schemas,literals:resolved,source:snapshot.snapshotIdentity()}:resolved;
+  if(!declared)return resolved;
+  const fingerprints=new Map([...prefix.schemas].map(([name,tables])=>[name,logicalSqlSchemaFingerprint(tables)]));
+  return {schemas:prefix.schemas,literals:resolved.map(item=>({...item,schemaFingerprint:fingerprints.get(item.schema)})),source:snapshot.snapshotIdentity()};
 }
