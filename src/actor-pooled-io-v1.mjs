@@ -3,6 +3,7 @@
 // This bounds preallocated payload storage, not JS object/Promise allocations.
 export class IoBufferPool {
   #free; #capacity; #extent; #quarantined=0; #closed=false; #released=false;
+  #retirementLedger; #mixedLedgers=false;
   constructor(slots,extent){
     if(!Number.isSafeInteger(slots)||slots<1||slots>4096||
        !Number.isSafeInteger(extent)||extent<1||extent>Math.floor(Number.MAX_SAFE_INTEGER/slots))throw new RangeError('pool bounds');
@@ -21,8 +22,12 @@ export class IoBufferPool {
     this.#free.length=0;this.#released=true;return true;
   }
   storageBytes(){return this.#released?0:(this.#capacity-this.#quarantined)*this.#extent;}
-  // Trusted caller supplies the associated ledger and all other retirement fences.
-  tryRetireAfterStorageRelease(ledger){return this.#released&&ledger.tryRetire();}
+  // Reuse across ledgers remains valid, but cannot establish exclusive retirement.
+  // The caller must still supply all scheduler and physical retirement fences.
+  tryRetireAfterStorageRelease(ledger){
+    return this.#released&&!this.#mixedLedgers&&this.#retirementLedger!==undefined&&
+      ledger===this.#retirementLedger&&ledger.tryRetire();
+  }
   #release(buffer){
     // A detached buffer cannot safely be reissued. Quarantine it instead of
     // allocating a replacement or claiming the original capacity is available.
@@ -36,6 +41,12 @@ export class IoBufferPool {
     let buffer=this.#free.pop();let ticket;
     try{ticket=ledger.launchIo(handler,this.#extent);}
     catch(error){this.#release(buffer);throw error;}
+    // Bind only after successful admission. Mixed ownership is sticky; do not
+    // retain a growing set of past ledgers or rebind after a mixed use.
+    if(!this.#mixedLedgers){
+      if(this.#retirementLedger===undefined)this.#retirementLedger=ledger;
+      else if(this.#retirementLedger!==ledger){this.#mixedLedgers=true;this.#retirementLedger=undefined;}
+    }
     let stage='running',outcome;
     const ready=(async()=>{
       await Promise.resolve();
