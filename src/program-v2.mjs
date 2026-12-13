@@ -1,4 +1,5 @@
 import {instantiateSharedReturnV1} from './shared-return-lifetime-v1.mjs';
+import {selectCheckedI64KernelsV1} from './wasm-i64-kernel-v1.mjs';
 import {lowerContextualScalar} from './contextual-scalar-v1.mjs';
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {validateNamedStageBody,emitNamedStage} from './closed-named-stage.mjs';
@@ -1107,11 +1108,28 @@ class Parser {
         if(GENERATOR_RESERVED.has(name)||isProtectedPreludeIdentity(name)||name==='Error')
           fail('E_CATCH_BINDING: invalid catch binding',this.peek());
         this.expect('{');const handler=this.statementSequence(['}'],depth+1);this.expect('}');
+        // One literal stdout cleanup per finally region. Reuse the already
+        // capability-checked lexical cleanup node, outside both protected and
+        // handler regions. General cleanup statements remain unsupported.
+        let cleanup=null;
+        if(this.eat('finally')){
+          this.expect('{');
+          if(this.peek().value!=='}'){
+            if(!['stdio . out . write (','process . stdout . write (','stdio . stdout . write ('].includes(this.tokens.slice(this.i,this.i+6).map(t=>t.value).join(' ')))
+              fail('E_FINALLY_PROFILE: expected one literal stdout write',this.peek());
+            this.i+=6;
+            const message=this.peek();
+            if(message.kind!=='localString')fail('E_STDOUT_LITERAL: bounded string literal required',message);
+            this.i++;this.expect(')');this.expect(';');
+            cleanup=message.literal;
+          }
+          this.expect('}');
+        }
         // The expression IR has no explicit fallthrough continuation yet. Never
         // execute a subsequent statement inside the protected catch region.
         if(!this.returnsOnAllPaths(body)||!this.returnsOnAllPaths(handler))
           fail('E_TRY_FALLTHROUGH_UNSUPPORTED: both protected and handler paths must terminate',this.peek());
-        statements.push({kind:'tryCatch',name,body,handler});
+        statements.push({kind:'tryCatch',name,body,handler,cleanup});
       } else if(this.eat('defer')){
         if(depth!==0||!['stdio . out . write (','process . stdout . write ('].includes(this.tokens.slice(this.i,this.i+6).map(t=>t.value).join(' ')))fail('E_STDOUT_PROFILE: only root literal stdout defer supported',this.peek());
         this.i+=6;const message=this.peek();
@@ -1459,7 +1477,10 @@ class Parser {
         if(result===null)fail('RETURN_EXPLICIT_REQUIRED: conditional return needs a fallback');
         result={kind:'conditionalReturn',subject:stmt.subject,selectors:stmt.selectors,fallback:result};
       }
-      else if(stmt.kind==='tryCatch')result={kind:'tryCatch',name:stmt.name,body:this.lowerStatements(stmt.body,null),handler:this.lowerStatements(stmt.handler,null)};
+      else if(stmt.kind==='tryCatch'){
+        result={kind:'tryCatch',name:stmt.name,body:this.lowerStatements(stmt.body,null),handler:this.lowerStatements(stmt.handler,null)};
+        if(stmt.cleanup!==null)result={kind:'rootStdoutDefer',message:stmt.cleanup,body:result};
+      }
       else if(stmt.kind==='ordinaryLoop'){
         if(result===null)fail('RETURN_EXPLICIT_REQUIRED: loop requires continuation');
         result={kind:'ordinaryLoop',condition:stmt.condition,steps:stmt.steps,body:result};
@@ -1521,7 +1542,7 @@ class Parser {
         if(total>MAX_TOKENS)fail('expanded conditional IR node budget exceeded');
       }
       switch(expr.kind){
-        case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'stageArg':break;
+        case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'caughtTypeTest':case 'stageArg':break;
         case 'stageSelf':add(expr.inner);break;
         case 'closedNamedStage':add(expr.input);add(expr.body);break;
         case 'tryCatch':add(expr.body);add(expr.handler);break;
@@ -1918,9 +1939,10 @@ class Parser {
                 {name:null,expr:{kind:'variable',name}},...args
               ]}
             }};
-          }else if(this.eat('await')){
-            if(['(','<'].includes(this.peek().value))fail('pipeline await takes only the left-hand value',this.peek());
-            left={kind:'immediateAwait',inner:left};
+          }else if(this.peek().value==='await'){
+            // No marked callable continuation lowering is admitted yet.
+            // Never erase an explicit await in an unmarked callable.
+            fail('E_SUSPEND: pipeline await requires a susp/suspends callable',this.peek());
           }else if(['if','ifnot','unless'].includes(this.peek().value)){
             const invert=this.tokens[this.i++].value!=='if';
             let condition=this.receiverPredicate(left);
@@ -1959,6 +1981,18 @@ class Parser {
             if(op==='>'&&['val','const','let'].includes(this.tokens[this.i+2]?.value))break;
             fail('typed I/O requires capability and suspension lowering; not a numeric shift',token);
           }
+        }
+        if(op==='is' && min<=8 && this.tokens[this.i+1]?.value==='type' &&
+           ['ArithmeticOverflowError','DivisionByZeroError'].includes(this.tokens[this.i+2]?.value)){
+          if(left.kind!=='variable')fail('E_CAUGHT_TYPE: expected caught Error binding',token);
+          const errorType=this.tokens[this.i+2].value;
+          if(this.denotationTargets.has(errorType)||this.literalDenotations.has(errorType)||
+             this.patternTypeNames.has(errorType)||this.patternTypeAliases.has(errorType)||
+             this.patternEnums.has(errorType)||this.patternConstants.has(errorType))
+            fail('E_CAUGHT_TYPE: shadowed core arithmetic error',token);
+          this.i+=3;
+          left={kind:'caughtTypeTest',name:left.name,errorType};
+          continue;
         }
         if (op==='?' && min<=1) {
           this.i++;
@@ -2202,7 +2236,8 @@ class Parser {
     }
     if(this.peek().value==='sync'&&this.tokens[this.i+1]?.value==='task'){this.i++;return this.inlineTask();}
     if(this.eat('trap!')||this.eat('trap'))return {kind:'trap',inner:this.expression(30)};
-    if(this.eat('await'))return {kind:'immediateAwait',inner:this.expression(30)};
+    if(this.peek().value==='await')
+      fail('E_SUSPEND: await requires a susp/suspends callable',this.peek());
     if(this.eat('!')||this.eat('¬')||this.eat('not'))return {kind:'not',inner:this.expression(30)};
     if(this.eat('new')){
       const className=this.name();
@@ -2976,7 +3011,7 @@ function resolveProgram(parsed, indexLocals) {
       case 'trapOptionCapture':return 'trapOptionResult';
       case 'trapMethod':return expr.name==='unwrap'?'int':'bool';
       case 'trapOptionMethod':return expr.name==='unwrap'?'option<int>':'bool';
-      case 'bool':case 'not':case 'compare':case 'boolCompare':case 'stringCompare':case 'numericCompare':case 'symbolCompare':return 'bool';
+      case 'caughtTypeTest':case 'bool':case 'not':case 'compare':case 'boolCompare':case 'stringCompare':case 'numericCompare':case 'symbolCompare':return 'bool';
       case 'symbol':return 'symbol';
       case 'string':case 'stringCapture':return 'string';
       case 'boolCapture':return 'bool';
@@ -3185,6 +3220,14 @@ function resolveProgram(parsed, indexLocals) {
           fail('E_EFFECT_PROFILE: explicit result type and unshadowed core Error required');
         return expr;
       case 'int':case 'float':case 'bool':case 'string':case 'symbol':return expr;
+      case 'caughtTypeTest':{
+        const binding=bindings.findLast(b=>b.name===expr.name);
+        const type=expr.errorType;
+        if(binding?.type!=='caughtError'||owner.params.includes(type)||bindings.some(b=>b.name===type)||
+           classByName.has(type)||modules.includes(type)||[...functions,...generators].some(f=>f.name===type))
+          fail('E_CAUGHT_TYPE: scoped catch and unshadowed core arithmetic error required');
+        return {kind:'caughtTypeTest',slot:binding.slot,errorType:type};
+      }
       case 'intTypeTest': {
         const inner=resolve(expr.inner,owner,depth+1,bindings);
         if(resolvedType(inner,owner)!=='int')fail('int type test requires statically proven int in program-v2');
@@ -3697,7 +3740,8 @@ function resolveProgram(parsed, indexLocals) {
     ...(resolvedClasses.length?{classes:resolvedClasses}:{})
   };
 }
-function emitProgram(program) {
+function emitProgram(program, options) {
+  const kernels=selectCheckedI64KernelsV1(program,options?.wasmKernels);
   const hosted=program.functions.some(f=>hasStdout(f.body));
   function hasStdout(n){return !!n&&typeof n==='object'&&(['rootStdoutDefer','stdoutSeq','taskDefer','loopStdoutDefer'].includes(n.kind)||Object.values(n).some(hasStdout));}
   const hostArgs=args=>hosted?['_stdout',...args]:args;
@@ -3711,11 +3755,17 @@ function emitProgram(program) {
     // code, NOT the portable guest Error wire ABI or actor CONTROL signal.
     'function _rem(a,b){_check(a);_check(b);if(b===0n)throw _arith("division_by_zero","ORES_I64_DIVISION_BY_ZERO: checked signed 64-bit remainder by zero");return _check(a%b);}'
   ];
+  for(const [index,bytes] of kernels)out.push('const _wasmKernel'+index+'=new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from('+JSON.stringify(bytes)+'))).exports.run;');
   if(hosted)out.push('function _writeStdout(sink,message){try{if(sink(message)!==undefined)throw new TypeError("stdout sink must return undefined");}catch{throw new TypeError("stdout capability failed");}}');
   function emitExpr(expr,depth=0) {
     if(depth > MAX_DEPTH) fail('codegen depth exceeded');
     switch(expr.kind) {
       case 'tryCatch':return '(()=>{try{return '+emitExpr(expr.body,depth+1)+';}catch(_v'+expr.slot+'){if(!_isOrdinaryGuest(_v'+expr.slot+'))throw _v'+expr.slot+';return '+emitExpr(expr.handler,depth+1)+';}})()';
+      case 'caughtTypeTest':{
+        const error='_v'+expr.slot;
+        const code=expr.errorType==='ArithmeticOverflowError'?'integer_overflow':'division_by_zero';
+        return '(_arithmeticBrand.has('+error+')&&'+error+'.code==='+JSON.stringify(code)+')';
+      }
       case 'rethrow':return '(()=>{throw _v'+expr.slot+';})()';
       case 'throwError':return '(()=>{throw _checkGuestError('+emitExpr(expr.value,depth+1)+');})()';
       case 'guestEffect':return '_guestEffect('+JSON.stringify(expr.effect)+','+JSON.stringify(expr.message)+')';
@@ -4143,7 +4193,14 @@ function emitProgram(program) {
     const returnType=fn.returnType??'int';
     const check={int:'_check',bool:'_checkbool',symbol:'_checksymbol','option<int>':'_checkoption','result<int,int>':'_checkresult'}[returnType];
     // Private string Result has a separate checked representation; preserve it.
-    if(returnType==='void')out.push('return;');
+    if(kernels.has(i)){
+      // Parameter checks above prevent WebAssembly's implicit modulo coercion.
+      // Translate overflow through the original guest error brand, not a host trap.
+      out.push('const [_result,_status]=_wasmKernel'+i+'(_p0,_p1);');
+      const zeroOperation=fn.body.op==='/'?'division':'remainder';
+      out.push('if(_status===2)throw _arith("division_by_zero","ORES_I64_DIVISION_BY_ZERO: checked signed 64-bit '+zeroOperation+' by zero");if(_status===1)_check(9223372036854775808n);if(_status!==0)throw new TypeError("E_WASM_KERNEL_STATUS");return _check(_result);');
+    }
+    else if(returnType==='void')out.push('return;');
     else if(check)out.push('return '+check+'('+emitExpr(fn.body)+');');
     else if(returnType==='result<int,string>'&&!fn.pub)out.push('return '+emitExpr(fn.body)+';');
     else fail('unsupported portable return type');
@@ -4383,10 +4440,10 @@ export function compileVerifiedStrict(source) {
   },true));
 }
 export function compileProgramIRV2(ir, options) {
-  return emitProgram(validateProgramIRV2(ir,false,options?.stdout===true));
+  return emitProgram(validateProgramIRV2(ir,false,options?.stdout===true),options);
 }
 export function compileProgramV2(source, options) {
-  return emitProgram(compileToProgramIRV2(source,options));
+  return emitProgram(compileToProgramIRV2(source,options),options);
 }
 export function checkProgramV2(source) {
   compileProgramV2(source);

@@ -60,20 +60,36 @@ class Reader{
   resolveDelegates(o){
     if(!o.ctors.some(c=>c.delegate))return;
     demand(o.ctors.length<=64,'invalid delegation certificate size');
+    const signatures=new Map();
+    for(let i=0;i<o.ctors.length;i++){
+      const key=o.ctors[i].formals.map(p=>p.type).join(',');
+      demand(!signatures.has(key),'ambiguous constructor signature');
+      signatures.set(key,i);
+    }
     const edges=o.ctors.map(c=>{
       if(!c.delegate)return -1;
-      const matches=o.ctors.map((t,i)=>({t,i})).filter(({t})=>t.formals.length===c.delegate.length&&t.formals.every((p,i)=>p.type===c.delegate[i].type));
-      demand(matches.length===1,'unresolved constructor delegation or ambiguous signature');
-      return matches[0].i;
+      const key=c.delegate.map(a=>a.type).join(',');
+      demand(signatures.has(key),'unresolved constructor delegation or ambiguous signature');
+      return signatures.get(key);
     });
-    const ranks=Array(edges.length).fill(0);
+    // Each vertex enters the active path at most once. Reuse a certified
+    // suffix instead of traversing it once per predecessor.
+    const ranks=edges.map(e=>e===-1?0:-1);
+    const active=new Uint8Array(edges.length),path=new Uint8Array(edges.length);
     for(let start=0;start<edges.length;start++){
-      let current=start,distance=0;
-      while(edges[current]!==-1){
-        demand(++distance<edges.length,'constructor delegation cycle');
+      let current=start,length=0;
+      while(ranks[current]<0){
+        demand(!active[current],'constructor delegation cycle');
+        active[current]=1;
+        path[length++]=current;
         current=edges[current];
       }
-      ranks[start]=distance;
+      let rank=ranks[current];
+      while(length){
+        const vertex=path[--length];
+        ranks[vertex]=++rank;
+        active[vertex]=0;
+      }
     }
     validateDelegationRanks(edges,ranks);
     // Rebind every checked edge to its exact source signature before emission.
@@ -86,6 +102,52 @@ class Reader{
       this.code.push('function '+c.id+'('+params.join(',')+'){return '+target.id+'('+c.delegate.map(a=>a.code).join(',')+');}');
     }
   }
+  // Branch-bearing constructors use a separate bounded scalar lowering.
+  // Preserve the original fieldwise constructor metadata and emission path.
+  constructorHasBranch(){
+    let depth=0;
+    for(let i=this.i;i<this.t.length;i++){
+      const token=this.t[i];
+      if(token==='if')return true;
+      if(token==='{')depth++;
+      if(token==='}'){if(depth===0)return false;depth--;}
+    }
+    return false;
+  }
+  constructorBranchBody(o,env,initialized,budget,depth=0){
+    demand(depth<16,'constructor branch depth');
+    const body=[];
+    while(!this.eat('}')){
+      demand(++budget.statements<=64,'constructor statement budget');
+      if(this.eat('if')){
+        const condition=this.expr({...env,initialized});
+        demand(condition.type==='bool','constructor condition type');
+        this.need('{');
+        const yes=this.constructorBranchBody(o,env,initialized,budget,depth+1);
+        let no={initialized,code:''};
+        if(this.eat('else')){
+          this.need('{');
+          no=this.constructorBranchBody(o,env,initialized,budget,depth+1);
+        }
+        demand(yes.initialized===no.initialized,'constructor branches initialize different fields');
+        initialized=yes.initialized;
+        body.push('if('+condition.code+'){'+yes.code+'}else{'+no.code+'}');
+        continue;
+      }
+      this.need('self');this.need('.');
+      const field=this.name(),slot=o.fields.findIndex(x=>x.name===field);
+      demand(slot>=0,'unknown constructor field');
+      const bit=1<<slot;
+      demand((initialized&bit)===0,'duplicate constructor initialization');
+      this.need('=');
+      const value=this.expr({...env,initialized});
+      this.need(';');
+      demand(value.type===o.fields[slot].type,'constructor field type');
+      body.push('_self['+slot+']='+value.code+';');
+      initialized|=bit;
+    }
+    return {initialized,code:body.join('')};
+  }
   member(o){
     demand(++this.members<=64,'member limit');
     if(this.eat('constructor')){
@@ -97,6 +159,15 @@ class Reader{
         if(!this.eat(')')){do{demand(args.length<8,'argument limit');args.push(this.expr(env))}while(this.eat(','));this.need(')')}
         this.need(';');demand(this.eat('}'),'delegation must be the only executable statement');
         o.ctors.push({formals:f,id:'_c'+o.index+'_'+o.ctors.length,delegate:args});return;
+      }
+      if(this.constructorHasBranch()){
+        demand(o.fields.every(field=>scalar(field.type))&&f.every(p=>scalar(p.type)),'branch constructor requires scalar fields and formals');
+        const id='_c'+o.index+'_'+o.ctors.length,params=f.map((_,i)=>'_a'+i);
+        const env={self:o,params:new Map(f.map((p,i)=>[p.name,val(p.type,params[i])]))};
+        const body=this.constructorBranchBody(o,env,0,{statements:0});
+        demand(body.initialized===(1<<o.fields.length)-1,'missing initialization');
+        this.code.push('function '+id+'('+params.join(',')+'){const _self=[];'+body.code+'return _self;}');
+        o.ctors.push({formals:f,id,branch:true});return;
       }
       while(!this.eat('}')){demand(this.peek()!=='constructor','delegation must be first');this.need('self');this.need('.');const field=this.name();this.need('=');const param=this.name();this.need(';');const a=o.fields.find(x=>x.name===field),j=f.findIndex(x=>x.name===param);demand(a&&j>=0&&a.type===f[j].type&&!assign.has(field),'invalid initialization');assign.set(field,j)}
       demand(assign.size===o.fields.length,'missing initialization');
@@ -129,7 +200,7 @@ class Reader{
     if(this.eat('true'))return val('bool','true');if(this.eat('false'))return val('bool','false');
     if(/^[0-9]+$/.test(this.peek()??'')){const n=this.peek();this.i++;demand(n.length<=19&&BigInt(n)<=MAX,'integer range');return val('int',BigInt(n).toString()+'n')}
     if(env){
-      if(this.eat('self')){demand(env.self,'self unavailable during constructor delegation');this.need('.');const path=this.path(),i=env.self.leaves.findIndex(l=>l.path===path);demand(i>=0,'unknown self leaf');return val(env.self.leaves[i].type,'_self['+i+']')}
+      if(this.eat('self')){demand(env.self,'self unavailable during constructor delegation');this.need('.');const path=this.path(),i=env.self.leaves.findIndex(l=>l.path===path);demand(i>=0,'unknown self leaf');demand(env.initialized===undefined||(env.initialized&(1<<i))!==0,'constructor read before initialization');return val(env.self.leaves[i].type,'_self['+i+']')}
       const n=this.name();demand(env.params.has(n),'unknown parameter');return env.params.get(n)
     }
     const n=this.name();
@@ -162,6 +233,7 @@ class Reader{
       const value=nested?this.makeValue(field.type,depth+1,destination):this.operand();
       demand(value.type===field.type,'contextual field type mismatch');entries.push({name,type:value.type,code:value.code,leaves:value.leaves});
     }while(this.eat(','));this.need('}')}
+    demand(!o.ctors.some(c=>c.branch),'contextual braces unavailable for branch constructor owner');
     const plan=planContextualMake(o,entries);
     // Every level must select a unique bijective fieldwise constructor.
     // Flatten nested value leaves in lexical initializer order; existing
