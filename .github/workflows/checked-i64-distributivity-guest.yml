@@ -1,0 +1,29 @@
+name: Actual JS checked distributivity and eager errors
+on:
+  pull_request:
+    paths: ['src/**', 'tests/checked-i64-distributivity.test.mjs', 'tests/checked-i64-composition-differential.test.mjs', '.github/workflows/checked-i64-distributivity-guest.yml']
+  push:
+    branches: [main]
+    paths: ['src/**', 'tests/checked-i64-distributivity.test.mjs', 'tests/checked-i64-composition-differential.test.mjs', '.github/workflows/checked-i64-distributivity-guest.yml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Execute actual source and validated IR
+        run: |
+          set -euo pipefail
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/checked-i64-distributivity.test.mjs)" = 34fffc7e452341dc627be2acdd8df64afb37f426
+          node --test tests/checked-i64-distributivity.test.mjs tests/checked-i64-composition-differential.test.mjs | tee "$RUNNER_TEMP/js.log"
+          grep -F 'JS_DISTRIBUTIVITY_PASS {"total":6000,"ok":3367,"OVERFLOW":2472,"DIVISION_BY_ZERO":161,"factoringErases":78,"expansionErases":23,"orderMatters":39}' "$RUNNER_TEMP/js.log"
+          grep -Fx '# tests 2' "$RUNNER_TEMP/js.log"
+          grep -Fx '# pass 2' "$RUNNER_TEMP/js.log"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/js.log"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/js.log"
+          test -z "$(git status --porcelain --untracked-files=all)"

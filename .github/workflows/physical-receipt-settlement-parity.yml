@@ -1,0 +1,46 @@
+name: Physical receipt identity and settlement parity
+on:
+  pull_request:
+    paths: ['formal/PhysicalReceiptSettlement*.smt2','formal/check-physical-receipt-settlement.mjs','.github/workflows/physical-receipt-settlement-parity.yml']
+  push:
+    branches: [main]
+    paths: ['formal/PhysicalReceiptSettlement*.smt2','formal/check-physical-receipt-settlement.mjs','.github/workflows/physical-receipt-settlement-parity.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run shared reference and eight actual mutations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/PhysicalReceiptSettlement.smt2)" = 7373216e695ca7116bcfb949ce1fcd0f1d24eef7
+          test "$(git hash-object formal/PhysicalReceiptSettlementMutations.smt2)" = 8bde3aa9ca6a5df5d788a7f84b396027177aa26e
+          test "$(git hash-object formal/check-physical-receipt-settlement.mjs)" = 49a5318ef306e381b4e5a30d7db87f55427ded63
+          # Extract the native executable from the same hash-pinned distribution.
+          # No interpreter, package installation, or package code execution.
+          expected=794843e4946ade1561e40a75ffc1163b45d36b493fd6cc269ad1d6a65bddb8e5
+          curl --fail --silent --show-error --location --proto '=https' --max-time 60 https://pypi.org/pypi/z3-solver/4.13.3.0/json > "$RUNNER_TEMP/z3-release.json"
+          url="$(jq -er --arg h "$expected" '[.urls[] | select(.digests.sha256 == $h) | .url] | if length == 1 then .[0] else error("ambiguous pinned archive") end' "$RUNNER_TEMP/z3-release.json")"
+          [[ "$url" == https://files.pythonhosted.org/* ]]
+          curl --fail --silent --show-error --location --proto '=https' --max-time 90 "$url" -o "$RUNNER_TEMP/z3.whl"
+          printf '%s  %s\n' "$expected" "$RUNNER_TEMP/z3.whl" | sha256sum --check --strict
+          mapfile -t entries < <(unzip -Z1 "$RUNNER_TEMP/z3.whl" | grep -E '(^|/)z3$')
+          printf 'Native archive executable candidate: %s\n' "${entries[@]}"
+          test "${#entries[@]}" = 1
+          mkdir -p "$RUNNER_TEMP/bin"
+          unzip -p "$RUNNER_TEMP/z3.whl" "${entries[0]}" > "$RUNNER_TEMP/bin/z3"
+          readelf -h "$RUNNER_TEMP/bin/z3"
+          chmod 0755 "$RUNNER_TEMP/bin/z3"
+          test "$("$RUNNER_TEMP/bin/z3" --version)" = 'Z3 version 4.13.3 - 64 bit'
+          PATH="$RUNNER_TEMP/bin:$PATH" node formal/check-physical-receipt-settlement.mjs
+          git diff --exit-code HEAD --

@@ -1,0 +1,33 @@
+name: Actual lexical cleanup refinement
+on:
+  pull_request:
+    paths: ['tests/unwind-runtime-lexical-refinement.test.mjs', 'src/unwind-context.mjs', '.github/workflows/actual-cleanup-lexical.yml']
+  push:
+    branches: [main]
+    paths: ['tests/unwind-runtime-lexical-refinement.test.mjs', 'src/unwind-context.mjs', '.github/workflows/actual-cleanup-lexical.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual lexical unwind oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/unwind-runtime-lexical-refinement.test.mjs)" = dd2535eb4e04390eb3cbe701a4f33b757065e853
+          timeout 60s node --test tests/unwind-runtime-lexical-refinement.test.mjs | tee "$RUNNER_TEMP/lexical.log"
+          for line in '# tests 3' '# pass 3' '# fail 0' '# skipped 0'; do test "$(grep -Fxc "$line" "$RUNNER_TEMP/lexical.log")" = 1; done
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          echo ACTUAL_LEXICAL_CLEANUP_PASS

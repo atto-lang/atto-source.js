@@ -1,11 +1,16 @@
+import {architectureDeclarationsFromTokens} from "./architecture-declarations-v1.mjs";
+import {schemaBodyFromTokens,canonicalBodyIR} from "./schema-body-v1.mjs";
+import {schemaHeaderFromTokens} from "./schema-header-resolution-v1.mjs";
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
-import {createScalarIR, validateScalarIR} from './scalar-ir.mjs';
+import {createScalarIR, validateScalarIR, UnresolvedScalarName} from './scalar-ir.mjs';
 import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
 import {scanStringLiteral} from './string-literal-syntax.mjs';
 import {preflightCoreFutureOwnership} from './core-future-ownership.mjs';
 import {ENTRY_METERING_PRELUDE} from './entry-metering-v1.mjs';
+import {compileVoidLambdaDirect} from './void-lambda-v1.mjs';
+import {compileIntConstLambdaDirect} from './int-const-lambda-v1.mjs';
 /** Experimental fail-closed Oreslang scalar-to-ESM compiler. */
 const MAX_BYTES = 262144;
 const I64_MAX = (1n << 63n) - 1n;
@@ -44,7 +49,33 @@ function validateSourceText(src) {
   if (new TextEncoder().encode(src).byteLength > MAX_BYTES)
     throw new CompileError('invalid or oversized source');
 }
-function lex(src) {
+/** Bounded metadata-only header inspection; does not compile a schema program. */
+export function inspectSchemaHeader(source) {
+  if(typeof source!=="string"||!source.length||source.length>4096||!/^[A-Za-z0-9_, \t\r\n]+$/.test(source))
+    throw new CompileError("E_SCHEMA_HEADER: unsupported header source");
+  return schemaHeaderFromTokens(lex(source).tokens);
+}
+/** Proposed restricted native schema metadata export, not ordinary guest compilation. */
+export function inspectSchemaBody(source, identity) {
+  if(typeof source!=="string"||source.length>32768||!/^[A-Za-z0-9_,; \t\r\n]+$/.test(source))
+    throw new CompileError("E_SCHEMA_BODY: unsupported body source");
+  const tokens=lex(source).tokens;
+  // This preview preserves wire names exactly; do not admit lexer-normalized aliases.
+  for(const t of tokens)if(t.kind==="id"&&source.slice(t.offset,t.offset+t.value.length)!==t.value)
+    throw new CompileError("E_SCHEMA_BODY: normalized identifier not representable");
+  const ir=schemaBodyFromTokens(tokens,identity);
+  return {ir,canonical:canonicalBodyIR(ir)};
+}
+/** Restricted architecture metadata preview, not executable deployment admission. */
+export function inspectArchitectureDeclarations(source) {
+  if(typeof source!=="string"||!source.length||source.length>32768||/[^\x20-\x7e\t\r\n]/.test(source)||/\r(?!\n)/.test(source))
+    throw new CompileError("E_ARCH_METADATA: unsupported preview source");
+  const tokens=lex(source).tokens;
+  for(const t of tokens)if(t.kind==="id"&&source.slice(t.offset,t.offset+t.value.length)!==t.value)
+    throw new CompileError("E_ARCH_METADATA: normalized identifier not representable");
+  return architectureDeclarationsFromTokens(tokens);
+}
+function lex(src, allowLambdaPairs = false) {
   validateSourceText(src);
   const out = [];
   let i=0, line=1, col=1;
@@ -134,7 +165,7 @@ function lex(src) {
       for(let k=0;k<policy[0].length;k++)advance();
       add('symbol',policy[0],loc);
     }else if(src.startsWith('...',i)){add('sym','...',loc);advance();advance();advance();}
-    else if(src.startsWith('->',i)||src.startsWith('<-',i)||src.startsWith('::',i)||src.startsWith(':=',i)){add('sym',src.slice(i,i+2),loc);advance();advance();}
+    else if(src.startsWith('->',i)||src.startsWith('<-',i)||src.startsWith('::',i)||src.startsWith(':=',i)||(allowLambdaPairs&&(src.startsWith('|>',i)||src.startsWith('=>',i)))){add('sym',src.slice(i,i+2),loc);advance();advance();}
     else if(src[i]==='%')throw new CompileError("'%' is reserved and is not AttoLang source syntax; use Integer.rem(a, b) or Integer.mod(a, b)",loc);
     else if(src[i]==='^')throw new CompileError(src.startsWith('^^',i)?"'^^' is reserved and is not AttoLang source syntax; use Xor(a, b)":"'^' is reserved and is not AttoLang source syntax; use Integer.bitXor(a, b)",loc);
     else if('(){}[]:,;+-*/=.!<>@•|'.includes(src[i])){add('sym',src[i],loc);advance();}
@@ -1483,8 +1514,8 @@ function lowerReusableSlot(tokens,source) {
   return 'pub fnc main(): int { return '+literal+'; }';
 }
 
-export function compileToIR(source) {
-  const {tokens,ownershipBang}=lex(source);
+function checkedSourceTokens(source, allowLambdaPairs = false) {
+  const {tokens,ownershipBang}=lex(source, allowLambdaPairs);
   // Reject affine Future violations at the compiler core boundary before IR.
   // Valid Future code still cannot execute in the scalar-only JS backend.
   preflightCoreFutureOwnership(tokens,(code,message,token)=>{throw new CompileError(code+': '+message,token);});
@@ -1497,12 +1528,18 @@ export function compileToIR(source) {
   rejectUnloweredActorHeap(tokens);
   rejectUnsupportedSelect(tokens);
   rejectAmbiguousProductFactories(tokens);
-  if(tokens.some(t=>t.kind==='id'&&t.value==='RawPointer'))
-    return compileToIR(lowerReusableSlot(tokens,source));
-  // Keep existing affine Future and ownership diagnostics ahead of the
-  // unsupported-effect admission decision; never emit a synchronous guest.
+  return tokens;
+}
+function rejectSuspension(tokens) {
+  // Preserve the existing scalar effect-admission decision.
   const suspension=tokens.find(t=>t.kind==='id'&&t.value==='suspends');
   if(suspension)throw new CompileError('E_SUSPENDS_UNSUPPORTED: scalar-v1 has no callable continuation lowering',suspension);
+}
+export function compileToIR(source) {
+  const tokens=checkedSourceTokens(source);
+  if(tokens.some(t=>t.kind==='id'&&t.value==='RawPointer'))
+    return compileToIR(lowerReusableSlot(tokens,source));
+  rejectSuspension(tokens);
   const parser=new Parser(tokens);
   const parsed=parser.parse();
   try {
@@ -1526,7 +1563,9 @@ export function compileToIR(source) {
     // strict "scalar IR" diagnostics for direct compileIR callers.
     if(error?.name==='ScalarIRError' && typeof error.message==='string' &&
        error.message.startsWith('error: scalar IR: ')) {
-      throw new CompileError(error.message.slice('error: scalar IR: '.length));
+      const mapped = new CompileError(error.message.slice('error: scalar IR: '.length));
+      if(error instanceof UnresolvedScalarName) mapped.unresolvedName=error.fact;
+      throw mapped;
     }
     throw error;
   }
@@ -1540,10 +1579,23 @@ export function compileIR(input) {
 export function compileIRUntrusted(input) {
   return emitValidated(input,new Map(),true).code;
 }
-function emitValidated(input,prior,metered=false) {
+function emitValidated(input,prior,metered=false,relocatable=false) {
   const ir = validateScalarIR(input);
   const next=new Map();let emitted=0,reused=0;
   const fns = ir.functions;
+  let occurrence=0;
+  // Explicit preorder of validated expressions; independent of object key order.
+  function templateShape(e,slots){
+    switch(e.kind){
+      case 'int':return ['int',e.value];
+      case 'param':return ['param',e.index];
+      case 'neg':return ['neg',templateShape(e.inner,slots)];
+      case 'binary':return ['binary',e.op,templateShape(e.left,slots),templateShape(e.right,slots)];
+      case 'entryProjection':return ['entryProjection',e.field,templateShape(e.first,slots),templateShape(e.second,slots)];
+      case 'call':{slots.push(e.target);return ['call',e.args.map(a=>templateShape(a,slots))];}
+      default:throw new CompileError('invalid scalar relocation expression');
+    }
+  }
   function lower(e, depth = 0) {
     if (depth > 384) throw new CompileError('expression depth limit during lowering');
     if (e.kind === 'int') return e.value + 'n';
@@ -1564,7 +1616,7 @@ function emitValidated(input,prior,metered=false) {
         lower(e.first, depth+1)+','+lower(e.second, depth+1)+')';
     }
     if (e.kind === 'call') {
-      return '_f' + e.target + '(' + e.args.map(arg => lower(arg, depth+1)).join(',') + ')';
+      return '_f' + (relocatable?'@'+(++occurrence)+'@':e.target) + '(' + e.args.map(arg => lower(arg, depth+1)).join(',') + ')';
     }
     throw new CompileError('invalid IR expression');
   }
@@ -1574,14 +1626,25 @@ function emitValidated(input,prior,metered=false) {
   ];
   if(metered) out.push(...ENTRY_METERING_PRELUDE);
   fns.forEach((f,i) => {
-    const key=JSON.stringify([metered,i,f]);
-    let body=prior.get(key);
-    if(body===undefined){
+    const slots=[i];
+    const key=JSON.stringify(relocatable?['scalar-reloc-v1',metered,f.params.length,templateShape(f.body,slots)]:[metered,i,f]);
+    let template=prior.get(key);
+    if(template===undefined){
+      occurrence=0;
       const params=f.params.map((_,j)=>'_p'+j);
-      body=['function _f'+i+'('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
+      template=['function _f'+(relocatable?'@0@':i)+'('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
       emitted++;
     }else reused++;
-    next.set(key,body);out.push(body);
+    let body=template;
+    if(relocatable){
+      let cursor=0;
+      body=template.replace(/@(\d+)@/g,(_,id)=>{
+        if(id!==String(cursor)||cursor>=slots.length)throw new CompileError('invalid scalar relocation template');
+        return String(slots[cursor++]);
+      });
+      if(cursor!==slots.length||body.includes('@'))throw new CompileError('incomplete scalar relocation template');
+    }
+    next.set(key,template);out.push(body);
   });
   // String-literal export names prevent ECMAScript keyword collisions.
   fns.forEach((f,i) => {
@@ -1592,13 +1655,109 @@ function emitValidated(input,prior,metered=false) {
 /** One previous validated scalar module. No persisted cache or skipped type checking. */
 export class IncrementalSession {
   #memo=new Map();
-  build(source,{cold=false}={}){
-    const result=emitValidated(compileToIR(source),cold?new Map():this.#memo);
+  build(source,{cold=false,relocatable=false}={}){
+    if(typeof relocatable!=='boolean')throw new CompileError('invalid relocation mode');
+    const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,false,relocatable);
     this.#memo=result.next;
     return {code:result.code,emitted:result.emitted,reused:result.reused};
   }
 }
 export function compile(source) {
+  // Never reinterpret an unsupported lambda as a scalar expression. The
+  // dedicated closed-call v1 profile is validated before any JS emission;
+  // all other | source remains fail-closed until typed closure lowering.
+  // A const fnc without pipes still needs the dedicated parser so it
+  // produces an E_SYNTAX denial, never an accidental legacy scalar fallback.
+  // Also detect legacy anonymous fnc(...) and parenthesized (...) ->
+  // lambda heads. Inspect lexer tokens, not matches inside quoted source or
+  // comments, before imposing the canonical E_SYNTAX diagnostic.
+  const possibleLegacyHead = typeof source === 'string' &&
+    (/\bfnc\s*\(/.test(source) ||
+      /=\s*\(\s*(?:int|bool)\s+[A-Za-z_]\w*\s*\)\s*->/.test(source));
+  if (typeof source === 'string' &&
+      (source.includes('|') || source.includes('•') || /\bconst\s+fnc\b/.test(source) || possibleLegacyHead)) {
+    const tokens = checkedSourceTokens(source, true);
+    const hasConstFnc = tokens.some((t, i) =>
+      t.value === 'const' && tokens[i + 1]?.value === 'fnc');
+    const hasUnpipedAnonymous = tokens.some((t, i) =>
+      t.value === '=' && (
+        (tokens[i + 1]?.value === 'fnc' && tokens[i + 2]?.value === '(') ||
+        (tokens[i + 1]?.value === '(' && tokens[i + 2]?.kind === 'id' &&
+          tokens[i + 3]?.kind === 'id' && tokens[i + 4]?.value === ')' &&
+          tokens[i + 5]?.value === '->')
+      ));
+    // A bare bar is not evidence of a callable binding: actor state leases,
+    // conditions and unrelated pipe syntax must retain ordinary admission and
+    // diagnostics. Only the bounded const-lambda declaration opts into this
+    // profile. Token matching deliberately excludes comment/string contents.
+    const hasVoidLambda = tokens.some((t, i) =>
+      t.kind === 'id' && t.value === 'const' &&
+      tokens[i + 1]?.kind === 'id' &&
+      tokens[i + 2]?.value === '=' &&
+      tokens[i + 3]?.value === '|');
+    // Plain const has historically selected the void profile. Route only
+    // explicit int result annotations to the closed scalar int emitter.
+    const hasPlainIntLambda = tokens.some((t, i) => {
+      if (t.kind !== 'id' || t.value !== 'const' ||
+          tokens[i + 1]?.kind !== 'id' || tokens[i + 2]?.value !== '=' ||
+          tokens[i + 3]?.kind !== 'sym' || tokens[i + 3]?.value !== '|') return false;
+      // The scalar emitter has at most eight parameters. Limit lookahead
+      // independently; the real parser still checks names, arity and syntax.
+      const end = Math.min(i + 40, tokens.length);
+      for (let j = i + 4; j < end; j++) {
+        if (tokens[j].kind !== 'sym' || tokens[j].value !== '|') continue;
+        const a = tokens[j + 1]?.value, b = tokens[j + 2]?.value;
+        const c = tokens[j + 3]?.value, d = tokens[j + 4]?.value;
+        const leading = ((a === ':' || a === '=>') && b === 'int') ||
+          (a === '(' && (b === ':' || b === '=>') && c === 'int' && d === ')') ||
+          (a === '->' && ((b === 'int' && c === '{') ||
+            (b === '<' && c === 'int' && d === '>') ||
+            (b === '(' && c === 'int' && d === ')')));
+        if (leading || a !== '->') return leading;
+        // Only inspect the bounded body of this declaration, never a
+        // subsequent statement. Dispatch is a hint; the emitter validates
+        // every token and rejects captures, duplicate contracts and bad types.
+        let k = j + 2;
+        const bound = Math.min(k + 24, tokens.length);
+        if (tokens[k]?.kind === 'sym' && tokens[k]?.value === '{') {
+          k++;
+          while (k < bound && tokens[k]?.value !== ';' &&
+                 tokens[k]?.value !== '}' && tokens[k]?.value !== '{') k++;
+          if (tokens[k]?.value !== ';' || tokens[k+1]?.value !== '}') return false;
+          k += 2;
+        } else {
+          while (k < bound && !['as',';','{','}'].includes(tokens[k]?.value)) k++;
+        }
+        return k < bound && tokens[k]?.kind === 'id' && tokens[k]?.value === 'as' &&
+          tokens[k+1]?.kind === 'sym' && tokens[k+1]?.value === '<' &&
+          tokens[k+2]?.kind === 'id' && tokens[k+2]?.value === 'int' &&
+          tokens[k+3]?.kind === 'sym' && tokens[k+3]?.value === '>';
+      }
+      return false;
+    });
+    const hasTypedLocalCallable = tokens.some((t, i) =>
+      t.kind === 'id' && (t.value === 'val' || t.value === 'const') &&
+      tokens[i + 1]?.kind === 'id' &&
+      tokens[i + 2]?.value === ':' &&
+      tokens[i + 3]?.value === 'fnc' &&
+      tokens[i + 4]?.value === '(');
+    const hasLeadingResult = tokens.some((token, i) =>
+      token.kind === 'id' && token.value === 'const' &&
+      tokens[i + 1]?.kind === 'id' && tokens[i + 2]?.value === '=' &&
+      ((tokens[i + 3]?.value === '<' && tokens[i + 4]?.kind === 'id' &&
+        tokens[i + 5]?.value === '>' && tokens[i + 6]?.value === '|') ||
+       (tokens[i + 3]?.kind === 'id' && tokens[i + 4]?.value === '•')));
+    if (hasVoidLambda || hasConstFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasLeadingResult) {
+      // This trusted closed profile has no untrusted, IR, incremental, raw
+      // pointer or effect lowering. Refuse these inputs before direct emission.
+      rejectSuspension(tokens);
+      if(tokens.some(t=>t.kind==='id'&&t.value==='RawPointer'))
+        throw new CompileError('raw pointer lowering unavailable in direct lambda profile');
+      return hasConstFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasPlainIntLambda || hasLeadingResult
+        ? compileIntConstLambdaDirect(tokens)
+        : compileVoidLambdaDirect(tokens);
+    }
+  }
   return compileIR(compileToIR(source));
 }
 export function compileUntrusted(source) {
@@ -1607,4 +1766,33 @@ export function compileUntrusted(source) {
 export function check(source) {
   compile(source);
   return true;
+}
+
+// Closed check-only portable v1 pilot. Never infer identity from prose.
+// File identity is a logical leaf supplied by the caller; no host paths.
+export function checkPortableUnresolvedName(source,file) {
+  const failure=(code,phase,message)=>({exitCode:2,record:{schemaVersion:1,code,severity:'error',phase,message,subject:null,primary:null,related:[],fixes:[]}});
+  const unsupported=()=>failure('ATTO-E-CAPABILITY-UNSUPPORTED','capability','Portable diagnostic mapping unavailable in this closed scalar profile.');
+  const ascii=s=>typeof s==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(s);
+  if(typeof file!=='string'||!file.endsWith('.atto')||!ascii(file.slice(0,-5)))return failure('ATTO-E-IO','io','Source input unavailable.');
+  if(typeof source!=='string'||source.startsWith('\uFEFF')||source.includes('\0'))
+    return failure('ATTO-E-IO','io','Source input unavailable.');
+  let t;
+  try {t=checkedSourceTokens(source);} catch {return unsupported();}
+  const fixed=['pub','fnc','main','(',')',':','int','{','return',null,';','}','<eof>'];
+  if(t.length!==fixed.length||fixed.some((v,j)=>v!==null&&t[j].value!==v)||
+    !['id','int'].includes(t[9].kind))return unsupported();
+  try {check(source);return {exitCode:0,record:null};}
+  catch(error) {
+    const tok=t[9],name=tok.value;
+    if(!(error instanceof CompileError)||error.unresolvedName?.kind!=='value'||
+      error.unresolvedName.subject!==name||tok.kind!=='id'||!ascii(name)||
+      !Number.isSafeInteger(tok.offset)||tok.offset<0||
+      source.slice(tok.offset,tok.offset+name.length)!==name)return unsupported();
+    const encoder=new TextEncoder();
+    const startByte=encoder.encode(source.slice(0,tok.offset)).length;
+    return {exitCode:1,record:{schemaVersion:1,code:'ATTO-E-NAME-UNRESOLVED',severity:'error',
+      phase:'resolve',message:"Cannot resolve name '"+name+"'.",subject:name,
+      primary:{file,startByte,endByte:startByte+name.length},related:[],fixes:[]}};
+  }
 }
