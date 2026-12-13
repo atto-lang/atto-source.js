@@ -1,6 +1,9 @@
+import {architectureDeclarationsFromTokens} from "./architecture-declarations-v1.mjs";
+import {schemaBodyFromTokens,canonicalBodyIR} from "./schema-body-v1.mjs";
+import {schemaHeaderFromTokens} from "./schema-header-resolution-v1.mjs";
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
-import {createScalarIR, validateScalarIR} from './scalar-ir.mjs';
+import {createScalarIR, validateScalarIR, UnresolvedScalarName} from './scalar-ir.mjs';
 import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
 import {scanStringLiteral} from './string-literal-syntax.mjs';
@@ -45,6 +48,32 @@ function validateSourceText(src) {
   }
   if (new TextEncoder().encode(src).byteLength > MAX_BYTES)
     throw new CompileError('invalid or oversized source');
+}
+/** Bounded metadata-only header inspection; does not compile a schema program. */
+export function inspectSchemaHeader(source) {
+  if(typeof source!=="string"||!source.length||source.length>4096||!/^[A-Za-z0-9_, \t\r\n]+$/.test(source))
+    throw new CompileError("E_SCHEMA_HEADER: unsupported header source");
+  return schemaHeaderFromTokens(lex(source).tokens);
+}
+/** Proposed restricted native schema metadata export, not ordinary guest compilation. */
+export function inspectSchemaBody(source, identity) {
+  if(typeof source!=="string"||source.length>32768||!/^[A-Za-z0-9_,; \t\r\n]+$/.test(source))
+    throw new CompileError("E_SCHEMA_BODY: unsupported body source");
+  const tokens=lex(source).tokens;
+  // This preview preserves wire names exactly; do not admit lexer-normalized aliases.
+  for(const t of tokens)if(t.kind==="id"&&source.slice(t.offset,t.offset+t.value.length)!==t.value)
+    throw new CompileError("E_SCHEMA_BODY: normalized identifier not representable");
+  const ir=schemaBodyFromTokens(tokens,identity);
+  return {ir,canonical:canonicalBodyIR(ir)};
+}
+/** Restricted architecture metadata preview, not executable deployment admission. */
+export function inspectArchitectureDeclarations(source) {
+  if(typeof source!=="string"||!source.length||source.length>32768||/[^\x20-\x7e\t\r\n]/.test(source)||/\r(?!\n)/.test(source))
+    throw new CompileError("E_ARCH_METADATA: unsupported preview source");
+  const tokens=lex(source).tokens;
+  for(const t of tokens)if(t.kind==="id"&&source.slice(t.offset,t.offset+t.value.length)!==t.value)
+    throw new CompileError("E_ARCH_METADATA: normalized identifier not representable");
+  return architectureDeclarationsFromTokens(tokens);
 }
 function lex(src, allowLambdaPairs = false) {
   validateSourceText(src);
@@ -1257,6 +1286,10 @@ class Parser {
         else { if(visibility!==null)throw new CompileError('conflicting visibility modifier',this.peek());visibility=this.peek().value;this.pos++; }
       }
       const pub=visibility==='pub', writtenPrivate=visibility==='private';
+      // Contextual negative suspension marker: only the named scalar callable
+      // header admits it. Do not reserve or rewrite ordinary identifiers.
+      if (['nos','nosusp'].includes(this.peek().value) &&
+          ['fnc','routine'].includes(this.ts[this.pos+1]?.value)) this.pos++;
       const at=this.peek();
       const abbreviated=(at.value==='int' && ['<-','•'].includes(this.ts[this.pos+1]?.value)) || at.value==='<';
       if(markers.size && at.value!=='fnc' && !abbreviated)
@@ -1502,6 +1535,18 @@ function checkedSourceTokens(source, allowLambdaPairs = false) {
   return tokens;
 }
 function rejectSuspension(tokens) {
+  // Diagnose repeated or conflicting color tokens before the existing
+  // scalar-only positive-effect rejection. Require a named callable
+  // introducer immediately after the marker run; do not rewrite tokens.
+  const colors=new Set(['nos','nosusp','suspends']);
+  for(let i=0;i<tokens.length;i++){
+    if(tokens[i].kind!=='id'||!colors.has(tokens[i].value))continue;
+    let j=i;
+    while(tokens[j]?.kind==='id'&&colors.has(tokens[j].value))j++;
+    if(j-i>1&&['fnc','routine'].includes(tokens[j]?.value))
+      throw new CompileError('E_DUPLICATE_EFFECT: conflicting or duplicate suspension markers',tokens[i+1]);
+    i=j-1;
+  }
   // Preserve the existing scalar effect-admission decision.
   const suspension=tokens.find(t=>t.kind==='id'&&t.value==='suspends');
   if(suspension)throw new CompileError('E_SUSPENDS_UNSUPPORTED: scalar-v1 has no callable continuation lowering',suspension);
@@ -1534,7 +1579,9 @@ export function compileToIR(source) {
     // strict "scalar IR" diagnostics for direct compileIR callers.
     if(error?.name==='ScalarIRError' && typeof error.message==='string' &&
        error.message.startsWith('error: scalar IR: ')) {
-      throw new CompileError(error.message.slice('error: scalar IR: '.length));
+      const mapped = new CompileError(error.message.slice('error: scalar IR: '.length));
+      if(error instanceof UnresolvedScalarName) mapped.unresolvedName=error.fact;
+      throw mapped;
     }
     throw error;
   }
@@ -1625,6 +1672,7 @@ function emitValidated(input,prior,metered=false,relocatable=false) {
 export class IncrementalSession {
   #memo=new Map();
   build(source,{cold=false,relocatable=false}={}){
+    if(typeof cold!=='boolean')throw new CompileError('invalid cold build mode');
     if(typeof relocatable!=='boolean')throw new CompileError('invalid relocation mode');
     const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,false,relocatable);
     this.#memo=result.next;
@@ -1735,4 +1783,33 @@ export function compileUntrusted(source) {
 export function check(source) {
   compile(source);
   return true;
+}
+
+// Closed check-only portable v1 pilot. Never infer identity from prose.
+// File identity is a logical leaf supplied by the caller; no host paths.
+export function checkPortableUnresolvedName(source,file) {
+  const failure=(code,phase,message)=>({exitCode:2,record:{schemaVersion:1,code,severity:'error',phase,message,subject:null,primary:null,related:[],fixes:[]}});
+  const unsupported=()=>failure('ATTO-E-CAPABILITY-UNSUPPORTED','capability','Portable diagnostic mapping unavailable in this closed scalar profile.');
+  const ascii=s=>typeof s==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(s);
+  if(typeof file!=='string'||!file.endsWith('.atto')||!ascii(file.slice(0,-5)))return failure('ATTO-E-IO','io','Source input unavailable.');
+  if(typeof source!=='string'||source.startsWith('\uFEFF')||source.includes('\0'))
+    return failure('ATTO-E-IO','io','Source input unavailable.');
+  let t;
+  try {t=checkedSourceTokens(source);} catch {return unsupported();}
+  const fixed=['pub','fnc','main','(',')',':','int','{','return',null,';','}','<eof>'];
+  if(t.length!==fixed.length||fixed.some((v,j)=>v!==null&&t[j].value!==v)||
+    !['id','int'].includes(t[9].kind))return unsupported();
+  try {check(source);return {exitCode:0,record:null};}
+  catch(error) {
+    const tok=t[9],name=tok.value;
+    if(!(error instanceof CompileError)||error.unresolvedName?.kind!=='value'||
+      error.unresolvedName.subject!==name||tok.kind!=='id'||!ascii(name)||
+      !Number.isSafeInteger(tok.offset)||tok.offset<0||
+      source.slice(tok.offset,tok.offset+name.length)!==name)return unsupported();
+    const encoder=new TextEncoder();
+    const startByte=encoder.encode(source.slice(0,tok.offset)).length;
+    return {exitCode:1,record:{schemaVersion:1,code:'ATTO-E-NAME-UNRESOLVED',severity:'error',
+      phase:'resolve',message:"Cannot resolve name '"+name+"'.",subject:name,
+      primary:{file,startByte,endByte:startByte+name.length},related:[],fixes:[]}};
+  }
 }
