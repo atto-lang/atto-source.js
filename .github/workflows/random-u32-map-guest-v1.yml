@@ -1,0 +1,35 @@
+name: Actual shared RNG map JavaScript guest
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/random-u32-map-guest.test.mjs'
+      - 'tests/fixtures/random-u32-map-guest-v1.atto'
+      - '.github/workflows/random-u32-map-guest-v1.yml'
+  push:
+    branches: [test/random-u32-map-guest-v1]
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual emitted ESM
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/fixtures/random-u32-map-guest-v1.atto)" = 78d3541c39677d2e67fbb63eb150a30c8706c09b
+          node --version
+          node --test tests/random-u32-map-guest.test.mjs | tee "$RUNNER_TEMP/random-guest.log"
+          grep -Fx '# RANDOM_U32_MAP_GUEST_PASS cases=14' "$RUNNER_TEMP/random-guest.log"
+          grep -Fx '# pass 1' "$RUNNER_TEMP/random-guest.log"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/random-guest.log"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/random-guest.log"
+          git diff --exit-code HEAD --
