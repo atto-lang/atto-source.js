@@ -10,9 +10,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   shared-source:
-    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@060ccb5a5f66d2f57a621776317b89d1cf85a369
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@6bd78d9ab567bd61b516776dfc4e9803a073d731
     with:
-      tool_revision: '060ccb5a5f66d2f57a621776317b89d1cf85a369'
+      tool_revision: '6bd78d9ab567bd61b516776dfc4e9803a073d731'
       require_lock: true
   shared-comparison-guest:
     runs-on: ubuntu-latest
@@ -27,6 +27,8 @@ jobs:
           node-version: '22'
       - name: Compile static core aliases and execute Node CLI
         run: npm run test:core-linked
+      - name: Verify the browser prelude against pinned Atto source and execute its guest
+        run: node --test tests/measure-prelude.test.mjs
   core:
     runs-on: ubuntu-latest
     timeout-minutes: 12
