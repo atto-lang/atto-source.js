@@ -6,6 +6,7 @@ on:
       - 'src/actor-generation-fence.mjs'
       - 'tests/actor-generation-queued-replay.test.mjs'
       - 'tests/actor-generation-replacement.test.mjs'
+      - 'tests/actor-generation-commit-unwind.test.mjs'
       - 'tests/terminal-drain-product.test.mjs'
       - 'formal/terminal-drain-product.smt2'
       - 'formal/terminal-drain-n-lane.smt2'
@@ -66,3 +67,5 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/owner-identity-expected.txt"
           diff -u "$RUNNER_TEMP/owner-identity-expected.txt" "$RUNNER_TEMP/owner-identity.txt"
           cat "$RUNNER_TEMP/owner-identity.txt"
+          node --test tests/actor-generation-commit-unwind.test.mjs | tee "$RUNNER_TEMP/generation-unwind.txt"
+          grep -Fxq '# PASS GENERATION_COMMIT_UNWIND schedules=128 callbacks=192 denials=128 nested_denials=384 unwinds=64' "$RUNNER_TEMP/generation-unwind.txt"
