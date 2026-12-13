@@ -43,6 +43,9 @@ export class WorkerMixedLayout {
   get layout(){return this.#geometry.layout;}
   get byteLength(){return this.#geometry.byteLength;}
   get payloadBytes(){return this.#geometry.payloadBytes;}
+  get quotaProfile(){return this.#geometry.quotaProfile;}
+  get chargedBytes(){return this.#geometry.chargedBytes;}
+  get alignedReservationBytes(){return this.#geometry.alignedReservationBytes;}
   get retired(){return this.#retired;}
 
   #live(){if(this.#retired)throw new Error("mixed actor layout retired");}
