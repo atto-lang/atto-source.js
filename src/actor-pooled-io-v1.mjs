@@ -2,19 +2,27 @@
 // the buffer before settling; no retained aliases or transfer are permitted.
 // This bounds preallocated payload storage, not JS object/Promise allocations.
 export class IoBufferPool {
-  #free; #capacity; #extent; #quarantined=0; #closed=false;
+  #free; #capacity; #extent; #quarantined=0; #closed=false; #released=false;
   constructor(slots,extent){
     if(!Number.isSafeInteger(slots)||slots<1||slots>4096||
        !Number.isSafeInteger(extent)||extent<1||extent>Math.floor(Number.MAX_SAFE_INTEGER/slots))throw new RangeError('pool bounds');
     this.#capacity=slots;this.#extent=extent;
     this.#free=Array.from({length:slots},()=>new Uint8Array(extent));
   }
-  stats(){return {capacity:this.#capacity,extent:this.#extent,available:this.#free.length,quarantined:this.#quarantined};}
+  stats(){return {capacity:this.#capacity,extent:this.#extent,available:this.#released?this.#capacity:this.#free.length,quarantined:this.#quarantined};}
   // A closed pool can drain existing leases, but quarantine is not clean drainage.
   close(){this.#closed=true;}
-  drainStatus(){const available=this.#free.length,leased=this.#capacity-available-this.#quarantined;
+  drainStatus(){const available=this.#released?this.#capacity:this.#free.length,leased=this.#capacity-available-this.#quarantined;
     return {capacity:this.#capacity,available,leased,quarantined:this.#quarantined,closed:this.#closed,drained:this.#closed&&leased===0&&this.#quarantined===0};
   }
+  // Closed, clean drainage is stable. Drop pool-owned references, not a GC receipt.
+  releaseStorage(){
+    if(!this.drainStatus().drained)return false;
+    this.#free.length=0;this.#released=true;return true;
+  }
+  storageBytes(){return this.#released?0:(this.#capacity-this.#quarantined)*this.#extent;}
+  // Trusted caller supplies the associated ledger and all other retirement fences.
+  tryRetireAfterStorageRelease(ledger){return this.#released&&ledger.tryRetire();}
   #release(buffer){
     // A detached buffer cannot safely be reissued. Quarantine it instead of
     // allocating a replacement or claiming the original capacity is available.
@@ -25,7 +33,7 @@ export class IoBufferPool {
     if(typeof operation!=='function')throw new TypeError('operation');
     if(this.#closed)throw new Error('pool closed');
     if(!this.#free.length)throw new Error('pool full');
-    const buffer=this.#free.pop();let ticket;
+    let buffer=this.#free.pop();let ticket;
     try{ticket=ledger.launchIo(handler,this.#extent);}
     catch(error){this.#release(buffer);throw error;}
     let stage='running',outcome;
@@ -42,7 +50,7 @@ export class IoBufferPool {
       try{return await callback(buffer,outcome);}
       finally{
         // Physical slot becomes available before logical credit is refunded.
-        this.#release(buffer);ledger.finishHandler(ticket);stage='settled';
+        this.#release(buffer);buffer=undefined;outcome=undefined;ledger.finishHandler(ticket);stage='settled';
       }
     }});
   }
