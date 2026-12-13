@@ -5,6 +5,7 @@ on:
       - 'src/protocol-session-ledger-v1.mjs'
       - 'tests/protocol-session-ledger-v1.test.mjs'
       - 'tests/protocol-session-ledger-agent.test.mjs'
+      - 'tests/protocol-await-arbiter.test.mjs'
       - '.github/workflows/protocol-session-ledger-v1.yml'
   workflow_dispatch:
 permissions:
@@ -30,3 +31,5 @@ jobs:
           node tests/protocol-session-ledger-v1.test.mjs
           node tests/protocol-session-ledger-agent.test.mjs
           node --jitless tests/protocol-session-ledger-agent.test.mjs
+          node tests/protocol-await-arbiter.test.mjs
+          node --jitless tests/protocol-await-arbiter.test.mjs

@@ -33,15 +33,23 @@ export class ProtocolSessionLedgerV1 {
     return h;
   }
   prepare(handle, request) {
+    const result = this.prepare_outcome(handle, request);
+    return result.kind === 'PREPARED' ? result.ticket : null;
+  }
+  prepare_outcome(handle, request) { return this.#prepare(handle, request, false); }
+  prepare_arbitrated(handle, request) { return this.#prepare(handle, request, true); }
+  #prepare(handle, request, arbitrated) {
     const slot = this.#live.get(handle);
-    if (!slot || slot.phase !== 'owned' || !validName(request)) return null;
-    const rule = this.#rules.get(handle.state)?.get(request);
-    if (!rule) return null;
-    if (slot.ordinal >= this.#limit) { this.#live.delete(handle); return null; }
+    if (!slot || slot.phase !== 'owned') return {kind: 'INVALID_AUTHORITY'};
+    const rule = validName(request) && this.#rules.get(handle.state)?.get(request);
+    if (!rule) return {kind: 'INVALID_TRANSITION'};
+    if (slot.ordinal >= this.#limit) {
+      this.#live.delete(handle); return {kind: 'RETIRED_ORDINAL'};
+    }
     const p = Object.freeze({session: handle.session, generation: handle.generation, ordinal: slot.ordinal + 1n});
-    this.#live.set(p, {phase: 'prepared', ordinal: p.ordinal, rule});
+    this.#live.set(p, {phase: 'prepared', ordinal: p.ordinal, rule, arbitrated});
     this.#live.delete(handle);
-    return p;
+    return {kind: 'PREPARED', ticket: p};
   }
   #advance(p, from, to) {
     const slot = this.#live.get(p);
@@ -53,7 +61,7 @@ export class ProtocolSessionLedgerV1 {
   commit(p) { return this.#advance(p, 'admitted', 'committed'); }
   reply(p, type) {
     const slot = this.#live.get(p);
-    if (!slot || slot.phase !== 'committed' || type !== slot.rule.reply) return null;
+    if (!slot || slot.arbitrated || slot.phase !== 'committed' || type !== slot.rule.reply) return null;
     const h = Object.freeze({session: p.session, generation: p.generation, state: slot.rule.to});
     this.#live.set(h, {phase: 'owned', ordinal: slot.ordinal});
     this.#live.delete(p);
@@ -61,9 +69,37 @@ export class ProtocolSessionLedgerV1 {
   }
   cancel_outcome(p) {
     const slot = this.#live.get(p);
-    if (!slot || slot.phase === 'owned') return 'REJECTED';
+    if (!slot || slot.arbitrated || slot.phase === 'owned') return 'REJECTED';
     const outcome = slot.phase === 'prepared' ? 'NOT_ADMITTED' :
       slot.phase === 'admitted' ? 'OUTCOME_UNKNOWN' : 'COMMITTED';
+    this.#live.delete(p);
+    return outcome;
+  }
+  // Serialized agent operations; no host payload or worker completion implied.
+  stage_reply(p, type) {
+    const slot = this.#live.get(p);
+    if (!slot?.arbitrated) return 'INVALID_AUTHORITY';
+    if (type !== slot.rule.reply) return 'WRONG_REPLY';
+    if (slot.phase === 'reply-ready') return 'ALREADY_STAGED';
+    if (slot.phase !== 'committed') return 'NOT_COMMITTED';
+    slot.phase = 'reply-ready';
+    return 'STAGED';
+  }
+  claim_reply(p) {
+    const slot = this.#live.get(p);
+    if (!slot?.arbitrated) return {kind: 'INVALID_AUTHORITY'};
+    if (slot.phase !== 'reply-ready') return {kind: 'PENDING'};
+    const h = Object.freeze({session: p.session, generation: p.generation, state: slot.rule.to});
+    this.#live.set(h, {phase: 'owned', ordinal: slot.ordinal});
+    this.#live.delete(p);
+    return {kind: 'CLAIMED', handle: h};
+  }
+  settle_await(p) {
+    const slot = this.#live.get(p);
+    if (!slot?.arbitrated) return 'INVALID_AUTHORITY';
+    const outcome = slot.phase === 'prepared' ? 'NOT_ADMITTED' :
+      slot.phase === 'admitted' ? 'OUTCOME_UNKNOWN' :
+      slot.phase === 'committed' ? 'COMMITTED' : 'DISCARDED_REPLY';
     this.#live.delete(p);
     return outcome;
   }
