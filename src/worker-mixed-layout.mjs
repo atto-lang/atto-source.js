@@ -108,6 +108,8 @@ export class WorkerMixedLayout {
 
   snapshot(field){
     this.#live();
+    // Validate even when the initialized prefix is empty.
+    this.#geometry.typeOf(field);
     const result=new NativeArray();
     for(let row=0;row<this.rows;row++)arrayPush.call(result,this.read(row,field));
     return result;
