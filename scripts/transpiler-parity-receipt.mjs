@@ -14,9 +14,10 @@ import {TextDecoder} from 'node:util';
 const ROOT=resolve(fileURLToPath(new URL('../',import.meta.url)));
 const APPROVED_GRAPH=Object.freeze({
   "src/program-v2.mjs": {
-    "sha": "9c364b1087818af5b838811ffe7bd42b9a41b40a",
+    "sha": "36dcdf4fd8a2a7022374d8bfc26a72b479d5a175",
     "imports": [
       "./shared-return-lifetime-v1.mjs",
+      "./wasm-i64-kernel-v1.mjs",
       "./contextual-scalar-v1.mjs",
       "./portable-unicode-identifier-v1.mjs",
       "./closed-named-stage.mjs",
@@ -33,6 +34,10 @@ const APPROVED_GRAPH=Object.freeze({
   },
   "src/parity-json-strict.mjs": {
     "sha": "d5f6697c663913232eb346fd5a2ae65d526b4035",
+    "imports": []
+  },
+  "src/wasm-i64-kernel-v1.mjs": {
+    "sha": "6fdc1891fb2c20170fdd6e056dc033a3a932620c",
     "imports": []
   },
   "src/shared-return-lifetime-v1.mjs": {
@@ -66,7 +71,7 @@ const APPROVED_GRAPH=Object.freeze({
     "imports": []
   },
   "src/program-ir-v2.mjs": {
-    "sha": "c684137aa02a876a9da88a67c3f69c3d15c522e4",
+    "sha": "d75a6cf610a6d11360ce170b576000e5e3248343",
     "imports": [
       "./ir-data-snapshot.mjs",
       "./portable-unicode-identifier-v1.mjs",
@@ -105,6 +110,7 @@ const APPROVED_GRAPH=Object.freeze({
 const INPUTS=Object.freeze([
   "src/program-v2.mjs",
   "src/parity-json-strict.mjs",
+  "src/wasm-i64-kernel-v1.mjs",
   "src/shared-return-lifetime-v1.mjs",
   "src/contextual-scalar-v1.mjs",
   "src/portable-unicode-identifier-v1.mjs",
