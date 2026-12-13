@@ -9,6 +9,24 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  shared-source:
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@060ccb5a5f66d2f57a621776317b89d1cf85a369
+    with:
+      tool_revision: '060ccb5a5f66d2f57a621776317b89d1cf85a369'
+      require_lock: true
+  shared-comparison-guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Compile static core aliases and execute Node CLI
+        run: npm run test:core-linked
   core:
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -40,8 +58,6 @@ jobs:
         env:
           CHROME_BIN: google-chrome
         run: npm run test:core-browser
-      - name: Compile static core aliases and execute Node CLI
-        run: npm run test:core-linked
       - name: Execute linked core in Chrome
         env:
           CHROME_BIN: google-chrome
