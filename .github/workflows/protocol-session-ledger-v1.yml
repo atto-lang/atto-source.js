@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/protocol-session-ledger-v1.mjs'
       - 'tests/protocol-session-ledger-v1.test.mjs'
+      - 'tests/protocol-session-ledger-agent.test.mjs'
       - '.github/workflows/protocol-session-ledger-v1.yml'
   workflow_dispatch:
 permissions:
@@ -27,3 +28,5 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           node tests/protocol-session-ledger-v1.test.mjs
+          node tests/protocol-session-ledger-agent.test.mjs
+          node --jitless tests/protocol-session-ledger-agent.test.mjs
