@@ -7,7 +7,10 @@ import {RetirementLedger} from './actor-retirement-ledger-v1.mjs';
 export class PoolRetirementRegistryV1 {
   #ledger; #pools=new Map(); #closed=false; #retired=false;
   #maxPools; #maxStorage; #reserved=0;
-  constructor({maxPools,maxStorageBytes,obligationLimit,ioByteLimit}){
+  #physical=new Map(); #physicalCapacity; #physicalFailed=false;
+  constructor({maxPools,maxStorageBytes,obligationLimit,ioByteLimit,physicalCapacity=0}){
+    if(!Number.isSafeInteger(physicalCapacity)||physicalCapacity<0||physicalCapacity>4096)throw new RangeError('physical capacity');
+    this.#physicalCapacity=physicalCapacity;
     if(!Number.isSafeInteger(maxPools)||maxPools<1||maxPools>4096||
        !Number.isSafeInteger(maxStorageBytes)||maxStorageBytes<1)
       throw new RangeError('registry bounds');
@@ -33,6 +36,27 @@ export class PoolRetirementRegistryV1 {
     if(!pool)throw Error('foreign pool');
     return pool.launch(this.#ledger,handler,operation);
   }
+  // Trusted host observation only. Object identity is never recycled,
+  // even after a slot is freed. No guest authority or worker kill receipt.
+  enrollPhysical(){
+    if(this.#closed||this.#physicalFailed||this.#physical.size===this.#physicalCapacity)return null;
+    const token=Object.freeze({});
+    this.#physical.set(token,'live');return token;
+  }
+  cancelPhysical(token){
+    if(this.#physicalFailed||this.#physical.get(token)!=='live')return false;
+    this.#physical.set(token,'cancelled');return true;
+  }
+  settlePhysical(token){
+    const phase=this.#physical.get(token);
+    if(this.#physicalFailed||(phase!=='live'&&phase!=='cancelled'))return false;
+    return this.#physical.delete(token);
+  }
+  quarantinePhysical(token){
+    const phase=this.#physical.get(token);
+    if(phase!=='live'&&phase!=='cancelled')return false;
+    this.#physical.set(token,'quarantine');this.#physicalFailed=true;return true;
+  }
   close(){
     if(this.#closed)return false;
     this.#closed=true;
@@ -48,13 +72,15 @@ export class PoolRetirementRegistryV1 {
     if(this.#retired)return true;
     let clean=true;
     for(const pool of this.#pools.values())if(!pool.releaseStorage())clean=false;
-    if(!clean)return false;
+    if(!clean||this.#physicalFailed||this.#physical.size!==0)return false;
     if(!this.#ledger.tryRetire())return false;
     this.#retired=true;return true;
   }
   snapshot(){
     const pools=[...this.#pools.values()].map(pool=>({...pool.drainStatus(),storageBytes:pool.storageBytes()}));
-    return {closed:this.#closed,retired:this.#retired,registered:pools.length,
+    const physical={capacity:this.#physicalCapacity,live:0,cancelled:0,quarantine:0,failed:this.#physicalFailed};
+    for(const phase of this.#physical.values())physical[phase]++;
+    return {physical,closed:this.#closed,retired:this.#retired,registered:pools.length,
       reservedBytes:this.#reserved,pools,ledger:this.#ledger.stats(),ioBytes:this.#ledger.ioBudget().used};
   }
 }
