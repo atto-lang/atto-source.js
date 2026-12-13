@@ -1,0 +1,87 @@
+// HOST_ONLY: tokens are local to a trusted facade, never transferable between workers.
+import assert from 'node:assert/strict';
+import {Worker,isMainThread,workerData,parentPort} from 'node:worker_threads';
+const MAX=(1n<<64n)-1n,N=2,ROUNDS=5000;
+const empty=()=>Array(8).fill(0n);
+const initial=()=>[1n,0n,2n,MAX,3n,0n,4n,MAX];
+function valid(t){
+  if(!Array.isArray(t)||t.length!==8)return false;
+  let prev=0n,ended=false;
+  for(let i=0;i<8;i+=2){
+    const k=t[i],v=t[i+1];
+    if(typeof k!=='bigint'||typeof v!=='bigint'||k<0n||k>MAX||v<0n||v>MAX)return false;
+    if(k===0n){if(v!==0n)return false;ended=true;}else if(ended||k<=prev)return false;else prev=k;
+  }return true;
+}
+function nextTable(v,id){
+  assert(valid(v.table));const t=v.table.slice();
+  assert.equal(t[3],MAX^t[1]);assert.equal(t[7],MAX^t[5]);
+  const k=id*4+1;t[k]++;t[k+2]=MAX^t[k];return t;
+}
+async function checks(make){
+  const a=await make(0n,empty()),b=await make(0n,empty()),t=a.read(0);
+  assert.equal(b.publish(t,initial()),'foreign');assert.equal(a.publish({...t},initial()),'foreign');
+  for(const bad of [[1n,1n,1n,2n,0n,0n,0n,0n],[2n,1n,1n,2n,0n,0n,0n,0n],[0n,1n,0n,0n,0n,0n,0n,0n],[0n,0n,1n,1n,0n,0n,0n,0n],[]]){
+    assert.equal(a.publish(t,bad),'invalid');assert.deepEqual(a.read(0).table,empty());
+  }
+  const input=initial();assert.equal(a.publish(t,input),'published');input.fill(0n);
+  const f=a.read(0);assert.deepEqual(f.table,initial());assert.throws(()=>{f.table[0]=99n;},TypeError);
+  assert.equal(a.publish(f,empty()),'repair_pending');assert.equal(a.step(),'repaired');
+  assert.equal(a.publish(f,empty()),'published');assert.equal(a.step(),'repaired');assert.equal(a.publish(t,initial()),'stale');
+  const e=await make(MAX,empty());assert.equal(e.publish(e.read(0),initial()),'exhausted');
+}
+
+const A=2,G=3,P=4,O=5,C=6,W=7,T=8,B=9;
+function fresh(rev=0n,table=empty()){
+  const a=new BigUint64Array(new SharedArrayBuffer(27*8));
+  for(let i=0;i<2;i++){a[B+9*i]=rev;for(let k=0;k<8;k++)a[B+9*i+1+k]=table[k];}return a.buffer;
+}
+function facade(buffer){
+  const a=new BigUint64Array(buffer),tokens=new WeakMap();
+  const load=i=>Atomics.load(a,i),put=(i,v)=>Atomics.store(a,i,v);
+  function read(id){
+    if(!Number.isInteger(id)||id<0||id>=N)return null;
+    const t=load(id);if((t&1n)||t>=MAX-1n||Atomics.compareExchange(a,id,t,t+1n)!==t)return null;
+    try{const i=B+9*Number(load(A));const s=Object.freeze({revision:load(i),table:Object.freeze(Array.from({length:8},(_,k)=>load(i+1+k)))});tokens.set(s,s.revision);return s;}
+    finally{put(id,t+2n);}
+  }
+  function publish(s,table){
+    if(!tokens.has(s))return 'foreign';
+    if(!valid(table))return 'invalid';const copy=table.slice();
+    if(Atomics.compareExchange(a,G,0n,1n)!==0n)return 'busy';
+    try{
+      const old=load(A),i=B+9*Number(old),r=load(i);
+      if(tokens.get(s)!==r)return 'stale';if(r===MAX)return 'exhausted';if(load(P))return 'repair_pending';
+      const j=B+9*Number(1n-old);put(j,r+1n);for(let k=0;k<8;k++)put(j+1+k,copy[k]);
+      put(O,old);put(C,0n);put(W,0n);put(P,1n);put(A,1n-old);return 'published';
+    }finally{put(G,0n);}
+  }
+  function step(){
+    if(Atomics.compareExchange(a,G,0n,1n)!==0n)return 'busy';
+    try{
+      if(!load(P))return 'idle';
+      for(let i=Number(load(C));i<N;i++){
+        if(!load(W)){put(T,load(i));put(W,1n);}const t=load(T);
+        if((t&1n)&&load(i)===t)return 'waiting';put(C,BigInt(i+1));put(W,0n);
+      }
+      const old=Number(load(O)),i=B+9*old,j=B+9*(1-old);
+      for(let k=0;k<9;k++)put(i+k,load(j+k));put(P,0n);return 'repaired';
+    }finally{put(G,0n);}
+  }
+  return Object.freeze({read,publish,step});
+}
+if(!isMainThread){
+  const s=facade(workerData.buffer),id=workerData.id;
+  for(let i=0;i<ROUNDS;i++){for(;;){const v=s.read(id);assert(v);
+    const p=s.publish(v,nextTable(v,id));if(p==='published')break;
+    assert(['stale','repair_pending','busy'].includes(p));s.step();
+  }s.step();}parentPort.postMessage(ROUNDS);
+}else{
+  await checks(async(r,t)=>facade(fresh(r,t)));
+  const buffer=fresh(0n,initial()),s=facade(buffer),workers=Array.from({length:N},(_,id)=>new Worker(new URL(import.meta.url),{workerData:{buffer,id}}));
+  try{
+    await Promise.all(workers.map(w=>new Promise((resolve,reject)=>{let n;w.on('message',m=>n=m);w.once('error',reject);w.once('exit',c=>c===0&&n===ROUNDS?resolve():reject(Error('worker failed')));})));
+    s.step();assert.deepEqual(s.read(0),{revision:10000n,table:[1n,5000n,2n,MAX^5000n,3n,5000n,4n,MAX^5000n]});
+    console.log('PASS: JS metadata batch, detached input, malformed tables and 10000 updates');
+  }finally{await Promise.all(workers.map(w=>w.terminate()));}
+}
