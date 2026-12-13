@@ -1,3 +1,4 @@
+import {architectureDeclarationsFromTokens} from "./architecture-declarations-v1.mjs";
 import {schemaBodyFromTokens,canonicalBodyIR} from "./schema-body-v1.mjs";
 import {schemaHeaderFromTokens} from "./schema-header-resolution-v1.mjs";
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
@@ -64,6 +65,13 @@ export function inspectSchemaBody(source, identity) {
     throw new CompileError("E_SCHEMA_BODY: normalized identifier not representable");
   const ir=schemaBodyFromTokens(tokens,identity);
   return {ir,canonical:canonicalBodyIR(ir)};
+}
+/** Restricted architecture metadata preview, not executable deployment admission. */
+export function inspectArchitectureDeclarations(source) {
+  const tokens=lex(source).tokens;
+  for(const t of tokens)if(t.kind==="id"&&source.slice(t.offset,t.offset+t.value.length)!==t.value)
+    throw new CompileError("E_ARCH_METADATA: normalized identifier not representable");
+  return architectureDeclarationsFromTokens(tokens);
 }
 function lex(src, allowLambdaPairs = false) {
   validateSourceText(src);
