@@ -1,10 +1,12 @@
+// Conservative metadata-only name profile shared with Java and Rust.
+const RESERVED_PREVIEW_NAMES = new Set(["abstract","actor","arr","as","async","await","block","break","catch","cb","class","conforms","const","continue","contract","cpu","def","default","defer","define","do","done","elif","else","elseif","end","eq","export","extends","false","fi","finally","fnc","for","from","generator","gpu","guard","if","ifnot","impl","implements","import","interface","is","isoactor","let","loop","match","matches","module","mut","namespace","nb","neq","new","nlex","null","obj","of","over","panic","private","pub","quantum","raise","readch","recover","return","routine","rt","select","self","shared","spawn","static","stop","struct","super","susp","suspends","switch","then","throw","trait","trap","true","try","type","typeof","types","unless","unsafe","untrusted","val","void","while","writech","yield"]);
 export function architectureDeclarationsFromTokens(tokens) {
  const fail=m=>{throw Error("E_ARCH_METADATA: "+m)};
  if(!Array.isArray(tokens)||tokens.length<2||tokens.length>8192)fail("token budget");
  let i=0;
  const at=(value,kind="id")=>tokens[i]?.value===value&&tokens[i]?.kind===kind;
  const take=(value,kind="id")=>{if(!at(value,kind))fail("expected "+value);i++};
- const name=()=>{const t=tokens[i++];if(t?.kind!=="id"||typeof t.value!=="string"||!/^[A-Za-z_][A-Za-z0-9_]{0,63}$(?![\s\S])/.test(t.value)||["define","pub","as","end"].includes(t.value))fail("expected simple name");return t.value};
+ const name=()=>{const t=tokens[i++];if(t?.kind!=="id"||typeof t.value!=="string"||!/^[A-Za-z_][A-Za-z0-9_]{0,63}$(?![\s\S])/.test(t.value)||RESERVED_PREVIEW_NAMES.has(t.value))fail("expected simple name");return t.value};
  const sym=v=>take(v,"sym");
  const decls=[],names=new Map();
  while(tokens[i]?.kind!=="eof"){
