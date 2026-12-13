@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {inspectArchitectureDeclarations} from '../src/compiler.mjs';
+const long=inspectArchitectureDeclarations("define architecture Empty as\nend\n");
+assert.deepEqual(long,inspectArchitectureDeclarations("/* alias */ define arch Empty as end"));
+assert.notDeepEqual(long,inspectArchitectureDeclarations("define arch Different as end"));
+assert.equal(long.complete,false);
+assert.equal(inspectArchitectureDeclarations("define topic Event as payload: int; end").declarations[0].payload,"int");
+assert.equal(inspectArchitectureDeclarations("define arch Empty as end define deployment Local as architecture: Empty; end").declarations.length,2);
+for(const src of ["define architecture Empty as end define arch Empty as end","define deployment Local as architecture: Missing; end","define architecture Empty as","define topic Event as payload: int; end unexpected","define arch X as component A: T; dependency A -> B: communication; end","define arch susp as end"])assert.throws(()=>inspectArchitectureDeclarations(src));
+console.log("Architecture compiler lexer integration assertions: 11");
