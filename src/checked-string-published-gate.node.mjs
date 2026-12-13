@@ -18,7 +18,8 @@ export function completePublishedV3(root,census,source,context,receipts){
   return complete(root,census,context,receipts,source);
 }
 function complete(root,census,context,receipts,source){
-  if(!Array.isArray(census)||census.length>4096||!Array.isArray(receipts)||receipts.length!==census.length||!context)return false;
+  if(!Array.isArray(census)||census.length>4096||!Array.isArray(receipts)||receipts.length!==census.length)return false;
+  if(context===null||typeof context!=='object'||Array.isArray(context)||Reflect.ownKeys(context).length!==4||!['engine','engine_version','policy','level'].every(k=>Object.prototype.propertyIsEnumerable.call(context,k)))return false;
   const {engine,engine_version,policy,level}=context;
   if(![engine,engine_version,policy].every(digest)||!['parse','prepare','plan','execute'].includes(level))return false;
   const snapshot=[],remaining=new Map(),ids=new Set();let total=0;
