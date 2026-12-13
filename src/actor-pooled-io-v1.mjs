@@ -2,7 +2,7 @@
 // the buffer before settling; no retained aliases or transfer are permitted.
 // This bounds preallocated payload storage, not JS object/Promise allocations.
 export class IoBufferPool {
-  #free; #capacity; #extent; #quarantined=0;
+  #free; #capacity; #extent; #quarantined=0; #closed=false;
   constructor(slots,extent){
     if(!Number.isSafeInteger(slots)||slots<1||slots>4096||
        !Number.isSafeInteger(extent)||extent<1||extent>Math.floor(Number.MAX_SAFE_INTEGER/slots))throw new RangeError('pool bounds');
@@ -10,6 +10,11 @@ export class IoBufferPool {
     this.#free=Array.from({length:slots},()=>new Uint8Array(extent));
   }
   stats(){return {capacity:this.#capacity,extent:this.#extent,available:this.#free.length,quarantined:this.#quarantined};}
+  // A closed pool can drain existing leases, but quarantine is not clean drainage.
+  close(){this.#closed=true;}
+  drainStatus(){const available=this.#free.length,leased=this.#capacity-available-this.#quarantined;
+    return {capacity:this.#capacity,available,leased,quarantined:this.#quarantined,closed:this.#closed,drained:this.#closed&&leased===0&&this.#quarantined===0};
+  }
   #release(buffer){
     // A detached buffer cannot safely be reissued. Quarantine it instead of
     // allocating a replacement or claiming the original capacity is available.
@@ -18,6 +23,7 @@ export class IoBufferPool {
   }
   launch(ledger,handler,operation){
     if(typeof operation!=='function')throw new TypeError('operation');
+    if(this.#closed)throw new Error('pool closed');
     if(!this.#free.length)throw new Error('pool full');
     const buffer=this.#free.pop();let ticket;
     try{ticket=ledger.launchIo(handler,this.#extent);}
