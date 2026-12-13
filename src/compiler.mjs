@@ -68,6 +68,8 @@ export function inspectSchemaBody(source, identity) {
 }
 /** Restricted architecture metadata preview, not executable deployment admission. */
 export function inspectArchitectureDeclarations(source) {
+  if(typeof source!=="string"||!source.length||source.length>32768||/[^\x20-\x7e\t\r\n]/.test(source)||/\r(?!\n)/.test(source))
+    throw new CompileError("E_ARCH_METADATA: unsupported preview source");
   const tokens=lex(source).tokens;
   for(const t of tokens)if(t.kind==="id"&&source.slice(t.offset,t.offset+t.value.length)!==t.value)
     throw new CompileError("E_ARCH_METADATA: normalized identifier not representable");
