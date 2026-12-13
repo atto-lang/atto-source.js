@@ -1,0 +1,28 @@
+name: Worker completion stale-ticket lifetime
+on:
+  pull_request:
+    paths:
+      - 'src/worker-control-loop.mjs'
+      - 'tests/worker-completion-ticket-retention.test.mjs'
+      - 'tests/worker-completion-lifecycle-product.mjs'
+      - '.github/workflows/worker-completion-ticket-retention.yml'
+permissions:
+  contents: read
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head lifecycle and stale-ticket regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node --version
+          node --test tests/worker-completion-ticket-retention.test.mjs
+          node tests/worker-completion-lifecycle-product.mjs
