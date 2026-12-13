@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "ed0843e53922c4d7e46b52f2045d69b29e196516",
-    "tree": "5ca436ea32b2cccfad5801903dbec78d463d847c"
+    "commit": "d01f0d18c96e534d2b1bc6c58adc48f1b057f7a8",
+    "tree": "9138cfa41b360b03dcc69fb6fd796c8c8daae239"
   },
   "units": [
     {
@@ -10,6 +10,12 @@
       "output": "stdlib/core/cmp.atto",
       "source_sha256": "b77cdfd25db31dd697a3961093c9767b8c64645b7089b1f2c99e63669970d379",
       "output_sha256": "b77cdfd25db31dd697a3961093c9767b8c64645b7089b1f2c99e63669970d379"
+    },
+    {
+      "source": "stdlib/core/measure.atto",
+      "output": "stdlib/core/measure.atto",
+      "source_sha256": "a411966eb3188104cd13cc2201b4d1d0de1e12404378aba313b396ae726a3376",
+      "output_sha256": "a411966eb3188104cd13cc2201b4d1d0de1e12404378aba313b396ae726a3376"
     }
   ]
 }
