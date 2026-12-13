@@ -1,0 +1,28 @@
+name: JS error occurrence reclamation
+on:
+  pull_request:
+    paths:
+      - 'runtime/error-occurrence-reclamation-v1.mjs'
+      - 'runtime/error-root-arena-v1.mjs'
+      - 'tests/error-occurrence-reclamation-v1.mjs'
+      - '.github/workflows/error-occurrence-reclamation-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify exact head and execute reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eux
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node tests/error-occurrence-reclamation-v1.mjs

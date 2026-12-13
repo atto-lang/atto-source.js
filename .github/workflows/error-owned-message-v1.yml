@@ -1,0 +1,27 @@
+name: JS owned Error message reference
+on:
+  pull_request:
+    paths:
+      - 'verification/error-owned-message-v1.mjs'
+      - 'verification/error-owned-message-v1.test.mjs'
+      - '.github/workflows/error-owned-message-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify exact head and execute reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node verification/error-owned-message-v1.test.mjs
