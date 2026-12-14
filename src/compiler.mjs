@@ -1467,7 +1467,20 @@ class Parser {
       this.pos++;
       if(this.match('(')){
         const args=[];
-        if(!this.match(')')){do{if(args.length>=128)throw new CompileError('argument limit');args.push(this.expr());}while(this.match(','));this.expect(')');}
+        if(!this.match(')')){
+          do{
+            if(args.length>=128)throw new CompileError('argument limit');
+            const label=this.peek(), sep=this.ts[this.pos+1];
+            // The scalar lexer emits == as separate tokens; never admit
+            // the first half as a label. Pair := is a separate token.
+            if(label.kind==='id' && sep?.kind==='sym' && [':','='].includes(sep.value)
+              && !(sep.value==='=' && this.ts[this.pos+2]?.value==='=')){
+              this.pos+=2;
+              args.push({kind:'namedArg',name:label.value,value:this.expr()});
+            }else args.push(this.expr());
+          }while(this.match(','));
+          this.expect(')');
+        }
         return {kind:'call',name:t.value,args};
       }
       return {kind:'var',name:t.value};
