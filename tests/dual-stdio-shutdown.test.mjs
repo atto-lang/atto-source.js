@@ -67,3 +67,67 @@ for(const [name,{DualStdioShutdown:Host}] of modules){
   }
  });
 }
+
+for(const [name,{TripleStdioShutdown:Host}] of modules){
+ test(name+' stdmeta aliases share one queue and independently drain all outputs',{timeout:3000},async()=>{
+  const seen=[[],[],[]],flushes=[0,0,0];
+  const endpoints=seen.map((xs,i)=>({write:async s=>xs.push(s),flush:async()=>{flushes[i]++;}}));
+  const h=new Host(...endpoints,[2,16,2,16]);
+  assert.strictEqual(h.stdio.meta,h.process.stdmeta);assert.strictEqual(h.stdio.meta,h.stdmeta);
+  assert.strictEqual(h.stdio.out,h.process.stdout);assert.strictEqual(h.stdio.err,h.process.stderr);
+  assert.notEqual(h.stdmeta,h.stdout);assert.notEqual(h.stdmeta,h.stderr);
+  const a=h.stdio.meta.admit('😀'),b=h.process.stdmeta.admit('é\n');
+  assert.equal(h.stdout.tryAdmitImmediate('out').ok,true);
+  assert.equal(h.stderr.tryAdmitImmediate('err').ok,true);
+  const p=h.shutdown(7,1000);
+  assert.equal((await h.stdmeta.admit('late').admitted).code,'CLOSED');
+  assert.deepEqual(await a.delivered,{ok:true});assert.deepEqual(await b.delivered,{ok:true});
+  assert.deepEqual(await p,{exitCode:7,stdout:{ok:true},stderr:{ok:true},stdmeta:{ok:true}});
+  await h.quiescence;assert.deepEqual(seen,[['out'],['err'],['😀','é\n']]);assert.deepEqual(flushes,[1,1,1]);
+ });
+ test(name+' unbound metadata explicitly rejects without redirection or exit failure',{timeout:3000},async()=>{
+  const seen=[[],[]];const endpoints=seen.map(xs=>({write:async s=>xs.push(s),flush:async()=>{}}));
+  const h=new Host(...endpoints);
+  assert.strictEqual(h.stdio.meta,h.process.stdmeta);
+  const other=new Host(...endpoints);
+  assert.notEqual(other.stdmeta,h.stdmeta);
+  assert.ok(Object.isFrozen(h.stdio));assert.ok(Object.isFrozen(h.process));
+  assert.deepEqual(h.stdmeta.tryAdmitImmediate('secret'),{ok:false,code:'METADATA_UNAVAILABLE'});
+  const r=h.stdmeta.admit('secret');assert.deepEqual(await r.admitted,{ok:false,code:'METADATA_UNAVAILABLE'});
+  assert.deepEqual(await r.delivered,{ok:false,code:'METADATA_UNAVAILABLE'});assert.equal(r.cancel(),false);
+  assert.equal(h.stdout.tryAdmitImmediate('o').ok,true);
+  assert.deepEqual(await h.shutdown(0),{exitCode:0,stdout:{ok:true},stderr:{ok:true},stdmeta:{ok:true,available:false}});
+  await h.quiescence;assert.deepEqual(seen,[['o'],[]]);
+  assert.throws(()=>new Host(endpoints[0],endpoints[1],endpoints[0]),TypeError);
+  assert.throws(()=>new Host(endpoints[0],endpoints[1],{}),TypeError);
+ });
+ test(name+' metadata write and flush failures preserve healthy peers and nonzero exit',{timeout:3000},async()=>{
+  for(const intended of [0,9])for(const phase of ['write','flush']){
+   const seen=[];const h=new Host({write:async s=>seen.push(s),flush:async()=>{}},
+    {write:async s=>seen.push(s),flush:async()=>{}},
+    {write:async()=>{if(phase==='write')throw Error('write');},flush:async()=>{if(phase==='flush')throw Error('flush');}});
+   h.stdout.tryAdmitImmediate('out');h.stderr.tryAdmitImmediate('err');h.stdmeta.tryAdmitImmediate('meta');
+   assert.deepEqual(await h.shutdown(intended),{exitCode:intended||74,stdout:{ok:true},stderr:{ok:true},
+    stdmeta:{ok:false,code:phase==='write'?'SINK_FAILURE':'FLUSH_FAILURE'}});
+   await h.quiescence;assert.deepEqual(seen.sort(),['err','out']);
+  }
+ });
+ test(name+' metadata deadline stays failed until late physical retirement',{timeout:3000},async()=>{
+  for(const phase of ['write','flush']){
+   const entered=gate(),release=gate();let peers=0;
+   const h=new Host({write:async()=>{},flush:async()=>{peers++;}},
+    {write:async()=>{},flush:async()=>{peers++;}},
+    {write:async()=>{if(phase==='write'){entered.open();await release.promise;}},
+     flush:async()=>{if(phase==='flush'){entered.open();await release.promise;}}},[1,16,1,16]);
+   h.stdmeta.tryAdmitImmediate('x');
+   const p=h.shutdown(0,150);
+   try{
+    await entered.promise;
+    const r=await p;assert.deepEqual(r,{exitCode:74,stdout:{ok:true},stderr:{ok:true},stdmeta:{ok:false,code:'SHUTDOWN_TIMEOUT'}});
+    assert.equal(peers,2);let retired=false;h.quiescence.then(()=>{retired=true;});await Promise.resolve();assert.equal(retired,false);
+    assert.equal(h.stdmeta.accounting.acceptedBytes,phase==='write'?1:0);
+    release.open();await h.quiescence;assert.strictEqual(await p,r);assert.equal(h.stdmeta.accounting.acceptedBytes,0);
+   }finally{release.open();}
+  }
+ });
+}
