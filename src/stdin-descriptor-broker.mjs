@@ -96,13 +96,14 @@ export class StdinStreamContinuation {
     const claim=this.#broker.claim("stream");if(claim.ok)this.#stream=claim.token;return claim;
   }
   // Explicit non-consuming select admission. JS next already holds readiness.
-  reserveNext(stream){return this.next(stream);}
-  next(stream){
+  reserveNext(stream){return this.#admit(stream,true);}
+  next(stream){return this.#admit(stream,false);}
+  #admit(stream,selected){
     if(this.#stream===null||this.#stream!==stream)return this.#error("STALE_LEASE");
     if(this.#wait)return this.#error("READ_BUSY");
     const held=this.#broker.reserve(stream);if(!held.ok)return held;
     let notify;const wake=new Promise(r=>notify=r),op=Object.freeze(Object.create(null));
-    const w={op,stream,result:held.result,notify,ready:false,retired:false,abandoned:false,dispatched:false};
+    const w={op,stream,result:held.result,notify,ready:false,retired:false,abandoned:false,dispatched:false,selected};
     this.#wait=w;
     held.ready.then(ready=>{if(this.#wait===w&&!w.abandoned){w.ready=ready;this.#signal(w);}});
     return Object.freeze({ok:true,token:op,wake});
@@ -130,6 +131,18 @@ export class StdinStreamContinuation {
       return value;
     });
     return Object.freeze({state:"ready",result});
+  }
+  // Trusted owner turn. No await, guest callback or projection between
+  // preflight, winner consumption and losing arm abandonment.
+  static commitPair(winner,w,loser,l){
+    const stale=()=>Object.freeze({state:"stale"});
+    if(!(winner instanceof StdinStreamContinuation)||!(loser instanceof StdinStreamContinuation)||winner===loser||
+       !winner.#owns(w)||!winner.#wait.selected||winner.#wait.abandoned||
+       !loser.#owns(l)||!loser.#wait.selected||loser.#wait.abandoned)return stale();
+    if(winner.wakeToken!==w)return Object.freeze({state:"waiting"});
+    const result=winner.dispatch(w);
+    if(!loser.abandon(l))throw Error("serialized selection invariant");
+    return result;
   }
   // Abandon a losing select arm, not the stream lease.
   abandon(op){
