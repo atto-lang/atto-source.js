@@ -1240,7 +1240,7 @@ class Parser {
           const name=this.name();
           let key=name;
           if(pairLiteral){this.expect('=');key=this.name();}
-          if(GENERATOR_RESERVED.has(name)||CLASS_METHOD_RESERVED.has(name)||isProtectedPreludeIdentity(name)||
+          if(name==='Pair'||GENERATOR_RESERVED.has(name)||CLASS_METHOD_RESERVED.has(name)||isProtectedPreludeIdentity(name)||
              GENERATOR_RESERVED.has(key)||CLASS_METHOD_RESERVED.has(key)||!isIdentifier(key))
             fail('E_PAIR_PUN_KEY: invalid or reserved Pair binding/key',this.peek());
           this.expect(':');this.expect('=');
@@ -3374,7 +3374,7 @@ function resolveProgram(parsed, indexLocals) {
         const pairAlias=expr.init.kind==='variable'&&bindings.findLast(b=>b.name===expr.init.name);
         if(pairAlias?.type==='pairScalar'){
           if(!expr.immutablePairAlias||previous||owner.params.includes(expr.name)||
-             GENERATOR_RESERVED.has(expr.name)||CLASS_METHOD_RESERVED.has(expr.name)||
+             expr.name==='Pair'||GENERATOR_RESERVED.has(expr.name)||CLASS_METHOD_RESERVED.has(expr.name)||
              isProtectedPreludeIdentity(expr.name)||
              owner.ownerKind==='method'||owner.inlineTask||owner.kind!=='fnc'||
              (expr.constPairAlias&&!pairAlias.constPair))
