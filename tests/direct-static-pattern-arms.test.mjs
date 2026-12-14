@@ -242,3 +242,29 @@ test('variant Pattern constants reject overlap, incompatible domain and runtime 
     ['const Pattern P = on Ok;','P -> 1, on Err -> 0']
   ])assert.throws(()=>compileProgramV2(src(decl,arms)),/error:/i,arms);
 });
+
+test('mixed-family Pattern collections specialize to the checked nominal subject',async()=>{
+  const p='Pattern @SP = on Some; Pattern @NP = on None; Pattern @ST = is Some; Pattern @NT = is None; Pattern @OP = on Ok; Pattern @EP = on Err; Pattern @OT = is Ok; Pattern @ET = is Err; ';
+  const opt=arms=>p+' fnc pick(Option<int> x): int {return match<int> x over '+arms+' end;} pub fnc positive(int n):int{return pick(Option.some(n));} pub fnc negative(int n):int{return pick(Option.none());}';
+  const res=arms=>p+' fnc pick(Result<int,int> x): int {return match<int> x over '+arms+' end;} pub fnc positive(int n):int{return pick(Result.ok(n));} pub fnc negative(int n):int{return pick(Result.err(n));}';
+  for(const make of [opt,res])for(const [arms,w1,w2] of [
+    ['in [SP, OP] -> 1, in [NP, EP] -> 0',1n,0n],
+    ['is in [ST, OT] -> 1, is in [NT, ET] -> 0',1n,0n],
+    ['in [SP, OT] -> 1, in [NT, EP] -> 0',1n,0n],
+    ['in [SP, OP, NP, EP] -> 7',7n,7n],
+    ['in [EP, NP] -> 0, in [OP, SP] -> 1',1n,0n]
+  ]){
+    const ns=await load(make(arms));
+    for(const n of [-9223372036854775808n,-1n,0n,42n,9223372036854775807n]){
+      assert.equal(ns.positive(n),w1,arms);
+      assert.equal(ns.negative(n),w2,arms);
+    }
+  }
+  for(const [make,arms] of [
+    [opt,'OP -> 1, EP -> 0, SP -> 1, NP -> 0'],
+    [opt,'in [SP, OP] -> 1'],[res,'in [SP, OP] -> 1'],
+    [opt,'in [SP, OP] -> 1, in [SP, EP, NP] -> 0'],
+    [opt,'is in [ST, OP] -> 1, is in [NT, ET] -> 0'],
+    [opt,'in [SP, OP] -> 1, EP -> 0, NP -> 0']
+  ])assert.throws(()=>compileProgramV2(make(arms)),/error:/i,arms);
+});
