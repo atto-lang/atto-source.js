@@ -151,5 +151,46 @@ for(const path of process.argv.slice(2)){
   assert.deepEqual(await done,{ok:true});assert.equal(closed,1);assert.equal(g.open().code,"REVOKED");
  }
  console.log("PASS held select: eight loser outcome/order cases and two revoke retirement orders",path);
+
+ // Commit is a single owner turn: both exact held tokens are checked, and
+ // no selected result is exposed before the loser has been abandoned.
+ for(const reverse of [false,true])for(const loserRetired of [false,true])for(const outcome of ["record","eof","failure","invalid"]){
+  const started=[defer(),defer()],finish=[defer(),defer()];
+  const gates=[0,1].map(i=>new G({[Symbol.asyncIterator](){return this;},async next(){
+   started[i].resolve();await finish[i].promise;
+   if(i===Number(reverse))return {done:false,value:Buffer.from("win\n")};
+   if(outcome==="failure")throw Error("transport");
+   return outcome==="eof"?{done:true}:{done:false,value:outcome==="invalid"?Buffer.from([255,10]):Buffer.from("lose\n")};
+  },async return(){return {done:true};}},8,16));
+  const leases=gates.map(x=>x.open().token),ops=gates.map((x,i)=>x.reserveNext(leases[i]));
+  await Promise.all(started.map(x=>x.promise));
+  const wi=Number(reverse),li=1-wi,w=gates[wi],l=gates[li],wt=ops[wi].token,lt=ops[li].token;
+  assert.equal(G.commitPair(w,wt,l,lt).state,"waiting");
+  finish.forEach(x=>x.resolve());await turn();
+  assert.equal(G.commitPair(w,wt,l,lt).state,"waiting");
+  assert(w.retire(wt));assert(await ops[wi].wake);if(loserRetired){assert(l.retire(lt));assert(await ops[li].wake);}
+  assert.equal(G.commitPair(w,wt,w,wt).state,"stale");
+  assert.equal(G.commitPair(w,wt,l,wt).state,"stale");assert.equal(w.wakeToken,wt);
+  const committed=G.commitPair(w,wt,l,lt);assert.equal(committed.state,"ready");
+  assert.equal(l.dispatch(lt).state,"stale");assert.equal(G.commitPair(w,wt,l,lt).state,"stale");
+  assert.deepEqual(await committed.result,{ok:true,value:"win"});
+  if(!loserRetired){assert.equal(l.reserveNext(leases[li]).code,"READ_BUSY");assert(l.retire(lt));}
+  const n=l.reserveNext(leases[li]);assert(n.ok&&n.token!==lt&&l.retire(n.token));assert(await n.wake);
+  assert.deepEqual(await l.dispatch(n.token).result,outcome==="record"?{ok:true,value:"lose"}:outcome==="eof"?{ok:true,value:null}:{ok:false,code:"SOURCE_FAILURE"});
+  await Promise.all(gates.map(g=>g.revoke()));
+ }
+ {
+  const a=new G({async *[Symbol.asyncIterator](){yield Buffer.from("x\n");}},8,8);
+  const b=new G({async *[Symbol.asyncIterator](){yield Buffer.from("y\n");}},8,8);
+  const al=a.open().token,bl=b.open().token,ao=a.reserveNext(al),bo=b.next(bl);
+  assert(a.retire(ao.token)&&await ao.wake);
+  assert.equal(G.commitPair(a,ao.token,b,bo.token).state,"stale");
+  assert(b.abandon(bo.token)&&b.retire(bo.token));
+  const fresh=b.reserveNext(bl);
+  assert.equal(G.commitPair(a,ao.token,b,bo.token).state,"stale");
+  assert.deepEqual(await G.commitPair(a,ao.token,b,fresh.token).result,{ok:true,value:"x"});
+  assert(b.retire(fresh.token));await Promise.all([a.revoke(),b.revoke()]);
+ }
+ console.log("PASS pair selection commit: 16 histories, exact held tokens, retirement and loser replay",path);
  console.log("PASS stream gate: per-demand tokens, successor replay, dual retirement, dispatch-close microtask",path);
 }
