@@ -1,0 +1,67 @@
+// Trusted descriptor-local UTF-8/LF framing. No guest authority or carrier blocking.
+// The source must yield bounded Uint8Array chunks. Only one demand is accepted;
+// one partially consumed chunk and one bounded record are retained.
+export class StdinFrameError extends Error {
+  constructor(code) { super(code); this.code=code; }
+}
+export class StdinLineProvider {
+  #source; #buf; #used=0; #chunk=null; #offset=0; #limit; #chunkLimit;
+  #busy=false; #eof=false; #failure=null;
+  #decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
+  constructor(source,maxRecordBytes=65536,maxChunkBytes=65536) {
+    if(!source||typeof source[Symbol.asyncIterator]!=="function"||
+      !Number.isSafeInteger(maxRecordBytes)||maxRecordBytes<1||maxRecordBytes>65536||
+      !Number.isSafeInteger(maxChunkBytes)||maxChunkBytes<1||maxChunkBytes>65536)
+      throw new TypeError("invalid stdin source or limits");
+    this.#source=source[Symbol.asyncIterator]();
+    this.#limit=maxRecordBytes;this.#chunkLimit=maxChunkBytes;
+    // Allow one extra CR only if it is removed by the immediately following LF.
+    this.#buf=new Uint8Array(maxRecordBytes+1);
+  }
+  #record(lf) {
+    let len=this.#used;
+    if(lf&&len&&this.#buf[len-1]===13)len--;
+    if(len>this.#limit)throw new StdinFrameError("RECORD_QUOTA");
+    let value;
+    try {value=this.#decoder.decode(this.#buf.subarray(0,len));}
+    catch {throw new StdinFrameError("INVALID_UTF8");}
+    this.#buf.fill(0,0,this.#used);this.#used=0;
+    return value;
+  }
+  async read() {
+    if(this.#busy)throw new StdinFrameError("READ_BUSY");
+    if(this.#failure)throw this.#failure;
+    if(this.#eof)return null;
+    this.#busy=true;
+    try {
+      for(;;) {
+        if(this.#chunk!==null&&this.#offset<this.#chunk.length) {
+          const byte=this.#chunk[this.#offset++];
+          if(byte===10) {
+            const record=this.#record(true);
+            if(this.#offset===this.#chunk.length){this.#chunk=null;this.#offset=0;}
+            return record;
+          }
+          if(this.#used===this.#buf.length||(this.#used===this.#limit&&byte!==13))
+            throw new StdinFrameError("RECORD_QUOTA");
+          this.#buf[this.#used++]=byte;
+          continue;
+        }
+        this.#chunk=null;this.#offset=0;
+        const next=await this.#source.next();
+        if(next.done) {
+          this.#eof=true;
+          return this.#used?this.#record(false):null;
+        }
+        if(!(next.value instanceof Uint8Array)||next.value.length>this.#chunkLimit)
+          throw new StdinFrameError("CHUNK_QUOTA_OR_TYPE");
+        // Snapshot only the bounded chunk; no retained oversized backing store.
+        this.#chunk=new Uint8Array(next.value);
+      }
+    } catch (error) {
+      this.#buf.fill(0);this.#used=0;this.#chunk=null;this.#offset=0;
+      this.#failure=error instanceof StdinFrameError?error:new StdinFrameError("SOURCE_FAILURE");
+      throw this.#failure;
+    } finally {this.#busy=false;}
+  }
+}
