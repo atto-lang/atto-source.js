@@ -12,10 +12,10 @@ test('actual generated ESM guest routes both metadata aliases independently',asy
  assert.equal(r.exitCode,7);assert.equal(r.admissionFailure,null);assert.deepEqual(got,[['out\n'],['err\n'],['é\n','😀\n']]);
  assert.equal(compile(fixture),compile(fixture.replace('stdio.meta','process.stdmeta').replace('process.stderr','stdio.err')));
 });
-test('unbound metadata rejects explicitly, drains only accepted prefix',async()=>{
+test('unconfigured metadata falls back to stderr in source order',async()=>{
  const {got,ends}=sinks(),h=new TripleStdioShutdown(ends[0],ends[1]);
  const r=await (await load(fixture)).main(h);await h.quiescence;
- assert.equal(r.exitCode,74);assert.equal(r.admissionFailure,'METADATA_UNAVAILABLE');assert.deepEqual(got,[['out\n'],[],[]]);
+ assert.equal(r.exitCode,7);assert.equal(r.admissionFailure,null);assert.deepEqual(got,[['out\n'],['é\n','err\n','😀\n'],[]]);assert.strictEqual(r.stderr,r.stdmeta);
 });
 test('dual ABI rejects metadata, triple rejects wrong directions and ambiguous names',async()=>{
  assert.throws(()=>dual(fixture));

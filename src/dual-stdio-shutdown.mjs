@@ -6,26 +6,26 @@ const ok=Object.freeze({ok:true});
 const fail=code=>Object.freeze({ok:false,code});
 function receipt(){let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};}
 // Trusted launcher must authorize distinct physical sinks; this module does not authenticate them.
-const unavailable=fail('METADATA_UNAVAILABLE');
-const unbound=Object.freeze({ok:true,available:false});
-const makeUnboundQueue=()=>Object.freeze({
-  tryAdmitImmediate:()=>unavailable,
-  admit:()=>Object.freeze({admitted:Promise.resolve(unavailable),delivered:Promise.resolve(unavailable),cancel:()=>false}),
-  seal:()=>Promise.resolve(unbound),abort:()=>false,quiescence:Promise.resolve(ok),
-  accounting:Object.freeze({acceptedRecords:0,acceptedBytes:0,pendingRecords:0,pendingBytes:0})
-});
+// Distinct logical endpoint facade; shared physical queue and accounting.
+function aliasQueue(q){
+  return Object.freeze({
+    tryAdmitImmediate:text=>q.tryAdmitImmediate(text),admit:text=>q.admit(text),
+    seal:()=>q.seal(),abort:code=>q.abort(code),
+    get quiescence(){return q.quiescence;},get accounting(){return q.accounting;}
+  });
+}
 class OutputShutdown {
-  #queues;#keys;#flushes;#unbound=null;#logical=receipt();#physical=receipt();#started=null;
-  constructor(endpoints,quotas){
+  #queues;#keys;#flushes;#fallback;#logical=receipt();#physical=receipt();#started=null;
+  constructor(endpoints,quotas,fallback=false){
+    this.#fallback=fallback;
     for(const [i,endpoint] of endpoints.entries()){
-      if(i===2&&endpoint===null)continue;
       if(!endpoint||typeof endpoint.write!=='function'||typeof endpoint.flush!=='function')
         throw new TypeError('trusted write and flush capabilities required');
     }
     if(!Array.isArray(quotas)||quotas.length>4)throw new TypeError('invalid quotas');
-    this.#queues=endpoints.map(e=>e===null?(this.#unbound=makeUnboundQueue()):new BufferedStdioHost(e.write,...quotas));
+    this.#queues=endpoints.map(e=>new BufferedStdioHost(e.write,...quotas));
     this.#keys=['stdout','stderr','stdmeta'].slice(0,endpoints.length);
-    this.#flushes=endpoints.map(e=>e?.flush);
+    this.#flushes=endpoints.map(e=>e.flush);
   }
   endpoint(i){return this.#queues[i];}
   get quiescence(){return this.#physical.promise;}
@@ -40,7 +40,7 @@ class OutputShutdown {
     }
     this.#started={intended,timeoutMs};
     const deadline=performance.now()+timeoutMs;
-    const queues=this.#queues,outcomes=queues.map(q=>q===this.#unbound?unbound:null);
+    const queues=this.#queues,outcomes=queues.map(()=>null);
     // Seal all synchronously, before any flush invocation or await.
     const closes=queues.map(q=>q.seal());
     let timer;
@@ -50,7 +50,8 @@ class OutputShutdown {
       if(outcomes.every(x=>x!==null)){
         clearTimeout(timer);
         this.#logical.resolve(Object.freeze({exitCode:intended!==0?intended:outcomes.every(x=>x.ok)?0:74,
-          ...Object.fromEntries(this.#keys.map((key,i)=>[key,outcomes[i]]))}));
+          ...Object.fromEntries(this.#keys.map((key,i)=>[key,outcomes[i]])),
+          ...(this.#fallback?{stdmeta:outcomes[1]}:{})}));
       }
     };
     const expire=()=>{
@@ -70,7 +71,6 @@ class OutputShutdown {
     };
     timer=setTimeout(onTimer,timeoutMs);
     const work=queues.map(async(q,i)=>{
-      if(q===this.#unbound)return;
       try {
         const drained=await closes[i];
         if(outcomes[i]!==null||expired())return;
@@ -101,18 +101,20 @@ export class DualStdioShutdown {
 
 // Host-only capability binding, not compiler name resolution or guest access.
 export class TripleStdioShutdown {
-  #owner;#stdio;#process;
+  #owner;#stdio;#process;#meta;
   constructor(stdout,stderr,stdmeta=null,quotas=[]){
-    if(stdmeta!==null&&(stdmeta===stdout||stdmeta===stderr||
+    const fallback=stdmeta===null||stdmeta===stderr;
+    if(!fallback&&(stdmeta===stdout||
        stdmeta?.write===stdout?.write||stdmeta?.write===stderr?.write))
       throw new TypeError('metadata must have a distinct authorized sink');
-    this.#owner=new OutputShutdown([stdout,stderr,stdmeta],quotas);
+    this.#owner=new OutputShutdown(fallback?[stdout,stderr]:[stdout,stderr,stdmeta],quotas,fallback);
+    this.#meta=fallback?aliasQueue(this.stderr):this.#owner.endpoint(2);
     this.#stdio=Object.freeze({out:this.stdout,err:this.stderr,meta:this.stdmeta});
     this.#process=Object.freeze({stdout:this.stdout,stderr:this.stderr,stdmeta:this.stdmeta});
   }
   get stdout(){return this.#owner.endpoint(0);}
   get stderr(){return this.#owner.endpoint(1);}
-  get stdmeta(){return this.#owner.endpoint(2);}
+  get stdmeta(){return this.#meta;}
   get stdio(){return this.#stdio;}
   get process(){return this.#process;}
   get quiescence(){return this.#owner.quiescence;}
