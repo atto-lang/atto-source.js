@@ -13,7 +13,7 @@ function opt(got,want){
   assert.equal(got.value,want);
 }
 test('compile exact shared source, validate IR, execute generated ESM',async()=>{
-  assert.equal(createHash('sha1').update('blob '+raw.length+'\0').update(raw).digest('hex'),'f16fcc6601ae81ae9dc231433e5aa3f84d4ebcce');
+  assert.equal(createHash('sha1').update('blob '+raw.length+'\0').update(raw).digest('hex'),'252442b40a925136d0332354d08944de6c4d96ec');
   const source=new TextDecoder('utf-8',{fatal:true}).decode(raw);
   const ir=compileToProgramIRV2(source);
   const code=compileProgramIRV2(ir);

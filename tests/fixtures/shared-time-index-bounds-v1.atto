@@ -44,8 +44,10 @@ pub fnc time_nearest_prefers_left(int left, int query, int right) -> Option<bool
     return Some(query <= left + (right - left) / 2);
   fi
   let int total = left + right;
-  if total < 0 && total % 2 != 0 then
-    return Some(query <= total / 2 - 1);
+  let int half = total / 2;
+  // Twice the truncated half is representable even at signed-i64 MIN.
+  if total < 0 && total != half * 2 then
+    return Some(query <= half - 1);
   fi
-  return Some(query <= total / 2);
+  return Some(query <= half);
 }
