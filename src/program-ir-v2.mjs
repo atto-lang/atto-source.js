@@ -448,6 +448,23 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         record(expr,['kind','value'],'bool');
         if(expected!=='bool'||typeof expr.value!=='boolean')fail('invalid bool literal/type');
         return {kind:'bool',value:expr.value};
+      case 'pipeString': {
+        record(expr,['kind','segments','holes'],'bounded scalar pipe string');
+        if(allowScalarWhile===true||expected!=='string'||!Array.isArray(expr.holes)||expr.holes.length<1||expr.holes.length>8||
+           !Array.isArray(expr.segments)||expr.segments.length!==expr.holes.length+1||
+           !Array.from(expr.segments).every(validLocalString))fail('invalid scalar pipe string');
+        const segments=Array.from(expr.segments);
+        let size=segments.reduce((n,v)=>n+new TextEncoder().encode(v).length,0);
+        const holes=Array.from(expr.holes,h=>{
+          record(h,['type','value'],'scalar pipe hole');
+          if(!['int','bool'].includes(h.type)||!h.value||!['param','capture','boolCapture'].includes(h.value.kind))
+            fail('invalid scalar pipe hole');
+          size+=h.type==='int'?20:5;
+          return {type:h.type,value:node(h.value,owner,depth+1,h.type,active)};
+        });
+        if(size>256)fail('scalar pipe string byte budget');
+        return {kind:'pipeString',segments,holes};
+      }
       case 'string':
         record(expr,['kind','value'],'local string');
         if(allowScalarWhile===true||expected!=='string'||!validLocalString(expr.value))fail('invalid local string literal/type');
