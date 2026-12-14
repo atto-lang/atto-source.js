@@ -34,5 +34,49 @@ for(const path of process.argv.slice(2)){
  const l=y.open().token,p=y.next(l);assert(y.retire(p.token));assert(await p.wake);
  const r=y.dispatch(p.token);assert(y.close(l));const n=y.open().token,q=y.next(n);assert(y.retire(q.token));
  assert.deepEqual(await r.result,{ok:true,value:"z"});assert(await q.wake);assert.deepEqual(await y.dispatch(q.token).result,{ok:true,value:null});await y.revoke();
+
+ // Cancel one demand without losing its stream lease. Three orderings:
+ // in-flight transport, staged-but-not-retired, and already-observed wake.
+ for(const order of [0,1,2])for(const outcome of ["record","eof","failure","invalid"]){
+  const started=defer(),finish=defer();let calls=0;
+  const g=new G({[Symbol.asyncIterator](){return this;},async next(){
+   calls++;started.resolve();await finish.promise;
+   if(outcome==="failure")throw Error("transport");
+   return outcome==="eof"?{done:true}:{done:false,value:outcome==="invalid"?Buffer.from([255,10]):Buffer.from("x\ny\n")};
+  },async return(){return {done:true};}},8,16);
+  const l=g.open().token,op=g.next(l);await started.promise;
+  const other=new G({async *[Symbol.asyncIterator](){yield Buffer.from("foreign\n");}},8,16);
+  const foreign=other.next(other.open().token);assert(!g.abandon(foreign.token)&&!g.abandon(null));
+  if(order!==0){finish.resolve();await turn();}
+  if(order===2){assert(g.retire(op.token));assert(await op.wake);assert.equal(g.wakeToken,op.token);}
+  assert(g.abandon(op.token));assert(!g.abandon(op.token));assert.equal(g.wakeToken,null);
+  assert.equal(g.dispatch(op.token).state,"stale");
+  assert.equal(await op.wake,order===2);
+  if(order!==2){assert.equal(g.next(l).code,"READ_BUSY");assert(g.retire(op.token));}
+  assert.equal(g.open().code,"CONSUMER_BUSY");
+  const n=g.next(l);assert(n.ok&&n.token!==op.token);assert(g.retire(n.token));
+  if(order===0){await turn();assert.equal(calls,1);finish.resolve();}
+  assert(await n.wake);assert.equal(g.wakeToken,n.token);assert(!g.abandon(op.token));
+  const r=g.dispatch(n.token);assert.equal(r.state,"ready");assert(!g.abandon(n.token));
+  assert.deepEqual(await r.result,outcome==="record"?{ok:true,value:"x"}:outcome==="eof"?{ok:true,value:null}:{ok:false,code:"SOURCE_FAILURE"});
+  if(outcome==="record"){
+   const tail=g.next(l);assert(g.retire(tail.token));assert(await tail.wake);
+   assert.deepEqual(await g.dispatch(tail.token).result,{ok:true,value:"y"});assert(g.close(l));
+  }else assert.equal(g.next(l).code,"STALE_LEASE");
+  assert.equal(calls,1);assert.deepEqual(await g.revoke(),{ok:true});
+  const done=other.revoke();assert(other.retire(foreign.token));assert.deepEqual(await done,{ok:true});
+ }
+ for(const revoke of [false,true]){
+  const started=defer(),finish=defer();let calls=0,settled=false;
+  const g=new G({[Symbol.asyncIterator](){return this;},async next(){calls++;started.resolve();await finish.promise;return {done:false,value:Buffer.from("x\n")};},async return(){return {done:true};}},8,8);
+  const l=g.open().token,op=g.next(l);await started.promise;assert(g.abandon(op.token));
+  let done;if(revoke){done=g.revoke();done.then(()=>settled=true);}else{assert(g.close(l));assert.equal(g.open().code,"READ_BUSY");}
+  await turn();assert(!settled);assert.equal(g.dispatch(op.token).state,"stale");
+  assert(g.retire(op.token));if(revoke){await turn();assert(!settled);}
+  finish.resolve();
+  if(!revoke){const n=g.next(g.open().token);assert(g.retire(n.token));assert(await n.wake);assert.deepEqual(await g.dispatch(n.token).result,{ok:true,value:"x"});done=g.revoke();}
+  assert.deepEqual(await done,{ok:true});assert.equal(calls,1);
+ }
+ console.log("PASS per-demand stream cancellation: 12 outcome/order cases and close/revoke fences",path);
  console.log("PASS stream gate: per-demand tokens, successor replay, dual retirement, dispatch-close microtask",path);
 }
