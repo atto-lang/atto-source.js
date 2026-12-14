@@ -3,7 +3,7 @@
 // caller executable text enters the public portable compiler API.
 // A valid HMAC is not proof of compiler provenance against a malicious signer.
 import {createHash} from 'node:crypto';
-import {compileToIR} from './compiler.mjs';
+import {compileToIR,prepareScalarConsumer} from './compiler.mjs';
 import {emitValidated} from './scalar-emission-internal.mjs';
 import {installationDigest} from './compiler-cache-identity.node.mjs';
 import {encodeCacheKey,admitLedgerRecord} from './compiler-cache-envelope.node.mjs';
@@ -28,19 +28,33 @@ export function compileCachedScalarFragments({root,source,owner,unit,expectedCom
  if(typeof cold!=='boolean'||typeof metered!=='boolean')throw Error('E_CACHE_INPUT: invalid fragment options');
  // Validate the entire source first. No cache mutation for invalid source.
  const ir=compileToIR(source);
+ return persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered,ir,externalCount:0});
+}
+// Provider descriptors are snapshotted and fully checked before reading any
+// persistent generation. The ordered ABI is part of the container identity;
+// generated bindings and the public interface are always rebuilt.
+export function compileCachedScalarConsumerFragments({root,source,providerEntries,owner,unit,expectedCompilerSha256,
+ scope,ledgerRecord,ledgerPin,master,cold=false,metered=false}={}){
+ if(typeof cold!=='boolean'||metered!==false)throw Error('E_CACHE_INPUT: invalid consumer fragment options');
+ const {ir,externalCount,publicInterface}=prepareScalarConsumer(source,providerEntries);
+ const {code,...stats}=persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered:false,ir,externalCount});
+ return Object.freeze({...stats,moduleSource:code,publicInterface});
+}
+function persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered,ir,externalCount}){
  const admitted=admitLedgerRecord(scope,ledgerRecord,ledgerPin,master);admitted.fill(0);
  const compiler=installationDigest('scalar');
  if(compiler!==expectedCompilerSha256)throw Error('E_CACHE_COMPILER: installation digest mismatch');
- const key=encodeCacheKey({stage:'scalar-fragment-generation-v1',owner,unitKind:'source-unit',unit,compiler,
+ const bindings=externalCount?hash(JSON.stringify(ir.functions.slice(0,externalCount).map(({name,params,resultType})=>[name,params,resultType]))):hash('no-imports');
+ const key=encodeCacheKey({stage:externalCount?'scalar-consumer-fragment-generation-v1':'scalar-fragment-generation-v1',owner,unitKind:'source-unit',unit,compiler,
    toolchain:hash(JSON.stringify([process.versions,process.platform,process.arch])),
-   target:hash('node-esm'),configuration:hash(metered?'metered-scalar-i64-wrap-v1':'closed-scalar-i64-wrap-v1'),
-   sources:hash('generation-by-validated-fragment-v1'),bindings:hash('no-imports'),generated:null,dependencies:[]});
+   target:hash('node-esm'),configuration:hash(externalCount?'consumer-scalar-i64-wrap-v1':metered?'metered-scalar-i64-wrap-v1':'closed-scalar-i64-wrap-v1'),
+   sources:hash('generation-by-validated-fragment-v1'),bindings,generated:null,dependencies:[]});
  const store=new TrustedArtifactStore(root),auth=[scope,ledgerRecord,ledgerPin,master];
  const hit=cold?null:store.load(key,...auth);
  const prior=hit===null?new Map():decodeMemo(hit);
  // The container key deliberately survives source edits; each selected
  // fragment must still match the complete current validated emission key.
- const result=emitValidated(ir,prior,metered);
+ const result=emitValidated(ir,prior,metered,externalCount);
  const bytes=Buffer.from(JSON.stringify([...result.next]),'utf8');
  let retained=false;
  if(bytes.length<=LIMIT){
