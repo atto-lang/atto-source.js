@@ -10,7 +10,7 @@ const gate=()=>{let release;const promise=new Promise(r=>{release=r;});return {p
 test('reuses fixed payloads, clears every byte and holds charge through async callback',async()=>{
  const p=new IoBufferPool(1,16),l=new RetirementLedger(2,16),h=l.beginHandler();let prior;
  for(let i=0;i<8192;i++){
-  const w=p.launch(l,h,b=>{if(prior)assert.equal(b,prior);prior=b;assert(b.every(x=>x===0));b.fill(42);});
+  const w=p.launch(l,h,b=>{if(prior){assert.notEqual(b,prior);assert.equal(b.buffer,prior.buffer);}prior=b;assert(b.every(x=>x===0));b.fill(42);});
   assert.equal(p.stats().available,0);assert.equal(l.ioBudget().used,16);await w.ready;
   assert.equal(p.stats().available,0);await w.settle((b,o)=>{assert.equal(o.kind,'ok');assert(b.every(x=>x===42));});
   assert.equal(p.stats().available,1);assert.equal(l.ioBudget().used,0);
