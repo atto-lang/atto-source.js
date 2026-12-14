@@ -31,3 +31,35 @@ test('invalid binding or unproved reorder cannot publish either JS mode',()=>{
   ]) for(const compiler of [compileToIR,compile,compileUntrusted])
     assert.throws(()=>compiler(source(args)),diagnostic,args);
 });
+
+test('ordered named arguments preserve first fault in emitted trusted and metered ESM',async()=>{
+  const div='1/0', mod='Integer.mod(1,0)';
+  for(const compiler of [compile,compileUntrusted]){
+    for(const [args,expected] of [
+      ['a:'+div+',b='+mod,/^Division by zero$/],
+      ['a='+mod+',b:'+div,/ORES_I64_DIVISION_BY_ZERO/],
+      [div+',b:'+mod,/^Division by zero$/],
+    ]){
+      const ns=await import('data:text/javascript,'+encodeURIComponent(compiler(source(args))));
+      assert.throws(()=>ns.main(),e=>e instanceof RangeError&&expected.test(e.message),args);
+    }
+  }
+});
+
+test('metered ordered actuals and callee enter exactly once per successful invocation',async()=>{
+  // Four entries: main, first operand, second operand, callee. The
+  // emitted module's independent fuel trap occurs on entry 4096.
+  const s=prefix+'fnc two(): int { return 2; } pub fnc main(): int { return f(a:four(),b=two()); }';
+  const ns=await import('data:text/javascript,'+encodeURIComponent(compileUntrusted(s)));
+  for(let i=0;i<1023;i++)assert.equal(ns.main(),42n);
+  assert.throws(()=>ns.main(),e=>e.code==='ATTO_GUEST_FUEL_EXHAUSTED');
+});
+
+test('faulting prefix skips later operand and invocation in metered ESM',async()=>{
+  // Two entries per failing call: main and first operand. A suffix call
+  // or premature invocation would exhaust the fuel earlier.
+  const s=prefix+'fnc bad(): int { return 1/0; } pub fnc main(): int { return f(a=bad(),b:four()); }';
+  const ns=await import('data:text/javascript,'+encodeURIComponent(compileUntrusted(s)));
+  for(let i=0;i<2047;i++)assert.throws(()=>ns.main(),e=>e instanceof RangeError&&e.message==='Division by zero');
+  assert.throws(()=>ns.main(),e=>e.code==='ATTO_GUEST_FUEL_EXHAUSTED');
+});
