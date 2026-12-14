@@ -38,6 +38,17 @@ async function checks(make){
   const f=a.read(0);assert.deepEqual(f.table,initial());assert.throws(()=>{f.table[0]=99n;},TypeError);
   assert.equal(a.publish(f,empty()),'repair_pending');assert.equal(a.step(),'repaired');
   assert.equal(a.publish(f,empty()),'published');assert.equal(a.step(),'repaired');assert.equal(a.publish(t,initial()),'stale');
+  const bounded=await make(0n,empty());
+  assert.equal(bounded.publish(bounded.read(0),initial()),'published');
+  for(const bad of [-1,NaN,Infinity,1.5,2**53,2n,{valueOf(){throw Error('coercion');}}]){
+    assert.throws(()=>bounded.stepBudgeted(bad),RangeError);
+  }
+  assert.equal(bounded.stepBudgeted(0),'pending');
+  assert.equal(bounded.stepBudgeted(1),'pending');
+  assert.equal(bounded.publish(bounded.read(0),empty()),'repair_pending');
+  assert.equal(bounded.stepBudgeted(1),'repaired');
+  assert.equal(bounded.stepBudgeted(0),'idle');
+  assert.deepEqual(bounded.read(0),{revision:1n,table:initial()});
   const e=await make(MAX,empty());assert.equal(e.publish(e.read(0),initial()),'exhausted');
   // Caller-controlled copying must not substitute a different batch after validation.
   const h=await make(0n,empty()),h0=h.read(0),input2=initial();
@@ -82,32 +93,49 @@ function facade(buffer){
       put(O,old);put(C,0n);put(W,0n);put(P,1n);put(A,1n-old);return 'published';
     }finally{put(G,0n);}
   }
-  function step(){
+  function step(){return stepBudgeted(N);}
+  function stepBudgeted(maxSlots){
+    // Validate before gate admission; never coerce a caller-supplied object.
+    if(!Number.isSafeInteger(maxSlots)||maxSlots<0)throw new RangeError('repair budget');
     if(Atomics.compareExchange(a,G,0n,1n)!==0n)return 'busy';
     try{
       if(!load(P))return 'idle';
-      for(let i=Number(load(C));i<N;i++){
+      if(maxSlots===0)return 'pending';
+      let scanned=0;
+      for(let i=Number(load(C));i<N&&scanned<maxSlots;i++,scanned++){
         if(!load(W)){put(T,load(i));put(W,1n);}const t=load(T);
         if((t&1n)&&load(i)===t)return 'waiting';put(C,BigInt(i+1));put(W,0n);
       }
+      if(load(C)<BigInt(N))return 'pending';
       const old=Number(load(O)),i=B+9*old,j=B+9*(1-old);
       for(let k=0;k<9;k++)put(i+k,load(j+k));put(P,0n);return 'repaired';
     }finally{put(G,0n);}
   }
-  return Object.freeze({read,publish,step});
+  return Object.freeze({read,publish,step,stepBudgeted});
 }
 if(!isMainThread){
   const s=facade(workerData.buffer),id=workerData.id;
   for(let i=0;i<ROUNDS;i++){for(;;){const v=s.read(id);assert(v);
     const p=s.publish(v,nextTable(v,id));if(p==='published')break;
-    assert(['stale','repair_pending','busy'].includes(p));s.step();
-  }s.step();}parentPort.postMessage(ROUNDS);
+    assert(['stale','repair_pending','busy'].includes(p));s.stepBudgeted(1);
+  }s.stepBudgeted(1);}parentPort.postMessage(ROUNDS);
 }else{
   await checks(async(r,t)=>facade(fresh(r,t)));
+  // Deterministic old reader fixture: only its physical owner retires it.
+  const fixture=fresh(),a=new BigUint64Array(fixture),held=facade(fixture);
+  const token=held.read(1);Atomics.store(a,0,1n);
+  assert.equal(held.publish(token,initial()),'published');
+  assert.equal(held.stepBudgeted(1),'waiting');
+  assert.equal(Atomics.load(a,C),0n);
+  Atomics.store(a,0,2n);Atomics.store(a,0,3n);
+  assert.equal(held.stepBudgeted(1),'pending');
+  assert.equal(Atomics.load(a,C),1n);
+  assert.equal(held.stepBudgeted(1),'repaired');
+  Atomics.store(a,0,4n);
   const buffer=fresh(0n,initial()),s=facade(buffer),workers=Array.from({length:N},(_,id)=>new Worker(new URL(import.meta.url),{workerData:{buffer,id}}));
   try{
     await Promise.all(workers.map(w=>new Promise((resolve,reject)=>{let n;w.on('message',m=>n=m);w.once('error',reject);w.once('exit',c=>c===0&&n===ROUNDS?resolve():reject(Error('worker failed')));})));
     s.step();assert.deepEqual(s.read(0),{revision:10000n,table:[1n,5000n,2n,MAX^5000n,3n,5000n,4n,MAX^5000n]});
-    console.log('PASS: JS metadata batch, detached input, malformed tables and 10000 updates');
+    console.log('JS_BUDGET_REPAIR_PASS publications=10000');
   }finally{await Promise.all(workers.map(w=>w.terminate()));}
 }
