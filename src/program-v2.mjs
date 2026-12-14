@@ -3970,7 +3970,7 @@ function emitProgram(program, options) {
         // A statically bounded primitive-only concatenation. Each scalar is
         // read exactly once, left-to-right; no user conversion or eval.
         const pieces=[JSON.stringify(expr.segments[0])];
-        expr.holes.forEach((h,i)=>pieces.push('String('+emitExpr(h.value,depth+1)+')',JSON.stringify(expr.segments[i+1])));
+        expr.holes.forEach((h,i)=>pieces.push('(\'\'+'+emitExpr(h.value,depth+1)+')',JSON.stringify(expr.segments[i+1])));
         return '('+pieces.join('+')+')';
       }
       case 'string': return JSON.stringify(expr.value);
