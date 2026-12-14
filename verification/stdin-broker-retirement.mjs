@@ -42,6 +42,18 @@ async function verify(Broker){
   assert.deepEqual(await failure.revoke(),{ok:false,code:'SOURCE_CLOSE_FAILURE'});
   const incomplete=new Broker({ [Symbol.asyncIterator](){return this;},async next(){return {done:true};},async return(){return {done:false,value:0};} });
   assert.deepEqual(await incomplete.revoke(),{ok:false,code:'SOURCE_CLOSE_FAILURE'});
+  // Missing return is permitted; present noncallable return and primitive
+  // completion receipts must never be mistaken for physical retirement.
+  for(const malformed of [false,42,{},'not callable']){
+    const broken=new Broker({[Symbol.asyncIterator](){return this;},async next(){return {done:true};},return:malformed});
+    assert.deepEqual(await broken.revoke(),{ok:false,code:'SOURCE_CLOSE_FAILURE'});
+  }
+  for(const absent of [undefined,null]){
+    const valid=new Broker({[Symbol.asyncIterator](){return this;},async next(){return {done:true};},return:absent});
+    assert.deepEqual(await valid.revoke(),{ok:true});
+  }
+  const getterError=new Broker({[Symbol.asyncIterator](){return this;},async next(){return {done:true};},get return(){throw Error('getter');}});
+  assert.deepEqual(await getterError.revoke(),{ok:false,code:'SOURCE_CLOSE_FAILURE'});
   // Actual OS pipe through the composed host broker.
   const child=spawn(process.execPath,['-e','process.stdout.write(Buffer.from([240,159,152,128,13,10,10,120,13]))'],{stdio:['ignore','pipe','inherit']});
   const exit=once(child,'close');const pipe=new Broker(child.stdout,8,64);const p=pipe.claim('stream').token;

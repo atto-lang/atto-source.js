@@ -51,8 +51,10 @@ export class StdinLineProvider {
     const source=this.#source;this.#source=null;
     Promise.resolve().then(()=>{
       const retire=source?.return;
-      if(typeof retire==="function")return Promise.resolve(retire.call(source)).then(result=>{
-        if(!result||result.done!==true)throw new StdinFrameError("SOURCE_CLOSE_FAILURE");
+      if(retire==null)return;
+      if(typeof retire!=="function")throw new StdinFrameError("SOURCE_CLOSE_FAILURE");
+      return Promise.resolve(retire.call(source)).then(result=>{
+        if(result===null||(typeof result!=="object"&&typeof result!=="function")||result.done!==true)throw new StdinFrameError("SOURCE_CLOSE_FAILURE");
       });
     }).then(()=>this.#closeResolve(Object.freeze({ok:true})),
       ()=>this.#closeResolve(Object.freeze({ok:false,code:"SOURCE_CLOSE_FAILURE"})));
