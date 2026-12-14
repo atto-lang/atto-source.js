@@ -89,6 +89,9 @@ for(const [name,{TripleStdioShutdown:Host}] of modules){
   const seen=[[],[]];const endpoints=seen.map(xs=>({write:async s=>xs.push(s),flush:async()=>{}}));
   const h=new Host(...endpoints);
   assert.strictEqual(h.stdio.meta,h.process.stdmeta);
+  const other=new Host(...endpoints);
+  assert.notEqual(other.stdmeta,h.stdmeta);
+  assert.ok(Object.isFrozen(h.stdio));assert.ok(Object.isFrozen(h.process));
   assert.deepEqual(h.stdmeta.tryAdmitImmediate('secret'),{ok:false,code:'METADATA_UNAVAILABLE'});
   const r=h.stdmeta.admit('secret');assert.deepEqual(await r.admitted,{ok:false,code:'METADATA_UNAVAILABLE'});
   assert.deepEqual(await r.delivered,{ok:false,code:'METADATA_UNAVAILABLE'});assert.equal(r.cancel(),false);

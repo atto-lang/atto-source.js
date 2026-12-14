@@ -8,14 +8,14 @@ function receipt(){let resolve;const promise=new Promise(r=>{resolve=r;});return
 // Trusted launcher must authorize distinct physical sinks; this module does not authenticate them.
 const unavailable=fail('METADATA_UNAVAILABLE');
 const unbound=Object.freeze({ok:true,available:false});
-const unboundQueue=Object.freeze({
+const makeUnboundQueue=()=>Object.freeze({
   tryAdmitImmediate:()=>unavailable,
   admit:()=>Object.freeze({admitted:Promise.resolve(unavailable),delivered:Promise.resolve(unavailable),cancel:()=>false}),
   seal:()=>Promise.resolve(unbound),abort:()=>false,quiescence:Promise.resolve(ok),
   accounting:Object.freeze({acceptedRecords:0,acceptedBytes:0,pendingRecords:0,pendingBytes:0})
 });
 class OutputShutdown {
-  #queues;#keys;#flushes;#logical=receipt();#physical=receipt();#started=null;
+  #queues;#keys;#flushes;#unbound=null;#logical=receipt();#physical=receipt();#started=null;
   constructor(endpoints,quotas){
     for(const [i,endpoint] of endpoints.entries()){
       if(i===2&&endpoint===null)continue;
@@ -23,7 +23,7 @@ class OutputShutdown {
         throw new TypeError('trusted write and flush capabilities required');
     }
     if(!Array.isArray(quotas)||quotas.length>4)throw new TypeError('invalid quotas');
-    this.#queues=endpoints.map(e=>e===null?unboundQueue:new BufferedStdioHost(e.write,...quotas));
+    this.#queues=endpoints.map(e=>e===null?(this.#unbound=makeUnboundQueue()):new BufferedStdioHost(e.write,...quotas));
     this.#keys=['stdout','stderr','stdmeta'].slice(0,endpoints.length);
     this.#flushes=endpoints.map(e=>e?.flush);
   }
@@ -40,7 +40,7 @@ class OutputShutdown {
     }
     this.#started={intended,timeoutMs};
     const deadline=performance.now()+timeoutMs;
-    const queues=this.#queues,outcomes=queues.map(q=>q===unboundQueue?unbound:null);
+    const queues=this.#queues,outcomes=queues.map(q=>q===this.#unbound?unbound:null);
     // Seal all synchronously, before any flush invocation or await.
     const closes=queues.map(q=>q.seal());
     let timer;
@@ -70,7 +70,7 @@ class OutputShutdown {
     };
     timer=setTimeout(onTimer,timeoutMs);
     const work=queues.map(async(q,i)=>{
-      if(q===unboundQueue)return;
+      if(q===this.#unbound)return;
       try {
         const drained=await closes[i];
         if(outcomes[i]!==null||expired())return;
