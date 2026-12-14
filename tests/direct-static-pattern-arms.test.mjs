@@ -131,11 +131,43 @@ test('local scalar const sigil preserves checked IR and real ESM',async()=>{
   }
 });
 test('unsupported explicit captures and const sigil contexts cannot emit',()=>{
-  for(const p of ['Some.(n)','Some.(42 -> n)','Some.(-> mut n)','Some.(-> @n)','Some.(Ok.(-> n))','Some as mut n','None.(-> n)']){
+  for(const p of ['Some.(n)','Some.(42 -> n)','Some.(-> mut n)','Some.(Ok.(-> n))','Some as mut n','None.(-> n)']){
     const src='fnc pick(Option<int> x): int { return match<int> x over '+p+' -> n, None -> 0 end; } pub fnc main(): int { return pick(Option.some(42)); }';
     assert.throws(()=>compileProgramV2(src),/error:/i,p);
   }
   for(const body of ['@x = 1; set x = 42; return x;','@x = 42; return @x;','const @x = 42; return x;','let @x = 42; return x;','int @x; return 42;','@x = 1; const x = 42; return x;']){
     assert.throws(()=>compileProgramV2('pub fnc main(): int { '+body+' }'),/error:/i,body);
   }
+});
+
+test('scalar constrained payload captures select only reached values and preserve actual payload',async()=>{
+  const src=(arms,ctor,type='Option<int>')=>'fnc pick('+type+' x): int { return match<int> x over '+arms+' end; } pub fnc main(): int { return pick('+ctor+'); }';
+  for(const p of ['Some.(42 -> v) -> v','Some.(42 -> @v) -> v','Some.(42 -> const v) -> v','Some of 42 as @v -> v','Some of 42 as v -> v','Some.(42) -> 42']){
+    const arms=p+', Some.(_) -> 9, None -> 7';
+    for(const [ctor,want] of [['Option.some(42)',42n],['Option.some(41)',9n],['Option.none()',7n]])
+      assert.equal((await load(src(arms,ctor))).main(),want,arms+' / '+ctor);
+  }
+  for(const p of ['Some.(-> @v) -> v','Some as @v -> v','Some.(-> const v) -> v','Some.(_ -> v) -> v'])
+    assert.equal((await load(src(p+', None -> 7','Option.some(42)'))).main(),42n,p);
+  for(const [literal,ctor,want] of [
+    ['-9223372036854775808','Option.some(-9223372036854775808)',-9223372036854775808n],
+    ['9223372036854775807','Option.some(9223372036854775807)',9223372036854775807n],
+    ['0','Option.some(0)',0n],['-1','Option.some(0)',9n]
+  ])assert.equal((await load(src('Some.('+literal+' -> @v) -> v, Some.(_) -> 9, None -> 7',ctor))).main(),want);
+  for(const ctor of ['Result.ok(42)','Result.err(42)']){
+    const arms='Ok.(42 -> @v) -> v, Err.(42 -> @e) -> e, Ok.(_) -> 9, Err.(_) -> 7';
+    assert.equal((await load(src(arms,ctor,'Result<int,int>'))).main(),42n);
+  }
+});
+test('constrained scalar arms do not establish coverage or leak lexical bindings',()=>{
+  const src=arms=>'fnc pick(Option<int> x): int { return match<int> x over '+arms+' end; } pub fnc main(): int { return pick(Option.some(42)); }';
+  for(const arms of [
+    'Some.(42 -> v) -> v, None -> 7',
+    'Some.(_) -> 9, Some.(42 -> v) -> v, None -> 7',
+    'Some.(42 -> v) -> v, Some.(42 -> w) -> w, Some.(_) -> 9, None -> 7',
+    'Some.(42 -> v) -> v, Some.(_) -> v, None -> 7',
+    'Some.(42 -> mut v) -> v, Some.(_) -> 9, None -> 7',
+    'Some.(x -> v) -> v, Some.(_) -> 9, None -> 7',
+    'Some.(42 -> x) -> x, Some.(_) -> 9, None -> 7'
+  ])assert.throws(()=>compileProgramV2(src(arms)),/error:/i,arms);
 });
