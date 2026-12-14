@@ -150,7 +150,7 @@ export function tokenizeScheduledUnwindSource(source) { return tokenize(source,t
 // Explicit metadata lexer entry preserves source locations and ordinary
 // trivia; default compiler tokenization still rejects annotation markers.
 export function tokenizeClosedMetadataProfileSource(source) { return tokenize(source,false,true); }
-function tokenize(source, scheduledFutureFormals=false, metadataProfile=false) {
+function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, localConstSigil=false) {
   validateSourceText(source);
   if (new TextEncoder().encode(source).length > MAX_BYTES) fail('oversized or invalid source');
   requireWellFormedCheckedI64Header(source);
@@ -368,7 +368,7 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false) {
       for(let n=0;n<marker.length;n++)advance();
     } else if (source.startsWith('^^',pos)) {
       emit('sym','^^',start); advance(); advance();
-    } else if (c==='@' && metadataProfile===true) {
+    } else if (c==='@' && (metadataProfile===true || localConstSigil===true)) {
       emit('sym',c,start); advance();
     } else if ('(){}[]:,;+-*/=.<>!¬?^&|'.includes(c)) {
       emit('sym',c,start); advance();
@@ -1213,6 +1213,16 @@ class Parser {
         if(!['int','variable'].includes(init.kind)||init.kind==='variable'&&init.name===name)
           fail('E_OWNERSHIP: scalar transfer requires a distinct int source or literal',this.peek());
         statements.push({kind:'local',name,init,localType:'int',lexicalLet:true,bindingTransfer:true,transferSet:true});
+      } else if(this.peek().value==='@'||(this.peek().value==='int'&&this.tokens[this.i+1]?.value==='@')){
+        // Declaration-only const sugar in the existing root scalar profile.
+        // Do not rewrite tokens globally or enable directional/aggregate syntax.
+        if(depth!==0)fail('LOCAL_BRANCH_SCOPE_UNSUPPORTED',this.peek());
+        const typed=this.eat('int');
+        this.expect('@');
+        const name=this.name();this.expect('=');
+        const init=this.expression();this.expect(';');
+        const localType=typed?'int':'inferredInt';
+        statements.push({kind:'local',name,init,immutablePairAlias:!typed,constPairAlias:true,localType,writable:false,taskWritable:false,lexicalLet:false,bindingTransfer:false});
       } else if(this.peek().value==='val'||this.peek().value==='const'||
                  (this.peek().value==='int'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='=')||
                  (this.peek().value==='let'&&((this.tokens[this.i+1]?.value==='mut'&&this.tokens[this.i+2]?.value==='int')||['int','bool','string'].includes(this.tokens[this.i+1]?.value)||this.literalDenotations.has(this.tokens[this.i+1]?.value)||this.scalarDenotations.has(this.tokens[this.i+1]?.value)||
@@ -2848,13 +2858,25 @@ class Parser {
           if(family==='int')fail('cannot mix integer and ADT patterns',at);
           family='adt';tag=this.name();
           if(tag==='None') {
-            if(this.peek().value==='(')fail('None has no payload',this.peek());
+            if(this.peek().value==='('||this.peek().value==='.'||this.peek().value==='as')fail('None has no payload',this.peek());
           } else {
-            this.expect('(');
-            if(this.eat(')'))bind=null;
-            else if(this.eat('_')){this.expect(')');bind=null;}
-            else {bind=this.name();this.expect(')');}
-            if(['None','Some','Ok','Err'].includes(bind))
+            // New syntax is explicit; unsupported dotted value comparisons
+            // and constrained or mutable captures cannot become binders.
+            if(this.eat('.')){
+              this.expect('(');
+              if(this.eat('_'))bind=null;
+              else {this.expect('->');bind=this.name();}
+              this.expect(')');
+            }else if(this.eat('as')){
+              bind=this.name();
+            }else{
+              // Legacy profile retained during migration.
+              this.expect('(');
+              if(this.eat(')'))bind=null;
+              else if(this.eat('_')){this.expect(')');bind=null;}
+              else {bind=this.name();this.expect(')');}
+            }
+            if(['None','Some','Ok','Err','mut','const','let','val'].includes(bind))
               fail('unsupported ADT payload binding name',at);
           }
         } else {
@@ -4502,7 +4524,7 @@ function admitUnusedRefinementsBeforeCheckedUnwrap(tokens){
 }
 
 export function compileToProgramIRV2(source, options) {
-  const sourceTokens=tokenize(source);
+  const sourceTokens=tokenize(source,false,false,true);
   const tokens=lowerContextualScalar(sourceTokens,fail,GENERATOR_RESERVED,isProtectedPreludeIdentity,MAX_TOKENS);
   rejectExecutionDomains(tokens,fail,{inlineScalarTasks:true});
   rejectUnsupportedHttpActors(tokens,fail);
