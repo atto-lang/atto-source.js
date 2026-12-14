@@ -7,6 +7,7 @@ import {createScalarIR, validateScalarIR, UnresolvedScalarName} from './scalar-i
 import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
 import {scanStringLiteral} from './string-literal-syntax.mjs';
+import {hasPipeTemplateOpener,scanPipeTemplate} from './pipe-template-v1.mjs';
 import {preflightCoreFutureOwnership} from './core-future-ownership.mjs';
 import {ENTRY_METERING_PRELUDE} from './entry-metering-v1.mjs';
 import {compileVoidLambdaDirect} from './void-lambda-v1.mjs';
@@ -148,6 +149,13 @@ function lex(src, allowLambdaPairs = false) {
       if(!/^[0-9]+(?:_[0-9]+)*$/.test(s))throw new CompileError('invalid integer literal',loc);
       if (s.length > 64) throw new CompileError('integer literal length limit',loc);
       add('int',s,loc);
+    }else if(hasPipeTemplateOpener(src,i)){
+      try { scanPipeTemplate(src,i,{collect:false}); }
+      catch(error) {
+        if(error instanceof SyntaxError)throw new CompileError(error.message,loc);
+        throw error;
+      }
+      throw new CompileError('E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED: typed String and checked-provider lowering required',loc);
     }else if(src[i]==="'" || src[i]==='"' || src[i]==='\x60'){
       // Keep a quoted literal or entire balanced backtick template opaque:
       // keywords, braces and comments inside it are not outer-source tokens.
