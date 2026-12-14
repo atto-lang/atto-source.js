@@ -66,3 +66,52 @@ test('pun punctuation does not capture quoted Symbol contents',async()=>{
   const src='fnc f(Symbol x): int { return x == #":" ? 42 : 0; } pub fnc main(): int { return f(#":"); }';
   assert.equal(await execute(src),42n);
 });
+
+const pairSource=(body,call)=>'fnc f(int a, int x): int { return a * 10 + x; } pub fnc main(): int { '+body+' return '+call+'; }';
+
+test('Pair puns expand the proven Pair key, not the storage name',async()=>{
+  for(const [body,call,want] of [
+    ['const x := 2; const y = a := 4;','f(:y,:x)',42n],
+    ['const x := 5; const y = a := 5;','f(:y,:x)',55n],
+    ['const x := 2; const y = a := 4; const z = y;','f(:x,:z)',42n],
+    ['val x := 2; val y = a := 4; val z = y;','f(:z,:x)',42n],
+    ['const x := 2; val y = a := 2+2;','f(:y,:x)',42n],
+    ['const x := 2; val a = 4;','f(:a,:x)',42n],
+    ['const x := 2; const y = a := 4;','f(:x,a:4)',42n],
+    ['const x := 2; const y = a := 4;','f(4,:x)',42n],
+    ['const x := 2; const y = a := 4;','f(a:f(:y,:x),:x)',422n],
+  ])assert.equal(await execute(pairSource(body,call)),want,body+' '+call);
+});
+
+test('stored Pair initializer is evaluated once; two named calls reuse its payload',async()=>{
+  const src='fnc payload(): int { return 4; } '+pairSource('val y = a := payload(); const x := 2;','f(:y,:x)+f(:x,:y)');
+  assert.equal(await execute(src),84n);
+  const ir=compileToProgramIRV2(src);
+  // The closed scalar ABI contains one original payload initializer call;
+  // the repeated pun uses its already-evaluated local, never the initializer.
+  let initializerCalls=0;
+  const visit=n=>{
+    if(!n||typeof n!=='object')return;
+    if(n.kind==='call'&&n.target===0)initializerCalls++;
+    for(const v of Object.values(n))visit(v);
+  };
+  visit(ir);
+  assert.equal(initializerCalls,1);
+});
+
+test('Pair key collisions and unsupported whole-value or mutable paths fail closed',()=>{
+  for(const [body,call,diagnostic] of [
+    ['const x := 2; const y = a := 4;','f(:y,a:4)',/duplicate argument binding for a/],
+    ['const x := 2; const y = a := 4;','f(:y,:y)',/duplicate argument binding for a/],
+    ['const x := 2; const y = a := 4;','f(4,:y)',/duplicate argument binding for a/],
+    ['const x := 2; const y = a := 4;','f(a:y,:x)',/whole Pair use requires/],
+    ['const x := 2; const y = a := 4;','f(y,:x)',/whole Pair use requires/],
+    ['const x := 2; const y = z := 4;','f(:y,:x)',/unknown named argument z/],
+    ['const x := 2; val y = a := 4; const z = y;','f(:z,:x)',/valid const provenance/],
+    ['const x := 2; val y = a := true;','f(:y,:x)',/only checked int payloads/],
+    ['const x := 2; const y = a := 4;','f(:y,2)',/positional argument cannot follow/],
+    ['const x := 2; const y = a := 4; val Pair = y;','f(:Pair,:x)',/Pair alias must/],
+  ])assert.throws(()=>compileProgramV2(pairSource(body,call)),diagnostic,body+' '+call);
+  assert.throws(()=>compileProgramV2(pairSource('const x := 2; const y = a : = 4;','f(:y,:x)')));
+  assert.throws(()=>compileProgramV2(pairSource('const x := 2; let y = a := 4;','f(:y,:x)')));
+});
