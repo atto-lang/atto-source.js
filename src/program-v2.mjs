@@ -64,7 +64,7 @@ const sourceLineEnd = ch => ch==='\n'||ch==='\r'||ch==='\u0085'||ch==='\u2028'||
  * malformed or displaced explicit opt-in must never be silently ignored.
  * Only actual line-comment tokens count; block/quoted lookalikes do not.
  */
-function requireWellFormedCheckedI64Header(source) {
+function requireWellFormedCheckedI64Header(source, allowPipeStdout = false) {
   const directive='// oreslang:checked-i64-v1\n';
   const prefix='oreslang:checked-i64';
   const enabled=source.startsWith(directive);
@@ -81,6 +81,13 @@ function requireWellFormedCheckedI64Header(source) {
       if(ch==='/'&&next==='*'){depth++;i+=2;continue;}
       if(ch==='*'&&next==='/'){depth--;i+=2;continue;}
       i++;
+      continue;
+    }
+    if(allowPipeStdout && hasPipeTemplateOpener(source,i)) {
+      // A directive lookalike inside a static template is payload, not code.
+      // Dynamic templates are rejected here, before profile selection or IR.
+      try { i=scanPipeTemplate(source,i,{collect:false,staticOnly:true}).end; }
+      catch(error) { if(error instanceof SyntaxError)fail(error.message); throw error; }
       continue;
     }
     if(ch==='"'||ch==="'"){quote=ch;i++;continue;}
@@ -151,10 +158,10 @@ export function tokenizeScheduledUnwindSource(source) { return tokenize(source,t
 // Explicit metadata lexer entry preserves source locations and ordinary
 // trivia; default compiler tokenization still rejects annotation markers.
 export function tokenizeClosedMetadataProfileSource(source) { return tokenize(source,false,true); }
-function tokenize(source, scheduledFutureFormals=false, metadataProfile=false) {
+function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, allowPipeStdout=false) {
   validateSourceText(source);
   if (new TextEncoder().encode(source).length > MAX_BYTES) fail('oversized or invalid source');
-  requireWellFormedCheckedI64Header(source);
+  requireWellFormedCheckedI64Header(source,allowPipeStdout);
   const result = [];
   let pos = 0, line = 1, col = 1;
   function advance() {
@@ -189,12 +196,28 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false) {
       continue;
     }
     if (hasPipeTemplateOpener(source,pos)) {
-      try { scanPipeTemplate(source,pos,{collect:false}); }
+      // Restricted first executable slice: one static literal argument of a
+      // capability-checked stdout.write call. No imports, provider suffixes,
+      // metadata profiles, general String expressions or dynamic holes.
+      const prefix=result.slice(-6).map(t=>t.value).join(' ');
+      const stdoutLiteral=allowPipeStdout &&
+        ['stdio . out . write (','process . stdout . write (','stdio . stdout . write ('].includes(prefix) &&
+        result.slice(-6).every((t,i)=>t.kind===(i%2===0?'id':'sym'));
+      let literal;
+      try { literal=scanPipeTemplate(source,pos,{collect:stdoutLiteral,staticOnly:stdoutLiteral}); }
       catch(error) {
         if(error instanceof SyntaxError)fail(error.message,start);
         throw error;
       }
-      fail('E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED: typed String and checked-provider lowering required',start);
+      if(!stdoutLiteral)
+        fail('E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED: typed String and checked-provider lowering required',start);
+      const value=literal.segments[0];
+      if(literal.holes!==0||literal.segments.length!==1||!validLocalString(value))
+        fail('E_STRING_PROFILE: invalid Unicode or byte budget',start);
+      while(pos<literal.end)advance();
+      emit('localString','<local-string>',start);
+      result.at(-1).literal=value;
+      continue;
     }
     if (c==='#') {
       advance();
@@ -4511,7 +4534,7 @@ function admitUnusedRefinementsBeforeCheckedUnwrap(tokens){
 }
 
 export function compileToProgramIRV2(source, options) {
-  const sourceTokens=tokenize(source);
+  const sourceTokens=tokenize(source,false,false,options?.stdout===true);
   const tokens=lowerContextualScalar(sourceTokens,fail,GENERATOR_RESERVED,isProtectedPreludeIdentity,MAX_TOKENS);
   rejectExecutionDomains(tokens,fail,{inlineScalarTasks:true});
   rejectUnsupportedHttpActors(tokens,fail);
