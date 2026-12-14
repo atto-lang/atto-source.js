@@ -99,7 +99,7 @@ function matchesValue(actual,expected){
     actual.kind===expected.kind&&actual.value===expected.value;
 }
 export class ScopedMailbox {
-  #inner; #receiver; #incarnation; #budget; #seen=new Set(); #active=new Map();
+  #inner; #receiver; #incarnation; #budget; #seen=new Set(); #active=new Map(); #busy=false;
   constructor(receiver,incarnation,slots,capacity,budget){
     if(!uint64(receiver)||!uint64(incarnation)||!Number.isSafeInteger(budget)||budget<1||budget>65536)
       throw new RangeError('identity bounds');
@@ -107,7 +107,13 @@ export class ScopedMailbox {
     this.#receiver=receiver;this.#incarnation=incarnation;this.#budget=budget;
   }
   stats(){return this.#inner.stats();}
-  reserve(input,frame){
+  #idle(){if(this.#busy)throw new Error('reentrant mailbox mutation');}
+  #exclusive(action){
+    this.#idle();this.#busy=true;
+    try{return action();}finally{this.#busy=false;}
+  }
+  reserve(input,frame){return this.#exclusive(()=>this.#reserve(input,frame));}
+  #reserve(input,frame){
     const id=copyIdentity(input),key=identityKey(id);
     if(id.receiver!==this.#receiver||id.receiverIncarnation!==this.#incarnation||this.#seen.has(key))
       throw new Error('identity');
@@ -117,11 +123,13 @@ export class ScopedMailbox {
     return ticket;
   }
   commit(ticket){
+    this.#idle();
     const entry=this.#active.get(ticket);
     if(!entry||entry.committed)throw new Error('ticket');
     this.#inner.commit(ticket);entry.committed=true;
   }
   rollback(ticket){
+    this.#idle();
     this.#inner.rollback(ticket);this.#active.delete(ticket);
   }
   replayHead(){
@@ -131,7 +139,8 @@ export class ScopedMailbox {
     if(!entry?.committed)throw new Error('identity mapping');
     return {kind:'message',id:{...entry.id},value:head.value};
   }
-  replayPoll(expected){
+  replayPoll(expected){return this.#exclusive(()=>this.#replayPoll(expected));}
+  #replayPoll(expected){
     // Read the trusted caller's plain data before observing the actual queue.
     // No user-defined property reads occur between the observation and dequeue.
     const kind=Object.getOwnPropertyDescriptor(expected??{},'kind')?.value;
@@ -151,8 +160,9 @@ export class ScopedMailbox {
     return result;
   }
   close(){
+    this.#idle();
     this.#inner.close();
     for(const [ticket,entry] of this.#active)if(!entry.committed)this.#active.delete(ticket);
   }
-  abort(){const n=this.#inner.abort();this.#active.clear();return n;}
+  abort(){this.#idle();const n=this.#inner.abort();this.#active.clear();return n;}
 }

@@ -48,3 +48,41 @@ test('failed admission does not burn identity; reject non-u64 and accessors',()=
   const b=m.reserve(id(2),frame);m.commit(b);
   assert.deepEqual(m.replayHead(),message(id(2)));
 });
+
+test('descriptor traps cannot mutate scoped mailbox during validation',()=>{
+  const m=new ScopedMailbox(2n,1n,2,14,4);
+  const a=m.reserve(id(1),frame),b=m.reserve(id(2),frame);
+  m.commit(a);
+  const before=m.stats();
+  let attempted=0;
+  const hostile=new Proxy(message(id(2)),{
+    getOwnPropertyDescriptor(target,key){
+      if(key==='kind'){
+        for(const mutate of [
+          ()=>m.replayPoll(message(id(1))),()=>m.commit(b),()=>m.rollback(b),
+          ()=>m.reserve(id(3),frame),()=>m.close(),()=>m.abort()
+        ]){
+          assert.throws(mutate,/reentrant/);attempted++;
+        }
+      }
+      return Reflect.getOwnPropertyDescriptor(target,key);
+    }
+  });
+  assert.throws(()=>m.replayPoll(hostile),/replay/);
+  assert.equal(attempted,6);
+  assert.deepEqual(m.stats(),before);
+  assert.deepEqual(m.replayHead(),message(id(1)));
+  const reserveTrap=new Proxy(id(3),{
+    getOwnPropertyDescriptor(target,key){
+      if(key==='sender')m.abort();
+      return Reflect.getOwnPropertyDescriptor(target,key);
+    }
+  });
+  assert.throws(()=>m.reserve(reserveTrap,frame),/reentrant/);
+  assert.deepEqual(m.stats(),before);
+  // A thrown trap must release the guard but not consume a message.
+  m.commit(b);
+  assert.deepEqual(m.replayPoll(message(id(1))),{kind:'message',value});
+  assert.deepEqual(m.replayPoll(message(id(2))),{kind:'message',value});
+  assert.equal(m.stats().bytes,0);
+});
