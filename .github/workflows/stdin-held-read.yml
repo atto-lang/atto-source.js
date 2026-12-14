@@ -1,0 +1,16 @@
+name: Stdin held read continuation
+on:
+  pull_request:
+    paths: ['**/stdin-lease-host.mjs','**/stdin-descriptor-broker.mjs','**/stdin-line-provider.mjs','verification/stdin-held-read.mjs','.github/workflows/stdin-held-read.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: timeout 30 node verification/stdin-held-read.mjs src/stdin-descriptor-broker.mjs
