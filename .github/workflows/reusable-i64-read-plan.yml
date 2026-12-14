@@ -1,0 +1,24 @@
+name: Reusable i64 read plan host qualification
+on:
+  pull_request:
+    paths: ['src/reusable-i64-read-plan.mjs','src/select-runtime.mjs','src/selectable-i64-channel.mjs','tests/reusable-i64-read-plan.test.mjs','.github/workflows/reusable-i64-read-plan.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source and actual runtime tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD^{tree}
+          node --test tests/reusable-i64-read-plan.test.mjs tests/select-future-generation.test.mjs tests/select-fence-cross-generation-churn-wave20-20261105.test.mjs
