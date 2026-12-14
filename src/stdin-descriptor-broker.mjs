@@ -79,3 +79,71 @@ export class StdinReadContinuation {
     return this.#retirement;
   }
 }
+
+// Persistent stream lease, fresh per-next identity. A ready promise merely
+// notifies; only exact retired operation dispatch consumes input.
+export class StdinStreamContinuation {
+  #broker; #stream=null; #wait=null; #revoked=false; #retirement=null; #carrierResolve=null;
+  constructor(source,recordLimit=65536,chunkLimit=65536){this.#broker=new StdinDescriptorBroker(source,recordLimit,chunkLimit);}
+  #error(code){return Object.freeze({ok:false,code});}
+  #owns(op){return this.#wait!==null&&this.#wait.op===op&&!this.#wait.dispatched;}
+  #clear(){this.#wait=null;this.#carrierResolve?.();this.#carrierResolve=null;}
+  #signal(w){if(this.#wait===w&&!w.abandoned&&!w.dispatched&&w.retired&&w.ready)w.notify(true);}
+  open(){
+    if(this.#revoked)return this.#error("REVOKED");
+    if(this.#wait)return this.#error("READ_BUSY");
+    const claim=this.#broker.claim("stream");if(claim.ok)this.#stream=claim.token;return claim;
+  }
+  next(stream){
+    if(this.#stream===null||this.#stream!==stream)return this.#error("STALE_LEASE");
+    if(this.#wait)return this.#error("READ_BUSY");
+    const held=this.#broker.reserve(stream);if(!held.ok)return held;
+    let notify;const wake=new Promise(r=>notify=r),op=Object.freeze(Object.create(null));
+    const w={op,stream,result:held.result,notify,ready:false,retired:false,abandoned:false,dispatched:false};
+    this.#wait=w;
+    held.ready.then(ready=>{if(this.#wait===w&&!w.abandoned){w.ready=ready;this.#signal(w);}});
+    return Object.freeze({ok:true,token:op,wake});
+  }
+  retire(op){
+    if(!this.#owns(op)||this.#wait.retired)return false;
+    const w=this.#wait;w.retired=true;if(w.abandoned)this.#clear();else this.#signal(w);return true;
+  }
+  get wakeToken(){
+    const w=this.#wait;return w&&w.retired&&w.ready&&!w.abandoned&&!w.dispatched?w.op:null;
+  }
+  dispatch(op){
+    if(!this.#owns(op)||this.#wait.abandoned)return Object.freeze({state:"stale"});
+    if(this.wakeToken!==op)return Object.freeze({state:"waiting"});
+    const w=this.#wait;
+    if(!this.#broker.release(w.stream))throw Error("held stream invariant");
+    w.dispatched=true;
+    // release settles the held result synchronously. Keep the slot until its
+    // microtask classifies terminal outcome; close/revoke may clear it first.
+    const result=w.result.then(value=>{
+      if(this.#wait===w){
+        if(!value.ok||value.value===null)this.#stream=null;
+        this.#clear();
+      }
+      return value;
+    });
+    return Object.freeze({state:"ready",result});
+  }
+  close(stream){
+    if(this.#stream===null||this.#stream!==stream)return false;
+    // A terminal release may have already ended the underlying lease.
+    if(!this.#broker.cancel(stream)&&!this.#wait?.dispatched)return false;
+    this.#stream=null;
+    if(this.#wait){const w=this.#wait;w.abandoned=true;w.notify(false);if(w.retired)this.#clear();}
+    return true;
+  }
+  revoke(){
+    if(this.#retirement)return this.#retirement;
+    this.#revoked=true;this.#stream=null;let carrier=Promise.resolve();
+    if(this.#wait){
+      const w=this.#wait;w.abandoned=true;w.notify(false);
+      if(w.retired)this.#clear();else carrier=new Promise(r=>this.#carrierResolve=r);
+    }
+    this.#retirement=Promise.all([carrier,this.#broker.revoke()]).then(([,result])=>result);
+    return this.#retirement;
+  }
+}
