@@ -1,7 +1,7 @@
 name: Reusable i64 read plan host qualification
 on:
   pull_request:
-    paths: ['src/reusable-i64-read-plan.mjs','src/select-runtime.mjs','tests/select-three-case-trace.test.mjs','src/select-failure.mjs','src/selectable-i64-future.mjs','src/selectable-future-i64.mjs','tests/select-future-notification-failure.test.mjs','tests/select-cleanup-failure.test.mjs','tests/select-channel-notification-failure.test.mjs','src/selectable-i64-channel.mjs','tests/reusable-i64-read-plan.test.mjs','.github/workflows/reusable-i64-read-plan.yml']
+    paths: ['src/reusable-i64-read-plan.mjs','src/select-runtime.mjs','src/select-continuation-fence.mjs','tests/select-physical-credit-oracle.test.mjs','tests/select-three-case-trace.test.mjs','src/select-failure.mjs','src/selectable-i64-future.mjs','src/selectable-future-i64.mjs','tests/select-future-notification-failure.test.mjs','tests/select-cleanup-failure.test.mjs','tests/select-channel-notification-failure.test.mjs','src/selectable-i64-channel.mjs','tests/reusable-i64-read-plan.test.mjs','.github/workflows/reusable-i64-read-plan.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,4 +21,4 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git rev-parse HEAD^{tree}
-          node --test tests/select-three-case-trace.test.mjs tests/select-future-notification-failure.test.mjs tests/select-channel-notification-failure.test.mjs tests/select-cleanup-failure.test.mjs tests/reusable-i64-read-plan.test.mjs tests/select-future-generation.test.mjs tests/select-fence-cross-generation-churn-wave20-20261105.test.mjs
+          node --test tests/select-physical-credit-oracle.test.mjs tests/select-three-case-trace.test.mjs tests/select-future-notification-failure.test.mjs tests/select-channel-notification-failure.test.mjs tests/select-cleanup-failure.test.mjs tests/reusable-i64-read-plan.test.mjs tests/select-future-generation.test.mjs tests/select-fence-cross-generation-churn-wave20-20261105.test.mjs
