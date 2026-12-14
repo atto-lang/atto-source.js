@@ -40,6 +40,8 @@ async function verify(Broker){
   // A failed source-close is reported, not fabricated as successful retirement.
   const failure=new Broker({ [Symbol.asyncIterator](){return this;},async next(){return {done:true};},async return(){throw Error('close');} });
   assert.deepEqual(await failure.revoke(),{ok:false,code:'SOURCE_CLOSE_FAILURE'});
+  const incomplete=new Broker({ [Symbol.asyncIterator](){return this;},async next(){return {done:true};},async return(){return {done:false,value:0};} });
+  assert.deepEqual(await incomplete.revoke(),{ok:false,code:'SOURCE_CLOSE_FAILURE'});
   // Actual OS pipe through the composed host broker.
   const child=spawn(process.execPath,['-e','process.stdout.write(Buffer.from([240,159,152,128,13,10,10,120,13]))'],{stdio:['ignore','pipe','inherit']});
   const exit=once(child,'close');const pipe=new Broker(child.stdout,8,64);const p=pipe.claim('stream').token;
