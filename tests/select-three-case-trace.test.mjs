@@ -19,6 +19,7 @@ test('three-case exhaustive late-arm and conditional commit trace', () => {
       need(arbiter.winner === (terminal >= 0 ? terminal : null));
       need(arbiter.cancelled === (terminal === -2));
       need(callbacks === expectedCalls);
+      need(arbiter.retainedRevokerCount === (terminal === -1 ? armed.filter(Boolean).length : 0));
       for (let i=0;i<3;i++) {
         need(regs[i].isWinner === (terminal === i));
         need(revoked[i] === (terminal !== -1 && terminal !== i && armed[i] ? 1 : 0));
@@ -45,4 +46,20 @@ test('three-case exhaustive late-arm and conditional commit trace', () => {
   }
   need(edges===500000);
   console.log('SELECT_THREE_CASE_TRACE_PASS traces=100000 transitions='+edges);
+});
+
+test('winning revoker released only on successful commit', () => {
+  const arbiter = new SelectArbiter(2);
+  const winner = arbiter.registerCase(0), loser = arbiter.registerCase(1);
+  let winnerCalls = 0, loserCalls = 0;
+  winner.arm(() => winnerCalls++); loser.arm(() => loserCalls++);
+  need(arbiter.retainedRevokerCount === 2);
+  need(!winner.tryWin(() => false)); need(arbiter.retainedRevokerCount === 2);
+  try { winner.tryWin(() => { throw Error('failed'); }); } catch (e) { need(e.message === 'failed'); }
+  need(arbiter.retainedRevokerCount === 2);
+  need(winner.tryWin()); need(arbiter.retainedRevokerCount === 0);
+  need(winnerCalls === 0 && loserCalls === 1);
+  winner.arm(() => winnerCalls++); need(arbiter.retainedRevokerCount === 0);
+  need(!arbiter.cancel() && winnerCalls === 0);
+  console.log('JS_WINNER_REVOKER_RELEASE_PASS');
 });
