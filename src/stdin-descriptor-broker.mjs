@@ -12,6 +12,8 @@ export class StdinDescriptorBroker {
   get accounting(){return this.#host.accounting;}
   claim(kind){return this.#host.claim(kind);}
   read(token){return this.#host.read(token);}
+  reserve(token){return this.#host.reserve(token);}
+  release(token){return this.#host.release(token);}
   cancel(token){return this.#host.cancel(token);}
   revoke(){
     if(!this.#retirement){
@@ -20,6 +22,60 @@ export class StdinDescriptorBroker {
       // Both the logical/physical lease and descriptor-owned source must retire.
       this.#retirement=Promise.all([host,source]).then(([,outcome])=>outcome);
     }
+    return this.#retirement;
+  }
+}
+
+// Trusted owner-lane one-shot gate. A promise is notification, not authority.
+// Carrier authentication and cross-thread scheduling remain external.
+export class StdinReadContinuation {
+  #broker; #wait=null; #revoked=false; #retirement=null; #carrierResolve=null;
+  constructor(source,recordLimit=65536,chunkLimit=65536){
+    this.#broker=new StdinDescriptorBroker(source,recordLimit,chunkLimit);
+  }
+  #error(code){return Object.freeze({ok:false,code});}
+  #owns(token){return this.#wait!==null&&this.#wait.token===token;}
+  #clear(){this.#wait=null;this.#carrierResolve?.();this.#carrierResolve=null;}
+  #signal(w){if(this.#wait===w&&!w.abandoned&&w.retired&&w.ready)w.notify(true);}
+  begin(){
+    if(this.#revoked)return this.#error("REVOKED");
+    if(this.#wait)return this.#error("READ_BUSY");
+    const claim=this.#broker.claim("read");if(!claim.ok)return claim;
+    const held=this.#broker.reserve(claim.token);
+    if(!held.ok){this.#broker.cancel(claim.token);return held;}
+    let notify;const wake=new Promise(r=>notify=r);
+    const w={token:claim.token,result:held.result,notify,ready:false,retired:false,abandoned:false};
+    this.#wait=w;
+    held.ready.then(ready=>{if(this.#wait===w&&!w.abandoned){w.ready=ready;this.#signal(w);}});
+    return Object.freeze({ok:true,token:w.token,wake});
+  }
+  retire(token){
+    if(!this.#owns(token)||this.#wait.retired)return false;
+    const w=this.#wait;w.retired=true;
+    if(w.abandoned)this.#clear();else this.#signal(w);return true;
+  }
+  abandon(token){
+    if(!this.#owns(token)||this.#wait.abandoned||!this.#broker.cancel(token))return false;
+    const w=this.#wait;w.abandoned=true;w.notify(false);
+    if(w.retired)this.#clear();return true;
+  }
+  get wakeToken(){
+    const w=this.#wait;return w&&w.retired&&w.ready&&!w.abandoned?w.token:null;
+  }
+  dispatch(token){
+    if(!this.#owns(token)||this.#wait.abandoned)return Object.freeze({state:"stale"});
+    if(this.wakeToken!==token)return Object.freeze({state:"waiting"});
+    const w=this.#wait;if(!this.#broker.release(token))throw Error("held read invariant");
+    this.#clear();return Object.freeze({state:"ready",result:w.result});
+  }
+  revoke(){
+    if(this.#retirement)return this.#retirement;
+    this.#revoked=true;let carrier=Promise.resolve();
+    if(this.#wait){
+      const w=this.#wait;w.abandoned=true;w.notify(false);
+      if(w.retired)this.#clear();else carrier=new Promise(r=>this.#carrierResolve=r);
+    }
+    this.#retirement=Promise.all([carrier,this.#broker.revoke()]).then(([,result])=>result);
     return this.#retirement;
   }
 }
