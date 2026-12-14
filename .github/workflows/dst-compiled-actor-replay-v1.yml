@@ -1,0 +1,34 @@
+name: DST compiled JS actor replay (GUEST_SUBSET)
+on:
+  pull_request:
+    paths:
+      - 'src/transpile-worker.mjs'
+      - 'src/actor-state-counter.mjs'
+      - 'src/bang-keyword-separator.mjs'
+      - 'src/core-future-ownership.mjs'
+      - 'src/result-int-parse-compiler.mjs'
+      - 'src/durable-scalar-codec-v1.mjs'
+      - 'src/actor-adt-mailbox-v1.mjs'
+      - 'src/actor-adt-data-wire-v1.mjs'
+      - 'tests/fixtures/dst-compiled-counter-v1.atto'
+      - 'tests/dst-compiled-actor-replay-v1.test.mjs'
+      - '.github/workflows/dst-compiled-actor-replay-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute compiled actor subset and replay
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node --test tests/dst-compiled-actor-replay-v1.test.mjs
