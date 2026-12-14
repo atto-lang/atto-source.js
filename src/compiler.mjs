@@ -132,6 +132,8 @@ function lex(src, allowLambdaPairs = false) {
           'Topic.try_publish requires checked actor/group, share! and Result lowering; JS scalar backend unsupported',loc);
       if (missingBangKeywordSeparator(s, src.slice(i)))
         throw new CompileError('E_BANG_KEYWORD_WHITESPACE: ASCII whitespace required after '+s+'!',loc);
+      if(s==='mut' && src[i]==='!' && src[i+1]!=='=' &&
+         !(src.startsWith('!eq',i)&&!isIdentifierPart(identifierCharAt(src,i+3)))) advance();
       // Record the first contextual ownership bang so the typed Future
       // preflight can still diagnose its legacy and canonical spellings.
       if(['copy','take','move','borrow','share'].includes(s) && src[i]==='!' &&
