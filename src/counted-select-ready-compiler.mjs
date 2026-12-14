@@ -45,8 +45,10 @@ class Parser {
   }
   primary(projector){
     if(this.eat('(')){const e=this.expression(0,projector);this.need(')');return e;}
-    if(this.eat('-')){if(this.peek().kind==='int'){const raw=this.peek().value;this.i++;const n=-BigInt(raw.replaceAll('_',''));if(n<MIN)this.fail('literal out of range');return expr('int',n+'n',{nodes:1,value:n,bad:false});}
-      const operand=this.expression(7,projector);return expr('int','_i(-('+this.check(operand,'int')+'))',null,operand.nodes+1);}
+    if(this.eat('-')){if(this.peek().kind==='int'){const raw=this.peek().value;this.i++;const n=-BigInt(raw.replaceAll('_',''));if(n<MIN)this.fail('literal out of range');const nodes=n===MIN?1:2;return expr('int',n+'n',{nodes,value:n,bad:false},nodes);}
+      const operand=this.expression(7,projector),nodes=operand.nodes+1;
+      const fold=projector==='@count'&&operand.fold!==null?{nodes,value:operand.fold.bad?0n:-operand.fold.value,bad:operand.fold.bad||nodes>64||operand.fold.value===MIN}:null;
+      return expr('int','_i(-('+this.check(operand,'int')+'))',fold,nodes);}
     if(this.peek().kind==='int'){const n=this.literal();return expr('int',n+'n',{nodes:1,value:n,bad:false});}
     if(projector!==null){const n=this.name();if(projector==='@count')return expr('int',this.get(n,'int').slot);if(n!==projector)this.fail('projection may reference only its binding');return expr('int','_x');}
     if(this.eat('await')){
