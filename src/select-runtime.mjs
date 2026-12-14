@@ -1,3 +1,5 @@
+import {normalizeSelectFailure} from './select-failure.mjs';
+
 const MAX_SELECT_CAPACITY = 4096;
 
 class SelectRegistration {
@@ -197,7 +199,7 @@ export class SelectArbiter {
       try {
         callback();
       } catch (error) {
-        firstFailure ??= error instanceof Error ? error : new Error(String(error));
+        firstFailure ??= normalizeSelectFailure(error);
       }
     }
     if (firstFailure !== null) this.#recordCleanupFailure(firstFailure);
@@ -205,7 +207,7 @@ export class SelectArbiter {
 
   #recordCleanupFailure(error) {
     if (this.#cleanupFailure !== null) return;
-    this.#cleanupFailure = error instanceof Error ? error : new Error(String(error));
+    this.#cleanupFailure = normalizeSelectFailure(error);
   }
 
   #rejectCommitReentry() {
