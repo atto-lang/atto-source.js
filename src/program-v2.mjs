@@ -631,6 +631,18 @@ class Parser {
       do {
         if(args.length>=128)fail('argument limit',this.peek());
         let name=null;
+        // A leading colon at an immediate argument boundary is a name pun.
+        // Parse the ordinary lexical read, not a Record or an extra ABI slot.
+        if(this.eat(':')){
+          const token=this.peek();
+          if(token.kind!=='id'||![',',')'].includes(this.tokens[this.i+1]?.value))
+            fail('named argument shorthand requires a single identifier',token);
+          const expr=this.expression();
+          if(expr.kind!=='variable'||expr.name!==token.value)
+            fail('named argument shorthand requires a lexical variable',token);
+          args.push({name:expr.name,expr});namedSeen=true;
+          continue;
+        }
         if(this.peek().kind==='id'&&[':', '='].includes(this.tokens[this.i+1]?.value)){
           // Both immediate call-label separators use the same checked slot binder.
           // Equality (==) is not a label. Pair (:=) has no scalar ABI here.
