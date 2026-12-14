@@ -1586,6 +1586,30 @@ export class IncrementalSession {
       emitted:result.emitted,reused:result.reused});
   }
 }
+/** Experimental closed trusted scalar session. Reuses symbolic templates
+ * while materializing current numeric labels on every successful build.
+ * No persisted state or semantic-check avoidance. */
+export class SymbolicIncrementalSession {
+  #memo=new Map();
+  build(source,{cold=false}={}){
+    if(typeof cold!=='boolean')throw new CompileError('invalid incremental options');
+    const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,false,0,true);
+    this.#memo=result.next;
+    return {code:result.code,emitted:result.emitted,reused:result.reused};
+  }
+}
+/** Experimental closed scalar template session. Full validation on every edit.
+ * Reuse counts symbolic templates, not rendered bytes. No persistent cache.
+ */
+export class RelocatableScalarSession {
+  #memo=new Map();
+  build(source,{cold=false,metered=false}={}){
+    if(typeof cold!=='boolean'||typeof metered!=='boolean')throw new CompileError('invalid incremental options');
+    const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,metered,0,false,true);
+    this.#memo=result.next;
+    return {code:result.code,emitted:result.emitted,reused:result.reused};
+  }
+}
 export function compile(source) {
   return compileIR(compileToIR(source));
 }
