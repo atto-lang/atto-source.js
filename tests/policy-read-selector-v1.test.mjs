@@ -82,3 +82,47 @@ function verifyPolicyReadSelector(Selector,Channel,assert) {
   return {directed:7,traces,edges};
 }
 test('policy read selector directed and bounded replay',()=>console.log(JSON.stringify(verifyPolicyReadSelector(PolicyReadSelector,SelectableI64Channel,assert.ok))));
+
+function verifyMultiArm(Selector,Channel,assert){
+  let traces=0,edges=0;
+  // 8 actions, 5 steps, same policy configuration but independent arm state.
+  // Include both producer identities and the earliest retained timer delivery.
+  for(let seq=0;seq<32768;seq++){
+    let now=0n,waiting=false,cursor=0,digits=seq;
+    const channels=[new Channel(2),new Channel(2)],queues=[[],[]],last=[null,null],count=[0,0],timers=[];
+    const cfg={rate:1n,period:2n,burst:0n,cooldown:0n,limit:2n};
+    const s=new Selector(channels.map(channel=>({channel,config:cfg,capacity:2})),{
+      clock:()=>now,schedule:fn=>{const h={fn};timers.push(h);return h;},clear:()=>{}
+    });
+    for(let j=0;j<5;j++,digits=Math.floor(digits/8)){
+      const action=digits%8;
+      if(action===0)now++;
+      else if(action===1||action===2){
+        const i=action-1,v=BigInt(10*j+i),ok=queues[i].length<2;
+        assert(channels[i].tryWrite(v)===ok);if(ok)queues[i].push(v);
+      }else if(action===3&&!waiting){
+        waiting=count.some(c=>c<2);assert(s.begin()===waiting);
+      }else if(action===4&&waiting){
+        let expected=-1;
+        for(let k=0;k<2;k++){const i=(cursor+k)%2;if(count[i]<2&&queues[i].length&&(last[i]===null||now-last[i]>=2n)){expected=i;break;}}
+        const actual=s.pump();
+        if(expected<0)assert(actual===null);
+        else{
+          assert(actual?.kind==='value'&&actual.index===expected&&actual.value===queues[expected].shift());
+          count[expected]++;last[expected]=now;cursor=(expected+1)%2;waiting=false;
+        }
+      }else if(action===5){assert(s.cancel()===waiting);waiting=false;}
+      else if(action===6&&timers.length)timers[0].fn();
+      else if(action===7&&timers.length)timers.at(-1).fn();
+      for(let i=0;i<2;i++){
+        assert(channels[i].size===queues[i].length);
+        assert(channels[i].pendingReaders===(waiting&&count[i]<2?1:0));
+      }
+      assert(s.waiting===waiting);edges++;
+    }
+    s.close();assert(channels.every(c=>c.pendingReaders===0));traces++;
+  }
+  assert(traces===32768&&edges===163840);
+  return {traces,edges};
+}
+test('two-arm fairness, independence and loser conservation',()=>console.log(JSON.stringify(verifyMultiArm(PolicyReadSelector,SelectableI64Channel,assert.ok))));
