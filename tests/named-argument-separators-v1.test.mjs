@@ -36,3 +36,28 @@ test('comparison remains positional rather than named binding',async()=>{
   const src='fnc select_value(bool x): int { return x ? 42 : 0; } pub fnc main(): int { val a = 4; return select_value(a == 4); }';
   assert.equal(await execute(src),42n);
 });
+
+test('colon puns use the same lexical reads, named slots and IR as explicit arguments',async()=>{
+  const local=call=>prefix+'pub fnc main(): int { val a = 4; val b = 2; return '+call+'; }';
+  for(const call of ['f(:a,:b)','f(:b,:a)','f(:b,a: a)','f(b=b,:a)','f(a,:b)'])
+    assert.equal(await execute(local(call)),42n,call);
+  assert.deepEqual(compileToProgramIRV2(local('f(:b,:a)')),
+    compileToProgramIRV2(local('f(b:b,a:a)')));
+  assert.equal(await execute(local('f(a:f(:b,:a),:b)')),422n);
+});
+
+test('colon puns reject duplicate, unknown, unbound and non-identifier arguments',()=>{
+  const local=call=>prefix+'pub fnc main(): int { val a = 4; val b = 2; val z = 1; return '+call+'; }';
+  for(const [call,diagnostic] of [
+    ['f(:a,a:2)',/duplicate argument binding/],
+    ['f(a,:a)',/duplicate argument binding/],
+    ['f(:z,:b)',/unknown named argument/],
+    ['f(:a,2)',/positional argument cannot follow/],
+    ['f(:a+1,:b)',/named argument shorthand requires a single identifier/],
+    ['f(:a.b,:b)',/named argument shorthand requires a single identifier/],
+    ['f(:4,:b)',/named argument shorthand requires a single identifier/],
+    ['f(:true,:b)',/named argument shorthand requires a lexical variable/],
+    ['f(:,:b)',/named argument shorthand requires a single identifier/],
+  ])assert.throws(()=>compileProgramV2(local(call)),diagnostic,call);
+  assert.throws(()=>compileProgramV2(source('f(:a,b:2)')));
+});
