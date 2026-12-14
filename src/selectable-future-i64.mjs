@@ -1,3 +1,5 @@
+import {normalizeSelectFailure} from './select-failure.mjs';
+
 const I64_MIN = -(1n << 63n);
 const I64_MAX = (1n << 63n) - 1n;
 const MAX_WAITER_LIMIT = 4096;
@@ -171,7 +173,7 @@ export class SelectableFutureI64 {
         callback(subscription);
       } catch (error) {
         firstFailure ??=
-          error instanceof Error ? error : new Error(String(error));
+          normalizeSelectFailure(error);
       }
     }
     this.#notificationFailure ??= firstFailure;
