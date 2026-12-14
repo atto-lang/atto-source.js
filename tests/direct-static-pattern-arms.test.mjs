@@ -171,3 +171,41 @@ test('constrained scalar arms do not establish coverage or leak lexical bindings
     'Some.(42 -> x) -> x, Some.(_) -> 9, None -> 7'
   ])assert.throws(()=>compileProgramV2(src(arms)),/error:/i,arms);
 });
+
+test('runtime lexical payload comparisons preserve source priority and conditional coverage',async()=>{
+  const vals=[-9223372036854775808n,-1n,0n,1n,42n,9223372036854775807n];
+  for(const [first,second] of [
+    ['Some.(expected -> @v) -> 11','Some.(42 -> v) -> 22'],
+    ['Some.(42 -> v) -> 22','Some of expected as @v -> 11'],
+    ['Some.(expected) -> 11','Some.(42) -> 22'],
+    ['Some of expected as v -> 11','Some.(42) -> 22']
+  ]){
+    const src='fnc pick(Option<int> x,int expected): int { return match<int> x over '+first+', '+second+', Some.(_) -> 33, None -> 44 end; } pub fnc some_case(int n,int expected): int {return pick(Option.some(n),expected);} pub fnc none_case(int expected): int {return pick(Option.none(),expected);}';
+    const ns=await load(src);
+    for(const e of vals){
+      for(const n of vals){
+        const want=first.includes('expected')?(n===e?11n:n===42n?22n:33n):(n===42n?22n:n===e?11n:33n);
+        assert.equal(ns.some_case(n,e),want,first+' / '+n+' / '+e);
+      }
+      assert.equal(ns.none_case(e),44n);
+    }
+  }
+  const ns=await load('pub fnc main(int n): int { const int expected = n; return match<int> Option.some(42) over Some.(expected -> @v) -> v, Some.(_) -> 9, None -> 7 end; }');
+  assert.equal(ns.main(42n),42n);
+  assert.equal(ns.main(41n),9n);
+});
+test('runtime comparison operand is not a new binder or a general expression',()=>{
+  for(const arms of [
+    'Some.(missing -> v) -> v, Some.(_) -> 0, None -> 0',
+    'Some.(x -> v) -> v, Some.(_) -> 0, None -> 0',
+    'Some.(v -> v) -> v, Some.(_) -> 0, None -> 0',
+    'Some.(expected -> v) -> v, None -> 0',
+    'Some.(_) -> 0, Some.(expected -> v) -> v, None -> 0',
+    'Some.(expected -> v) -> v, Some.(_) -> v, None -> 0',
+    'Some.(expected + 1 -> v) -> v, Some.(_) -> 0, None -> 0',
+    'Some.(answer() -> v) -> v, Some.(_) -> 0, None -> 0'
+  ]){
+    const src='fnc pick(Option<int> x,int expected): int {return match<int> x over '+arms+' end;} pub fnc main():int {return pick(Option.some(42),42);}';
+    assert.throws(()=>compileProgramV2(src),/error:/i,arms);
+  }
+});
