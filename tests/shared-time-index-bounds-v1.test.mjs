@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {compileProgramV2,compileToProgramIRV2,compileProgramIRV2} from '../src/program-v2.mjs';
 
-// Exact source candidate from atto-common-source#394, not a shipped stdlib API.
+// Exact source candidate from atto-common-source#395, not a shipped stdlib API.
 const raw=await readFile(new URL('./fixtures/shared-time-index-bounds-v1.atto',import.meta.url));
 const MAX=(1n<<63n)-1n,MIN=-(1n<<63n);
 const x=[MIN,MIN+1n,-3n,-2n,-1n,0n,1n,2n,3n,MAX-1n,MAX];
@@ -13,7 +13,7 @@ function opt(got,want){
   assert.equal(got.value,want);
 }
 test('compile exact shared source, validate IR, execute generated ESM',async()=>{
-  assert.equal(createHash('sha1').update('blob '+raw.length+'\0').update(raw).digest('hex'),'6bd600838bff940ea5dd56edfeba5103ab47e637');
+  assert.equal(createHash('sha1').update('blob '+raw.length+'\0').update(raw).digest('hex'),'7bacc0c0bfa3667dde8c073067cd9400cbb340c8');
   const source=new TextDecoder('utf-8',{fatal:true}).decode(raw);
   const ir=compileToProgramIRV2(source);
   const code=compileProgramIRV2(ir);
