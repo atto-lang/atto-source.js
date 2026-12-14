@@ -3000,12 +3000,13 @@ class Parser {
         value=value.filter(item=>!seen.has('int:'+item));
         if(!value.length)fail('unreachable membership arm');
         for(const item of value)seen.add('int:'+item);
-      } else if(variantTags){
-        for(const v of variantTags){if(seen.has(v))fail('duplicate or unreachable variant pattern '+v,this.peek());seen.add(v);}
+      } else if(family==='adt'){
+        // ADT coverage belongs to the resolved subject family. A foreign
+        // alternative in a mixed collection must not shadow another arm.
+        // Keep all original groups until checked specialization.
       } else if(tag!=='range') {
         const key=tag==='integer'?'int:'+value:payloadConstraint!==null?
           'payload:'+tag+':'+(typeof payloadConstraint==='string'?'literal:'+payloadConstraint:'name:'+payloadConstraint.name):tag;
-        if(payloadConstraint!==null&&seen.has(tag))fail('unreachable constrained ADT arm after full variant',this.peek());
         if(seen.has(key))fail('duplicate match pattern '+key);
         seen.add(key);
       }
@@ -3904,6 +3905,16 @@ function resolveProgram(parsed, indexLocals) {
           if(permitted.some(tag=>!specialized.some(a=>a.tag===tag&&a.payloadConstraint===undefined)))
             fail('non-exhaustive specialized ADT match');
           expr={...expr,adt:subjectType,arms:specialized};adt=subjectType;
+        }
+        // Validate coverage after subject specialization, including the
+        // ordinary single-family case. Conditional tests never close a tag.
+        const fullTags=new Set(),conditionalKeys=new Set();
+        for(const arm of expr.arms){
+          if(fullTags.has(arm.tag))fail('duplicate or unreachable ADT variant '+arm.tag);
+          if(arm.payloadConstraint===undefined){fullTags.add(arm.tag);continue;}
+          const key=arm.tag+':'+(typeof arm.payloadConstraint==='string'?'literal:'+arm.payloadConstraint:'name:'+arm.payloadConstraint.name);
+          if(conditionalKeys.has(key))fail('duplicate constrained ADT pattern '+key);
+          conditionalKeys.add(key);
         }
         if(adt==='trapResult'&&expr.arms.some(arm=>arm.tag==='Err'&&arm.bind!==null)&&
            !(subject.kind==='trap'&&subject.operandType==='int'))
