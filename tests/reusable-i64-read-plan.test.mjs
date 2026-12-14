@@ -93,3 +93,34 @@ test('bounded exhaustive five-step immediate and Future trace differential again
   assert.equal(edges,38880);
   console.log('READ_PLAN_HOST_ORACLE_PASS traces='+traces+' transitions='+edges);
 });
+
+// With all arms eligible, a miss or cancelled invocation cannot spend FAIR credit.
+test('three-arm continuous FAIR reuse and exact payload conservation',async()=>{
+  const channels=Array.from({length:3},()=>new Channel(1)),p=new Plan(channels);
+  for(let round=0;round<3334;round++){
+    assert.equal(p.trySelect(),null);
+    const miss=p.select();assert(miss.cancel());
+    assert.deepEqual(await miss.future,{kind:'cancelled'});
+    empty(...channels);
+    for(let i=0;i<3;i++)assert(channels[i].tryWrite(BigInt(round*3+i)));
+    for(let i=0;i<3;i++){
+      const got=i%2===0?p.trySelect():await p.select().future;
+      assert.deepEqual(got,hit(i,round*3+i));
+      assert.equal(p.pending,0);empty(...channels);
+    }
+    for(const c of channels)assert.equal(c.size,0);
+  }
+  console.log('JS_THREE_ARM_FAIR_PASS selections=10002');
+});
+
+test('256-arm distinct-channel boundary preserves FAIR and retires every registration',async()=>{
+  const channels=Array.from({length:256},()=>new Channel(1));
+  const p=new Plan(channels);
+  const pending=p.select();assert.equal(p.pending,1);
+  for(const c of channels)assert.equal(c.pendingReaders,1);
+  assert(pending.cancel());assert.deepEqual(await pending.future,{kind:'cancelled'});
+  empty(...channels);
+  for(let i=0;i<256;i++)assert(channels[i].tryWrite(BigInt(i)));
+  for(let i=0;i<256;i++)assert.deepEqual(p.trySelect(),hit(i,i));
+  empty(...channels);assert.equal(p.pending,0);
+});
