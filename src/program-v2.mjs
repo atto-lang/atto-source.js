@@ -3374,6 +3374,8 @@ function resolveProgram(parsed, indexLocals) {
         const pairAlias=expr.init.kind==='variable'&&bindings.findLast(b=>b.name===expr.init.name);
         if(pairAlias?.type==='pairScalar'){
           if(!expr.immutablePairAlias||previous||owner.params.includes(expr.name)||
+             GENERATOR_RESERVED.has(expr.name)||CLASS_METHOD_RESERVED.has(expr.name)||
+             isProtectedPreludeIdentity(expr.name)||
              owner.ownerKind==='method'||owner.inlineTask||owner.kind!=='fnc'||
              (expr.constPairAlias&&!pairAlias.constPair))
             fail('E_PAIR_PUN_PROFILE: Pair alias must be an immutable root binding with valid const provenance');
