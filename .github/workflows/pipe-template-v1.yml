@@ -28,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          node --test tests/pipe-template-v1.test.mjs tests/pipe-template-admission.test.mjs tests/string-literal-syntax.test.mjs tests/pipe-template-stdout.test.mjs tests/typed-stdout-capability.test.mjs
+          node --test tests/pipe-template-v1.test.mjs tests/pipe-template-admission.test.mjs tests/string-literal-syntax.test.mjs tests/pipe-template-stdout.test.mjs tests/pipe-template-direct-stdio.test.mjs tests/typed-stdout-capability.test.mjs
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           git hash-object src/pipe-template-v1.mjs tests/pipe-template-v1.test.mjs
           echo 'STATIC_STDOUT_ONLY: no general String, checked provider or dynamic guest proof'
