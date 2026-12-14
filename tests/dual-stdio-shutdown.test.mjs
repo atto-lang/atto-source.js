@@ -85,21 +85,47 @@ for(const [name,{TripleStdioShutdown:Host}] of modules){
   assert.deepEqual(await p,{exitCode:7,stdout:{ok:true},stderr:{ok:true},stdmeta:{ok:true}});
   await h.quiescence;assert.deepEqual(seen,[['out'],['err'],['😀','é\n']]);assert.deepEqual(flushes,[1,1,1]);
  });
- test(name+' unbound metadata explicitly rejects without redirection or exit failure',{timeout:3000},async()=>{
-  const seen=[[],[]];const endpoints=seen.map(xs=>({write:async s=>xs.push(s),flush:async()=>{}}));
-  const h=new Host(...endpoints);
-  assert.strictEqual(h.stdio.meta,h.process.stdmeta);
-  const other=new Host(...endpoints);
-  assert.notEqual(other.stdmeta,h.stdmeta);
-  assert.ok(Object.isFrozen(h.stdio));assert.ok(Object.isFrozen(h.process));
-  assert.deepEqual(h.stdmeta.tryAdmitImmediate('secret'),{ok:false,code:'METADATA_UNAVAILABLE'});
-  const r=h.stdmeta.admit('secret');assert.deepEqual(await r.admitted,{ok:false,code:'METADATA_UNAVAILABLE'});
-  assert.deepEqual(await r.delivered,{ok:false,code:'METADATA_UNAVAILABLE'});assert.equal(r.cancel(),false);
-  assert.equal(h.stdout.tryAdmitImmediate('o').ok,true);
-  assert.deepEqual(await h.shutdown(0),{exitCode:0,stdout:{ok:true},stderr:{ok:true},stdmeta:{ok:true,available:false}});
-  await h.quiescence;assert.deepEqual(seen,[['o'],[]]);
+ test(name+' default metadata shares stderr budget, ordering and one flush',{timeout:3000},async()=>{
+  const entered=gate(),release=gate(),seen=[[],[]],flushes=[0,0];
+  const endpoints=[{write:async s=>seen[0].push(s),flush:async()=>{flushes[0]++;}},
+    {write:async s=>{if(s==='é'){entered.open();await release.promise;}seen[1].push(s);},flush:async()=>{flushes[1]++;}}];
+  for(const explicit of [false,true]){
+   const h=new Host(...endpoints,explicit?endpoints[1]:null,[1,4,2,8]);
+   assert.strictEqual(h.stdio.meta,h.process.stdmeta);assert.notEqual(h.stdmeta,h.stderr);
+   assert.notEqual(new Host(...endpoints).stdmeta,h.stdmeta);
+   assert.ok(Object.isFrozen(h.stdio));assert.ok(Object.isFrozen(h.process));
+   const a=h.stdmeta.admit('é');assert.equal((await a.admitted).ok,true);await entered.promise;
+   assert.equal(h.stderr.accounting.acceptedBytes,2);assert.equal(h.stderr.tryAdmitImmediate('x'),null);
+   const cancelled=h.stderr.admit('x');assert.equal(cancelled.cancel(),true);
+   const b=h.stderr.admit('err');assert.equal(h.stdmeta.accounting.pendingRecords,1);
+   assert.equal(h.stdout.tryAdmitImmediate('o').ok,true);
+   release.open();assert.equal((await b.admitted).ok,true);
+   const r=await h.shutdown(7);await h.quiescence;
+   assert.deepEqual(r,{exitCode:7,stdout:{ok:true},stderr:{ok:true},stdmeta:{ok:true}});
+   assert.strictEqual(r.stderr,r.stdmeta);
+   assert.equal((await h.stdmeta.admit('late').admitted).code,'CLOSED');
+  }
+  assert.deepEqual(seen,[['o','o'],['é','err','é','err']]);assert.deepEqual(flushes,[2,2]);
   assert.throws(()=>new Host(endpoints[0],endpoints[1],endpoints[0]),TypeError);
   assert.throws(()=>new Host(endpoints[0],endpoints[1],{}),TypeError);
+ });
+ test(name+' fallback failure and timeout are shared and never reroute to stdout',{timeout:3000},async()=>{
+  for(const phase of ['write','flush','timeout']){
+   const entered=gate(),release=gate(),out=[];let flushes=0;
+   const h=new Host({write:async s=>out.push(s),flush:async()=>{}},
+    {write:async()=>{if(phase==='write')throw Error('write');if(phase==='timeout'){entered.open();await release.promise;}},
+     flush:async()=>{flushes++;if(phase==='flush')throw Error('flush');}},null,[1,16,2,16]);
+   h.stdout.tryAdmitImmediate('out');h.stdmeta.tryAdmitImmediate('meta');
+   const p=h.shutdown(0,phase==='timeout'?150:2000);
+   try{
+    if(phase==='timeout')await entered.promise;
+    const r=await p;assert.equal(r.exitCode,74);assert.strictEqual(r.stderr,r.stdmeta);
+    assert.equal(r.stdmeta.code,phase==='timeout'?'SHUTDOWN_TIMEOUT':phase==='write'?'SINK_FAILURE':'FLUSH_FAILURE');
+    assert.deepEqual(out,['out']);assert.equal(flushes,phase==='flush'?1:0);
+    if(phase==='timeout'){assert.equal(h.stderr.accounting.acceptedBytes,4);let retired=false;h.quiescence.then(()=>retired=true);await Promise.resolve();assert.equal(retired,false);}
+   }finally{release.open();}
+   await h.quiescence;assert.equal(h.stdmeta.accounting.acceptedBytes,0);
+  }
  });
  test(name+' metadata write and flush failures preserve healthy peers and nonzero exit',{timeout:3000},async()=>{
   for(const intended of [0,9])for(const phase of ['write','flush']){
