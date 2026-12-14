@@ -209,3 +209,36 @@ test('runtime comparison operand is not a new binder or a general expression',()
     assert.throws(()=>compileProgramV2(src),/error:/i,arms);
   }
 });
+
+test('file-scope variant Pattern constants and membership execute without runtime descriptors',async()=>{
+  const p='Pattern @SP = on Some; Pattern @NP = on None; Pattern @ST = is Some; Pattern @NT = is None; ';
+  const src=(decl,arms)=>decl+' fnc pick(Option<int> x): int {return match<int> x over '+arms+' end;} pub fnc some_case(int n):int{return pick(Option.some(n));} pub fnc none_case():int{return pick(Option.none());}';
+  for(const [decl,arms,w1,w2] of [
+    [p,'SP -> 1; NP -> 0;',1n,0n],
+    [p,'ST -> 1, NT -> 0',1n,0n],
+    [p,'on SP -> 1, on NP -> 0',1n,0n],
+    [p,'is Some -> 1, is None -> 0',1n,0n],
+    [p,'on Some -> 1, on None -> 0',1n,0n],
+    [p,'in [SP, NP] -> 1',1n,1n],
+    [p,'is in [ST, NT] -> 1',1n,1n],
+    [p+'const Pattern[] Both = [SP, NP];','in Both -> 1',1n,1n],
+    [p+'const Pattern[] Both = [ST, NT];','is in Both -> 1',1n,1n],
+    [p,'in [SP, NT] -> 1',1n,1n],
+    [p,'Some.(42 -> @v) -> v, SP -> 1, NP -> 0',null,0n]
+  ]){
+    const ns=await load(src(decl,arms));
+    for(const n of [-9223372036854775808n,-1n,0n,42n,9223372036854775807n])
+      assert.equal(ns.some_case(n),w1===null?(n===42n?42n:1n):w1,arms);
+    assert.equal(ns.none_case(),w2,arms);
+  }
+});
+test('variant Pattern constants reject overlap, incompatible domain and runtime escape',()=>{
+  const p='Pattern @SP = on Some; Pattern @NP = on None; Pattern @ST = is Some; Pattern @NT = is None; ';
+  const src=(decl,arms)=>decl+' fnc pick(Option<int> x): int {return match<int> x over '+arms+' end;} pub fnc main():int{return pick(Option.some(42));}';
+  for(const [decl,arms] of [
+    [p,'ST -> 1, SP -> 0, NP -> 0'],[p,'is in [ST,NP] -> 1'],
+    [p,'SP -> 1'],[p,'SP -> 1, on _ -> 0'],[p,'Missing -> 1, NP -> 0'],
+    [p,'is ST -> 1, NP -> 0'],[p,'in [SP,ST,NP] -> 1'],[p,'SP -> SP, NP -> 0'],
+    ['const Pattern P = on Ok;','P -> 1, on Err -> 0']
+  ])assert.throws(()=>compileProgramV2(src(decl,arms)),/error:/i,arms);
+});
