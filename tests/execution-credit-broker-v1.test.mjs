@@ -65,3 +65,56 @@ test('all single-owner admission and retirement orderings',()=>{
   assert.equal(admission,96);assert.equal(retirement,6);
   console.log('WASM_HOST_CREDIT_PASS cases=376 admission_orders=96 retirement_orders=6');
 });
+
+// This backend-native host regression is identical in JavaScript and Wasm.
+// Independent small-state oracle: a logical cancellation never removes a live
+// reservation, and only physical retirement moves a receipt into stale history.
+test('bounded mixed-lane traces preserve physical credit and epoch fencing',()=>{
+  const ops=9, depth=5;
+  let traces=0, transitions=0;
+  for(const capacity of [1,2])for(let code=0;code<ops**depth;code++){
+    const b=new B(capacity,2n);
+    const live=new Map(), epochs=[0,0];
+    const receipts=[null,null], stale=[];
+    const ls=[L.Shared,L.Control];
+    let pending=false, digits=code;
+    for(let step=0;step<depth;step++){
+      const op=digits%ops;digits=Math.floor(digits/ops);
+      const context=`cap=${capacity} trace=${code} step=${step} op=${op}`;
+      if(op<2){
+        const allowed=!live.has(op)&&epochs[op]<2&&live.size<capacity&&
+          !(op===0&&pending&&live.size+1===capacity);
+        const got=b.tryAcquire(ls[op]);
+        assert.equal(got.status,allowed?S.Ok:S.Denied,context);
+        if(allowed){
+          epochs[op]++;
+          assert.equal(got.lease.epoch,BigInt(epochs[op]),context);
+          assert.equal(got.lease.lane,ls[op],context);
+          receipts[op]=got.lease;live.set(op,'running');
+        }else assert.equal(got.lease,null,context);
+      }else if(op===2){
+        const allowed=live.get(0)==='running';
+        assert.equal(b.cancel(receipts[0]),allowed?S.Ok:S.Denied,context);
+        if(allowed)live.set(0,'cancelling');
+      }else if(op===3){
+        assert.equal(b.retire(receipts[0],false),S.Denied,context);
+      }else if(op===4||op===5){
+        const lane=op-4, allowed=live.has(lane);
+        assert.equal(b.retire(receipts[lane],true),allowed?S.Ok:S.Denied,context);
+        if(allowed){stale.push(receipts[lane]);live.delete(lane);}
+      }else if(op===6||op===7){
+        pending=op===6;
+        assert.equal(b.setControlPending(pending),S.Ok,context);
+      }else{
+        const receipt=stale[0]??Object.freeze({lane:L.Shared,epoch:1n});
+        assert.equal(b.cancel(receipt),S.Denied,context);
+        assert.equal(b.retire(receipt,true),S.Denied,context);
+      }
+      assert.deepEqual(b.snapshot(),{used:live.size,capacity,controlPending:pending},context);
+      transitions++;
+    }
+    traces++;
+  }
+  assert.equal(traces,118098);
+  assert.equal(transitions,590490);
+});
