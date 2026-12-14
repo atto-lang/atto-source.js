@@ -115,3 +115,18 @@ test('Pair key collisions and unsupported whole-value or mutable paths fail clos
   assert.throws(()=>compileProgramV2(pairSource('const x := 2; const y = a : = 4;','f(:y,:x)')));
   assert.throws(()=>compileProgramV2(pairSource('const x := 2; let y = a := 4;','f(:y,:x)')));
 });
+
+test('Pair.of uses the decoded static string key, not the storage name',async()=>{
+  for(const body of [
+    'const x := 2; const y = Pair.of("a",4);',
+    'const x := 2; val y = Pair.of("a",2+2);',
+    'const x := 2; const y = Pair.of("\\u0061",4); const z = y;',
+  ])assert.equal(await execute(pairSource(body,body.includes('const z')?'f(:z,:x)':'f(:y,:x)')),42n);
+  for(const [body,diag] of [
+    ['const x := 2; const y = Pair.of("bad-name",4);',/invalid or reserved Pair binding\/key/],
+    ['const x := 2; const y = Pair.of("",4);',/invalid or reserved Pair binding\/key/],
+    ['const x := 2; const y = Pair.of("z",4);',/unknown named argument z/],
+    ['const x := 2; val string key = "a"; val y = Pair.of(key,4);',/statically proved string key/],
+    ['const x := 2; val Pair = 7; val y = Pair.of("a",4);',/immutable unshadowed root Pair binding/],
+  ])assert.throws(()=>compileProgramV2(pairSource(body,'f(:y,:x)')),diag,body);
+});
