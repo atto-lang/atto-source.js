@@ -1,3 +1,5 @@
+import {normalizeSelectFailure} from './select-failure.mjs';
+
 const SUBSCRIPTIONS = new WeakMap();
 
 const I64_MIN=-(1n<<63n);
@@ -89,7 +91,7 @@ export class SelectableI64Future {
   }
 
   fail(error){
-    const e=error instanceof Error?error:new Error(String(error));
+    const e=normalizeSelectFailure(error);
     return this.#complete('failed',0n,e);
   }
 
@@ -119,7 +121,7 @@ export class SelectableI64Future {
     this.#status=status;this.#value=value;this.#error=error;
     let first=null;
     for(const [notify,sub] of notices){
-      try{notify(sub);}catch(e){first??=e instanceof Error?e:new Error(String(e));}
+      try{notify(sub);}catch(e){first??=normalizeSelectFailure(e);}
     }
     this.#notificationFailure??=first;
     return true;
