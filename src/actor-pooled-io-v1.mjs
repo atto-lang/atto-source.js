@@ -1,6 +1,14 @@
 // Trusted serialized host pool. Operations and callbacks must stop accessing
 // the buffer before settling; no retained aliases or transfer are permitted.
 // This bounds preallocated payload storage, not JS object/Promise allocations.
+// Capture the intrinsics used for storage validation and scrub. A lease's
+// public view must never be the internal view returned to the free list.
+const TypedArrayPrototype=Object.getPrototypeOf(Uint8Array.prototype);
+const byteLength=Object.getOwnPropertyDescriptor(TypedArrayPrototype,'byteLength').get;
+const backingBuffer=Object.getOwnPropertyDescriptor(TypedArrayPrototype,'buffer').get;
+const fill=Uint8Array.prototype.fill;
+const apply=Reflect.apply;
+const U8=Uint8Array;
 export class IoBufferPool {
   #free; #capacity; #extent; #quarantined=0; #closed=false; #released=false;
   #retirementLedger; #mixedLedgers=false;
@@ -31,16 +39,18 @@ export class IoBufferPool {
   #release(buffer){
     // A detached buffer cannot safely be reissued. Quarantine it instead of
     // allocating a replacement or claiming the original capacity is available.
-    if(buffer.byteLength!==this.#extent){this.#quarantined++;return;}
-    buffer.fill(0);this.#free.push(buffer);
+    if(apply(byteLength,buffer,[])!==this.#extent){this.#quarantined++;return;}
+    apply(fill,buffer,[0]);this.#free.push(buffer);
   }
   launch(ledger,handler,operation){
     if(typeof operation!=='function')throw new TypeError('operation');
     if(this.#closed)throw new Error('pool closed');
     if(!this.#free.length)throw new Error('pool full');
-    let buffer=this.#free.pop();let ticket;
-    try{ticket=ledger.launchIo(handler,this.#extent);}
-    catch(error){this.#release(buffer);throw error;}
+    let storage=this.#free.pop(),buffer,ticket;
+    try{
+      buffer=new U8(apply(backingBuffer,storage,[]));
+      ticket=ledger.launchIo(handler,this.#extent);
+    }catch(error){this.#release(storage);throw error;}
     // Bind only after successful admission. Mixed ownership is sticky; do not
     // retain a growing set of past ledgers or rebind after a mixed use.
     if(!this.#mixedLedgers){
@@ -61,7 +71,7 @@ export class IoBufferPool {
       try{return await callback(buffer,outcome);}
       finally{
         // Physical slot becomes available before logical credit is refunded.
-        this.#release(buffer);buffer=undefined;outcome=undefined;ledger.finishHandler(ticket);stage='settled';
+        this.#release(storage);storage=undefined;buffer=undefined;outcome=undefined;ledger.finishHandler(ticket);stage='settled';
       }
     }});
   }
