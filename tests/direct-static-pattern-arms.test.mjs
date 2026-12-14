@@ -106,3 +106,36 @@ test('finite matcher admits exactly 64 full-width alternatives and rejects 65',a
   for(const x of [-1n,62n,4294967296n]) assert.equal((await load(fn(values,x))).main(),17n,String(x));
   for(const xs of [[...values,62n],[...values.slice(0,-1),0n]]) assert.throws(()=>compileProgramV2(fn(xs,0n)),/error:/i);
 });
+
+test('explicit unary ADT capture and discard preserve checked IR and execute ESM',async()=>{
+  for(const [type,ctor,oldArms,newArms] of [
+    ['Option<int>','Option.some(42)','Some(n) -> n, None -> 0','Some.(-> n) -> n, None -> 0'],
+    ['Option<int>','Option.some(42)','Some(n) -> n, None -> 0','Some as n -> n, None -> 0'],
+    ['Option<int>','Option.some(42)','Some(_) -> 42, None -> 0','Some.(_) -> 42, None -> 0'],
+    ['Result<int,int>','Result.err(42)','Ok(n) -> n, Err(e) -> e','Ok.(-> n) -> n, Err as e -> e']
+  ]){
+    const src=arms=>'fnc pick('+type+' x): int { return match<int> x over '+arms+' end; } pub fnc main(): int { return pick('+ctor+'); }';
+    assert.deepEqual(compileToProgramIRV2(src(newArms)),compileToProgramIRV2(src(oldArms)));
+    assert.equal((await load(src(newArms))).main(),42n);
+  }
+});
+test('local scalar const sigil preserves checked IR and real ESM',async()=>{
+  for(const [short,full] of [
+    ['int @x = 42;','const int x = 42;'],
+    ['@x = 42;','const x = 42;'],
+    ['@x = answer();','const x = answer();']
+  ]){
+    const src=decl=>'fnc answer(): int {return 42;} pub fnc main(): int { '+decl+' return x; }';
+    assert.deepEqual(compileToProgramIRV2(src(short)),compileToProgramIRV2(src(full)),short);
+    assert.equal((await load(src(short))).main(),42n,short);
+  }
+});
+test('unsupported explicit captures and const sigil contexts cannot emit',()=>{
+  for(const p of ['Some.(n)','Some.(42 -> n)','Some.(-> mut n)','Some.(-> @n)','Some.(Ok.(-> n))','Some as mut n','None.(-> n)']){
+    const src='fnc pick(Option<int> x): int { return match<int> x over '+p+' -> n, None -> 0 end; } pub fnc main(): int { return pick(Option.some(42)); }';
+    assert.throws(()=>compileProgramV2(src),/error:/i,p);
+  }
+  for(const body of ['@x = 1; set x = 42; return x;','@x = 42; return @x;','const @x = 42; return x;','let @x = 42; return x;','int @x; return 42;','@x = 1; const x = 42; return x;']){
+    assert.throws(()=>compileProgramV2('pub fnc main(): int { '+body+' }'),/error:/i,body);
+  }
+});
