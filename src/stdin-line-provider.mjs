@@ -1,6 +1,8 @@
 // Trusted descriptor-local UTF-8/LF framing. No guest authority or carrier blocking.
 // The source must yield bounded Uint8Array chunks. Only one demand is accepted;
 // one partially consumed chunk and one bounded record are retained.
+const typedArrayLength=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype),"length").get;
+const typedArrayTag=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype),Symbol.toStringTag).get;
 export class StdinFrameError extends Error {
   constructor(code) { super(code); this.code=code; }
 }
@@ -53,10 +55,16 @@ export class StdinLineProvider {
           this.#eof=true;
           return this.#used?this.#record(false):null;
         }
-        if(!(next.value instanceof Uint8Array)||next.value.length>this.#chunkLimit)
-          throw new StdinFrameError("CHUNK_QUOTA_OR_TYPE");
-        // Snapshot only the bounded chunk; no retained oversized backing store.
-        this.#chunk=new Uint8Array(next.value);
+        // Read the iterator result once and check the intrinsic length, not an
+        // overridable property. Allocate the checked size even if a shared
+        // backing buffer grows concurrently; set then fails closed if necessary.
+        const chunk=next.value;
+        if(!(chunk instanceof Uint8Array)||typedArrayTag.call(chunk)!=="Uint8Array")throw new StdinFrameError("CHUNK_QUOTA_OR_TYPE");
+        const length=typedArrayLength.call(chunk);
+        if(length>this.#chunkLimit)throw new StdinFrameError("CHUNK_QUOTA_OR_TYPE");
+        const snapshot=new Uint8Array(length);
+        snapshot.set(chunk);
+        this.#chunk=snapshot;
       }
     } catch (error) {
       this.#buf.fill(0);this.#used=0;this.#chunk=null;this.#offset=0;
