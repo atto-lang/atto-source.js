@@ -1,3 +1,5 @@
+import {normalizeSelectFailure} from './select-failure.mjs';
+
 const MAX_CHANNEL_CAPACITY = 1_048_576;
 const MAX_WAITER_LIMIT = 4096;
 const I64_MIN = -(1n << 63n);
@@ -126,7 +128,7 @@ class NotificationBatch {
           callback(subscription);
       } catch (error) {
         firstFailure ??=
-          error instanceof Error ? error : new Error(String(error));
+          normalizeSelectFailure(error);
       }
     }
     this.#count=0;
@@ -346,7 +348,7 @@ export class SelectableI64Channel {
 
   _recordNotificationFailure(error) {
     this.#notificationFailure ??=
-      error instanceof Error ? error : new Error(String(error));
+      normalizeSelectFailure(error);
   }
 
   #subscribe(kind,notify) {
