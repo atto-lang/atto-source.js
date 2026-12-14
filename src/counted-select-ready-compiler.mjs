@@ -14,7 +14,7 @@ function countFold(op,a,b){
   return {nodes,value,bad:value<MIN||value>MAX};
 }
 class Parser {
-  constructor(source){this.ts=tokenizeCountedProfileSource(source);this.i=0;this.slots=new Map();this.next=0;this.budget=4096;this.depth=0;this.counted=0;this.activeBatch=null;this.pureCondition=false;}
+  constructor(source){this.ts=tokenizeCountedProfileSource(source);this.i=0;this.slots=new Map();this.next=0;this.budget=4096;this.depth=0;this.depthLimit=64;this.counted=0;this.activeBatch=null;this.pureCondition=false;}
   peek(){return this.ts[this.i];}
   fail(msg){const t=this.peek();throw new Error('E_COUNTED_READY_PROFILE: '+msg+' at '+t.line+':'+t.col);}
   eat(v){if(['id','sym'].includes(this.peek().kind)&&this.peek().value===v){this.i++;return true;}return false;}
@@ -29,7 +29,7 @@ class Parser {
     this.fail('unsupported lexical type');}
   check(v,t){if(v.type!==t)this.fail('expected '+t+' expression');return v.code;}
   expression(min=0,projector=null){
-    if(--this.budget<0||++this.depth>64)this.fail('expression budget exceeded');
+    if(--this.budget<0||++this.depth>this.depthLimit)this.fail('expression budget exceeded');
     try{
       let lhs=this.primary(projector);
       const prec={or:1,and:2,'==':3,'!=':3,'<':4,'>':4,'<=':4,'>=':4,'+':5,'-':5,'*':6};
@@ -93,9 +93,15 @@ class Parser {
   }
   // Bounded caller-snapshotted scalar count; one outstanding tracked batch.
   // No external producer, arbitrary effect, or handle escape.
+  // Scalar grammar cannot recurse into select: one bounded inner scope.
+  countedScalar(binding){
+    const limit=this.depthLimit;
+    this.depthLimit=Math.min(128,this.depth+64);
+    try{return this.expression(0,binding);}finally{this.depthLimit=limit;}
+  }
   countedSelect(direct){
     if(this.activeBatch)this.fail('await outstanding counted batch first');
-    this.need('(');const countExpr=this.expression(0,'@count'),count=this.check(countExpr,'int');this.need(')');
+    this.need('(');const countExpr=this.countedScalar('@count'),count=this.check(countExpr,'int');this.need(')');
     if(countExpr.nodes>64||countExpr.fold?.bad)this.fail('SelectCountInvalid: count expression budget or overflow');
     const literal=countExpr.fold?.value??null;
     if(literal!==null&&(literal<0n||literal>16n))this.fail('SelectCountInvalid');
@@ -109,7 +115,7 @@ class Parser {
       if(kind==='future')futures.add(s);
       this.need(':');this.need('int');const binding=this.name();
       this.need('->');this.need('{');this.need('return');
-      const projection=this.expression(0,binding);if(projection.nodes>64)this.fail('counted projection budget');
+      const projection=this.countedScalar(binding);if(projection.nodes>64)this.fail('counted projection budget');
       projects.push('(_x)=>'+this.check(projection,'int'));
       this.need(';');this.need('}');cases.push(s.slot);
     }
