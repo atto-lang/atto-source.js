@@ -104,3 +104,30 @@ test('async continuation retains credit until callback exits, even on rejection'
   need(f.executing===0&&f.retirementReady,'finally did not release debt');
   need(!await f.tryInvoke(ticket,()=>{throw Error('stale callback ran');}),'stale callback admitted');
 });
+
+test('external physical credit shares quota with claims and fences generation',()=>{
+  for(let round=0;round<4096;round++){
+    const fence=new Fence({generation:7,maxTickets:2});
+    need(fence.tryRetainExternal(6)===null,'stale external admission');
+    const ticket=fence.register(7), external=fence.tryRetainExternal(7);
+    need(external!==null&&external.active&&external.generation===7,'external admission');
+    need(fence.pendingTickets===1&&fence.executing===1,'combined quota');
+    need(fence.tryRetainExternal(7)===null,'over capacity');
+    const claimed=fence.tryClaim(ticket);
+    need(claimed!==null&&fence.executing===2&&fence.pendingTickets===0,'claim preserves quota');
+    need(!fence.advance(7),'generation cannot advance during physical I/O');
+    need(claimed.close()&&!claimed.close(),'claim release exactly once');
+    if(round%2===0){
+      need(fence.close()&&!fence.retirementReady,'STOP retains external debt');
+      need(fence.tryRetainExternal(7)===null,'closed external admission');
+      need(external.close()&&!external.close()&&fence.retirementReady,'physical STOP retirement');
+    }else{
+      need(external.close()&&!external.close(),'external release exactly once');
+      need(fence.advance(7)&&fence.generation===8,'advance after quiescence');
+      need(fence.tryRetainExternal(7)===null,'stale generation after rollover');
+      need(fence.tryClaim(ticket)===null,'old ticket cannot revive');
+      need(fence.close()&&fence.retirementReady,'final retirement');
+    }
+  }
+  console.log('JS_EXTERNAL_CREDIT_PASS rounds=4096');
+});
