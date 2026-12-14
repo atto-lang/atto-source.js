@@ -291,3 +291,35 @@ test('overlap is checked after nominal family specialization',async()=>{
     ['result','is in [OT,SP] -> 1, EP -> 0']
   ])assert.throws(()=>compileProgramV2(make(domain,arms)),/error:/i,arms);
 });
+
+test('automatic core Pattern names remain compile-time and specialize by subject family',async()=>{
+  const make=(domain,arms,decl='')=>decl+' fnc pick('+(domain==='option'?'Option<int>':'Result<int,int>')+' x): int {return match<int> x over '+arms+' end;} pub fnc positive(int n):int{return pick('+(domain==='option'?'Option.some(n)':'Result.ok(n)')+');} pub fnc negative(int n):int{return pick('+(domain==='option'?'Option.none()':'Result.err(n)')+');}';
+  for(const [domain,a,b,x,y] of [['option','SomePattern','NonePattern','OkPattern','ErrPattern'],['result','OkPattern','ErrPattern','SomePattern','NonePattern']]){
+    const cases=[
+      [a+' -> 1; '+b+' -> 0;',''],
+      ['on '+a+' -> 1, on '+b+' -> 0',''],
+      [a.replace('Pattern','Type')+' -> 1, '+b.replace('Pattern','Type')+' -> 0',''],
+      ['in ['+a+','+x+'] -> 1, in ['+b+','+x+'] -> 0',''],
+      ['is in ['+a.replace('Pattern','Type')+','+x.replace('Pattern','Type')+'] -> 1, is in ['+b.replace('Pattern','Type')+','+y.replace('Pattern','Type')+'] -> 0',''],
+      ['in Present -> 1, in Absent -> 0','const Pattern[] Present = [SomePattern, OkPattern]; const Pattern[] Absent = [NonePattern, ErrPattern];']
+    ];
+    for(const [arms,decl] of cases){
+      const ns=await load(make(domain,arms,decl));
+      for(const n of [-9223372036854775808n,-1n,0n,42n,9223372036854775807n]){
+        assert.equal(ns.positive(n),1n,arms);assert.equal(ns.negative(n),0n,arms);
+      }
+    }
+  }
+  const shadow=await load(make('option','SomePattern -> 0, NonePattern -> 1','Pattern @SomePattern = on None; Pattern @NonePattern = on Some;'));
+  assert.equal(shadow.positive(42n),1n);assert.equal(shadow.negative(42n),0n);
+  const ordinary=await load('pub fnc main(int SomePattern):int{return SomePattern;}');
+  assert.equal(ordinary.main(42n),42n);
+  for(const src of [
+    make('option','SomePattern -> 1, SomeType -> 2, NonePattern -> 0'),
+    make('option','is in [SomeType,NonePattern] -> 1'),
+    make('option','SomePattern -> 1'),
+    make('option','OkPattern -> 1, ErrPattern -> 0'),
+    make('option','SomePattern -> SomePattern, NonePattern -> 0'),
+    'fnc pick(Option<int> x,int SomePattern):int{return match<int> x over SomePattern -> 1, NonePattern -> 0 end;} pub fnc main():int{return pick(Option.some(42),0);}'
+  ])assert.throws(()=>compileProgramV2(src),/error:/i,src);
+});
