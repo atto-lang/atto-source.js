@@ -1236,15 +1236,29 @@ class Parser {
         const pairBinding=this.tokens[this.i]?.kind==='id'&&pairSep(this.i+1);
         const pairLiteral=this.tokens[this.i]?.kind==='id'&&this.tokens[this.i+1]?.kind==='sym'&&
           this.tokens[this.i+1]?.value==='='&&this.tokens[this.i+2]?.kind==='id'&&pairSep(this.i+3);
-        if(!implicitConst&&!constMut&&!readOnlyLet&&(pairBinding||pairLiteral)){
+        const pairFactory=this.tokens[this.i]?.kind==='id'&&
+          this.tokens[this.i+1]?.kind==='sym'&&this.tokens[this.i+1]?.value==='='&&
+          this.tokens[this.i+2]?.kind==='id'&&this.tokens[this.i+2]?.value==='Pair'&&
+          this.tokens[this.i+3]?.kind==='sym'&&this.tokens[this.i+3]?.value==='.'&&
+          this.tokens[this.i+4]?.kind==='id'&&this.tokens[this.i+4]?.value==='of'&&
+          this.tokens[this.i+5]?.kind==='sym'&&this.tokens[this.i+5]?.value==='(';
+        if(!implicitConst&&!constMut&&!readOnlyLet&&(pairBinding||pairLiteral||pairFactory)){
           const name=this.name();
           let key=name;
           if(pairLiteral){this.expect('=');key=this.name();}
+          if(pairFactory){
+            this.expect('=');this.expect('Pair');this.expect('.');this.expect('of');this.expect('(');
+            const token=this.peek();
+            if(token.kind!=='localString')
+              fail('E_PAIR_PUN_KEY: Pair.of requires a statically proved string key in this profile',token);
+            key=token.literal;this.i++;this.expect(',');
+          }
           if(name==='Pair'||GENERATOR_RESERVED.has(name)||CLASS_METHOD_RESERVED.has(name)||isProtectedPreludeIdentity(name)||
              GENERATOR_RESERVED.has(key)||CLASS_METHOD_RESERVED.has(key)||!isIdentifier(key))
             fail('E_PAIR_PUN_KEY: invalid or reserved Pair binding/key',this.peek());
-          this.expect(':');this.expect('=');
+          if(!pairFactory){this.expect(':');this.expect('=');}
           const init=this.expression();
+          if(pairFactory)this.expect(')');
           this.expect(';');
           if(isConst&&init.kind!=='int')
             fail('E_PAIR_PUN_CONST: this slice requires a literal int const payload');
@@ -3098,7 +3112,7 @@ function resolveProgram(parsed, indexLocals) {
           'trapResult','trapOptionResult','trapBoolResult'];
         if(local===undefined&&index<0)fail('unresolved identifier '+name);
         if(type==='pairScalar'){
-          if(!local||local.payloadType!=='int'||typeof local.key!=='string')
+          if(!local||local.payloadType!=='int'||typeof local.key!=='string'||!isIdentifier(local.key))
             fail('E_PAIR_PUN_KEY: unproved Pair key or payload type');
           labelName=local.key;
           payload={kind:'capture',slot:local.slot};
