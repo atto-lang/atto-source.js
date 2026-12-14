@@ -107,5 +107,49 @@ for(const path of process.argv.slice(2)){
   assert.equal(calls,1);assert.deepEqual(await g.revoke(),{ok:true});
  }
  console.log("PASS held stream selection: staged record and terminal outcomes remain unconsumed until commit",path);
+
+ // Real independent descriptors: the losing reservation may retire either
+ // before or after its pending provider callback. No synthetic scheduler.
+ for(const retireFirst of [false,true])for(const outcome of ["record","eof","failure","invalid"]){
+  const started=defer(),finish=defer();let calls=0;
+  const winner=new G({async *[Symbol.asyncIterator](){yield Buffer.from("winner\n");}},8,16);
+  const loser=new G({[Symbol.asyncIterator](){return this;},async next(){
+   calls++;started.resolve();await finish.promise;
+   if(outcome==="failure")throw Error("transport");
+   return outcome==="eof"?{done:true}:{done:false,value:outcome==="invalid"?Buffer.from([255,10]):Buffer.from("x\n")};
+  },async return(){return {done:true};}},8,16);
+  const wl=winner.open().token,ll=loser.open().token;
+  const w=winner.reserveNext(wl),old=loser.reserveNext(ll);assert(w.ok&&old.ok);
+  await started.promise;
+  assert(!winner.retire(old.token)&&!loser.abandon(w.token));
+  assert.equal(winner.dispatch(old.token).state,"stale");
+  assert(winner.retire(w.token)&&await w.wake);
+  assert.deepEqual(await winner.dispatch(w.token).result,{ok:true,value:"winner"});
+  assert(loser.abandon(old.token));assert.equal(await old.wake,false);
+  assert.equal(loser.dispatch(old.token).state,"stale");
+  assert.equal(loser.reserveNext(ll).code,"READ_BUSY");
+  if(retireFirst)assert(loser.retire(old.token));
+  else{finish.resolve();await turn();assert.equal(loser.reserveNext(ll).code,"READ_BUSY");assert(loser.retire(old.token));}
+  const next=loser.reserveNext(ll);assert(next.ok&&next.token!==old.token);
+  if(retireFirst){await turn();assert.equal(calls,1);finish.resolve();}
+  assert.equal(loser.wakeToken,null);assert.equal(loser.dispatch(next.token).state,"waiting");
+  assert(!loser.retire(old.token)&&!loser.abandon(old.token));
+  assert(loser.retire(next.token)&&await next.wake);
+  assert.deepEqual(await loser.dispatch(next.token).result,outcome==="record"?{ok:true,value:"x"}:outcome==="eof"?{ok:true,value:null}:{ok:false,code:"SOURCE_FAILURE"});
+  assert.equal(loser.dispatch(next.token).state,"stale");assert.equal(calls,1);
+  assert.deepEqual(await winner.revoke(),{ok:true});assert.deepEqual(await loser.revoke(),{ok:true});
+ }
+ for(const carrierFirst of [false,true]){
+  const started=defer(),finish=defer();let closed=0,settled=false;
+  const g=new G({[Symbol.asyncIterator](){return this;},async next(){started.resolve();await finish.promise;return {done:false,value:Buffer.from("late\n")};},async return(){closed++;return {done:true};}},8,8);
+  const l=g.open().token,op=g.reserveNext(l);await started.promise;
+  const done=g.revoke();done.then(()=>settled=true);assert.equal(await op.wake,false);
+  assert.equal(g.dispatch(op.token).state,"stale");
+  if(carrierFirst){assert(g.retire(op.token));await turn();assert(!settled&&closed===0);}
+  finish.resolve();await turn();
+  if(!carrierFirst){assert(!settled&&closed===1);assert(g.retire(op.token));}
+  assert.deepEqual(await done,{ok:true});assert.equal(closed,1);assert.equal(g.open().code,"REVOKED");
+ }
+ console.log("PASS held select: eight loser outcome/order cases and two revoke retirement orders",path);
  console.log("PASS stream gate: per-demand tokens, successor replay, dual retirement, dispatch-close microtask",path);
 }
