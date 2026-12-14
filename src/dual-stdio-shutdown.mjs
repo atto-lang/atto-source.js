@@ -30,6 +30,7 @@ export class DualStdioShutdown {
       return this.#logical.promise;
     }
     this.#started={intended,timeoutMs};
+    const deadline=performance.now()+timeoutMs;
     const queues=[this.#out,this.#err],outcomes=[null,null];
     // Seal both synchronously, before any flush invocation or await.
     const closes=queues.map(q=>q.seal());
@@ -43,19 +44,29 @@ export class DualStdioShutdown {
         this.#logical.resolve(Object.freeze({exitCode:intended!==0?intended:stdout.ok&&stderr.ok?0:74,stdout,stderr}));
       }
     };
-    timer=setTimeout(()=>{
+    const expire=()=>{
       for(let i=0;i<2;i++)if(outcomes[i]===null){
         finish(i,fail('SHUTDOWN_TIMEOUT'));
         queues[i].abort('SHUTDOWN_TIMEOUT');
       }
-    },timeoutMs);
+    };
+    // Timer delivery can lag behind a monotonic deadline. Check it at
+    // each continuation boundary, not merely when its timer callback runs.
+    const expired=()=>{
+      if(performance.now()<deadline)return false;
+      expire();return true;
+    };
+    const onTimer=()=>{
+      if(!expired())timer=setTimeout(onTimer,Math.max(1,Math.ceil(deadline-performance.now())));
+    };
+    timer=setTimeout(onTimer,timeoutMs);
     const work=queues.map(async(q,i)=>{
       try {
         const drained=await closes[i];
-        if(outcomes[i]!==null)return;
+        if(outcomes[i]!==null||expired())return;
         if(!drained.ok){finish(i,drained);return;}
-        try {await this.#flushes[i]();finish(i,ok);}
-        catch {finish(i,fail('FLUSH_FAILURE'));}
+        try {await this.#flushes[i]();if(!expired())finish(i,ok);}
+        catch {if(!expired())finish(i,fail('FLUSH_FAILURE'));}
       } finally {
         await (q.quiescence??q.physicallyDrained);
       }
