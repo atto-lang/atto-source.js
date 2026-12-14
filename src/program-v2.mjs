@@ -3064,7 +3064,8 @@ class Parser {
       const separated=this.eat(',')||(hasOver&&this.eat(';'));
       if(!block&&!separated&&!ended()&&!['on','in','is','default','else'].includes(this.peek().value))
         fail('expected match arm boundary',this.peek());
-      for(const selectedTag of variantTags??[tag])arms.push({tag:selectedTag,bind,value,body,interval,resolvedTypeWildcard,...(payloadConstraint!==null?{payloadConstraint}:{}),...(constCapture?{constCapture:true}:{}),...(guardFalse?{guardFalse:true}:{})});
+      const variantGroup=arms.length;
+      for(const selectedTag of variantTags??[tag])arms.push({tag:selectedTag,bind,value,body,interval,resolvedTypeWildcard,...(variantTags?{variantGroup}:{}),...(payloadConstraint!==null?{payloadConstraint}:{}),...(constCapture?{constCapture:true}:{}),...(guardFalse?{guardFalse:true}:{})});
       if(arms.length>256)fail('match arm limit');
     }
     this.expect(braced?'}':'end');
@@ -3072,12 +3073,16 @@ class Parser {
       const tags=new Set(arms.map(arm=>arm.tag));
       const option=tags.has('Some')||tags.has('None');
       const result=tags.has('Ok')||tags.has('Err');
-      if(option&&result)fail('cannot mix Option and Result variant patterns');
+      // A mixed-family collection is a compile-time disjunction, not a
+      // runtime union of unrelated tag layouts. Defer subject specialization
+      // until the resolver knows the canonical checked scalar ADT type.
+      const mixed=option&&result;
       const required=option?['Some','None']:['Ok','Err'];
-      if(required.some(tag=>!arms.some(a=>a.tag===tag&&a.payloadConstraint===undefined)))
+      if(!mixed&&required.some(tag=>!arms.some(a=>a.tag===tag&&a.payloadConstraint===undefined)))
         fail('non-exhaustive ADT match; expected unconditional '+required.join('/'));
-      return {kind:'adtMatch',adt:option?'option<int>':'result<int,int>',
+      return {kind:'adtMatch',adt:mixed?'mixedVariantPatterns':option?'option<int>':'result<int,int>',
         typed,subject,arms:arms.map(arm=>({tag:arm.tag,bind:arm.bind,body:arm.body,
+          ...(arm.variantGroup!==undefined?{variantGroup:arm.variantGroup}:{}),
           ...(arm.payloadConstraint!==undefined?{payloadConstraint:arm.payloadConstraint}:{}),
           ...(arm.constCapture?{constCapture:true}:{})}))};
     }
@@ -3879,7 +3884,27 @@ function resolveProgram(parsed, indexLocals) {
           fail('ADT match inside method body unsupported in convergence slice');
         const subject=resolve(expr.subject,owner,depth+1,bindings);
         const subjectType=resolvedType(subject,owner);
-        const adt=expr.adt==='result<int,int>'&&subjectType==='trapResult'?'trapResult':expr.adt;
+        let adt=expr.adt==='result<int,int>'&&subjectType==='trapResult'?'trapResult':expr.adt;
+        if(adt==='mixedVariantPatterns'){
+          if(!['option<int>','result<int,int>'].includes(subjectType))
+            fail('mixed variant patterns require a checked Option<int> or Result<int,int> subject');
+          const permitted=subjectType==='option<int>'?['Some','None']:['Ok','Err'];
+          const groups=new Map();
+          for(const [i,a] of expr.arms.entries()){
+            const key=a.variantGroup===undefined?'direct:'+i:'group:'+a.variantGroup;
+            if(!groups.has(key))groups.set(key,[]);
+            groups.get(key).push(a);
+          }
+          const specialized=[];
+          for(const group of groups.values()){
+            const applicable=group.filter(a=>permitted.includes(a.tag));
+            if(!applicable.length)fail('variant pattern arm cannot match the checked subject family');
+            specialized.push(...applicable);
+          }
+          if(permitted.some(tag=>!specialized.some(a=>a.tag===tag&&a.payloadConstraint===undefined)))
+            fail('non-exhaustive specialized ADT match');
+          expr={...expr,adt:subjectType,arms:specialized};adt=subjectType;
+        }
         if(adt==='trapResult'&&expr.arms.some(arm=>arm.tag==='Err'&&arm.bind!==null)&&
            !(subject.kind==='trap'&&subject.operandType==='int'))
           fail('E_ERROR_BINDING: typed Error binding requires a proven scalar trap; mixed returned Err payload is not Error');
