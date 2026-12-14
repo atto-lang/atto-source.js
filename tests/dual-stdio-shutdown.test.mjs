@@ -51,4 +51,19 @@ for(const [name,{DualStdioShutdown:Host}] of modules){
    } finally{release.open();}
   }
  });
+
+ test(name+' delayed timer cannot turn an expired flush into success',{timeout:3000},async()=>{
+  for(const intended of [0,1]){
+   let stdoutCalls=0,stderrCalls=0;
+   const h=new Host({write:async()=>{},flush:async()=>{stdoutCalls++;const end=performance.now()+80;while(performance.now()<end){/* simulate an overdue host callback */}}},
+     {write:async()=>{},flush:async()=>{stderrCalls++;}});
+   const p=h.shutdown(intended,30);
+   const result=await p;
+   assert.deepEqual(result,{exitCode:intended||74,stdout:{ok:false,code:'SHUTDOWN_TIMEOUT'},stderr:{ok:false,code:'SHUTDOWN_TIMEOUT'}});
+   assert.equal(stdoutCalls,1);
+   assert.equal(stderrCalls,0,'must not start a new physical flush after deadline');
+   assert.equal((await h.quiescence).ok,true);
+   assert.strictEqual(await p,result);
+  }
+ });
 }
