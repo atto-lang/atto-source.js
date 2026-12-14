@@ -63,7 +63,7 @@ test('invalid descriptors fail closed without invoking accessors',()=>{
   assert.throws(()=>new Plan(a),/own concrete/);
   assert.throws(()=>new Plan([ch],0));empty(ch);
 });
-test('bounded exhaustive six-step trace differential against independent queue oracle',()=>{
+test('bounded exhaustive five-step immediate and Future trace differential against independent queue oracle',async()=>{
   const depth=5,actions=6,traces=actions**depth;let edges=0;
   for(let trace=0;trace<traces;trace++){
     const l=new Channel(2),r=new Channel(2),p=new Plan([l,r]);
@@ -79,7 +79,12 @@ test('bounded exhaustive six-step trace differential against independent queue o
       }else{
         let winner=q[turn].length?turn:q[1-turn].length?1-turn:null;
         const want=winner===null?null:hit(winner,q[winner].shift());
-        assert.deepEqual(p.trySelect(),want);
+        if(action===4) assert.deepEqual(p.trySelect(),want);
+        else {
+          const invocation=p.select();
+          if(want===null){assert(invocation.cancel());assert.deepEqual(await invocation.future,{kind:'cancelled'});}
+          else {assert.equal(invocation.cancel(),false);assert.deepEqual(await invocation.future,want);}
+        }
         if(winner!==null)turn=1-winner;
       }
       assert.equal(l.size,q[0].length);assert.equal(r.size,q[1].length);assert.equal(p.pending,0);empty(l,r);edges++;
