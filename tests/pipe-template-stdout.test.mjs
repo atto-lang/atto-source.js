@@ -28,7 +28,7 @@ test('typed stdout slice cannot admit dynamic holes, checked providers or oversi
   for(const literal of ['@|${x}|','sql<>@@SQL|SELECT 1SQL|','regex<>@@R|aR|','@@EOF|'+ 'é'.repeat(129)+'EOF|','@@EOF|\u0000EOF|','@@EOF|\u202eEOF|'])
     assert.throws(()=>compileProgramV2(wrap(literal),options),/error:/);
   assert.throws(()=>compileProgramV2(wrap('@|x|')),/E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED/);
-  assert.throws(()=>compileProgramV2('pub fnc main():int { val string x=@|x|; return 42; }',options),/E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED/);
+  assert.throws(()=>compileProgramV2('pub fnc main():int { val int x=@|x|; return 42; }',options),/E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED/);
   assert.throws(()=>compileProgramV2(wrap('@|x|').replace('main()','main(bool stdio)'),options),/E_STDOUT_PROFILE/);
   assert.throws(()=>compileProgramV2(wrap('@|x|')+'\n// oreslang:checked-i64-v1\n',options),/checked-i64-v1/);
 });
@@ -64,4 +64,21 @@ test('close and escaped-close take precedence over dollar-brace opener in compil
   await execute(wrap('@@{|\\${|'),'$');
   await execute(wrap('@@'+ 'x'.repeat(64)+'|payload'+ 'x'.repeat(64)+'|'),'payload');
   assert.throws(()=>compileProgramV2(wrap('@@'+ 'x'.repeat(65)+'|payload'+ 'x'.repeat(65)+'|'),options),/error:/);
+});
+
+test('static typed local templates use ordinary String IR without stdout capability',async()=>{
+  for(const type of ['string','String']){
+    const source='pub fnc main():int { val '+type+' x=@@EOF|α😀 \\| \\${not_code}EOF|; return x == "α😀 | ${not_code}" ? 42 : 17; }';
+    const ir=compileToProgramIRV2(source);
+    const esm=compileProgramV2(source);
+    assert.equal(compileProgramIRV2(JSON.parse(JSON.stringify(ir))),esm);
+    const guest=await import('data:text/javascript;base64,'+Buffer.from(esm).toString('base64'));
+    assert.equal(guest.main(),42n);
+  }
+  for(const literal of ['@|${x}|','@@EOF|'+ 'é'.repeat(129)+'EOF|','sql<>@@SQL|SELECT 1SQL|'])
+    assert.throws(()=>compileProgramV2('pub fnc main():int { val string x='+literal+'; return 42; }'),/error:/);
+  assert.throws(()=>compileProgramV2('pub fnc main():int { val string x=@|a|; stdio.out.write(@|x|); return 42; }'),/error:/);
+  const unequal='pub fnc main():int { val string x=@|a|; return x == "b" ? 17 : 42; }';
+  const guest=await import('data:text/javascript;base64,'+Buffer.from(compileProgramV2(unequal)).toString('base64'));
+  assert.equal(guest.main(),42n);
 });
