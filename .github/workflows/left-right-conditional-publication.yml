@@ -1,0 +1,30 @@
+name: Left-right revision-checked JS worker probe
+on:
+  pull_request:
+    paths:
+      - 'experiments/versioned_left_right_workers_probe.mjs'
+      - '.github/workflows/left-right-conditional-publication.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'experiments/versioned_left_right_workers_probe.mjs'
+      - '.github/workflows/left-right-conditional-publication.yml'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head Node shared-memory probe
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for i in 1 2 3; do timeout 30s node experiments/versioned_left_right_workers_probe.mjs; done
+          git log -1 --format='EXECUTED_HEAD_TREE %H %T'
