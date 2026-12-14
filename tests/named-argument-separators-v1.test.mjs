@@ -61,3 +61,8 @@ test('colon puns reject duplicate, unknown, unbound and non-identifier arguments
   ])assert.throws(()=>compileProgramV2(local(call)),diagnostic,call);
   assert.throws(()=>compileProgramV2(source('f(:a,b:2)')));
 });
+
+test('pun punctuation does not capture quoted Symbol contents',async()=>{
+  const src='fnc f(Symbol x): int { return x == #":" ? 42 : 0; } pub fnc main(): int { return f(#":"); }';
+  assert.equal(await execute(src),42n);
+});
