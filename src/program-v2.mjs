@@ -631,6 +631,18 @@ class Parser {
       do {
         if(args.length>=128)fail('argument limit',this.peek());
         let name=null;
+        // A leading colon at an immediate argument boundary is a name pun.
+        // Parse the ordinary lexical read, not a Record or an extra ABI slot.
+        if(this.peek().kind==='sym'&&this.eat(':')){
+          const token=this.peek(),next=this.tokens[this.i+1];
+          if(token.kind!=='id'||next?.kind!=='sym'||![',',')'].includes(next.value))
+            fail('named argument shorthand requires a single identifier',token);
+          const expr=this.expression();
+          if(expr.kind!=='variable'||expr.name!==token.value)
+            fail('named argument shorthand requires a lexical variable',token);
+          args.push({name:expr.name,expr,pun:true});namedSeen=true;
+          continue;
+        }
         if(this.peek().kind==='id'&&[':', '='].includes(this.tokens[this.i+1]?.value)){
           // Both immediate call-label separators use the same checked slot binder.
           // Equality (==) is not a label. Pair (:=) has no scalar ABI here.
@@ -1215,6 +1227,44 @@ class Parser {
         if(!implicitConst&&!explicitConst&&!readOnlyLet)this.expect('val');
         // Function-scope scalar locals; only typed string let may rebind.
         if(depth!==0)fail('LOCAL_BRANCH_SCOPE_UNSUPPORTED',this.peek());
+        // A restricted immutable Pair<int> local may be scalar-replaced only
+        // when its key is literal and all uses are checked payload puns/aliases.
+        // Keep the nominal identity in scope; never turn a Pair into an int.
+        const pairSep=(i)=>this.tokens[i]?.kind==='sym'&&this.tokens[i]?.value===':'&&
+          this.tokens[i+1]?.kind==='sym'&&this.tokens[i+1]?.value==='='&&
+          this.tokens[i].line===this.tokens[i+1].line&&this.tokens[i].col+1===this.tokens[i+1].col;
+        const pairBinding=this.tokens[this.i]?.kind==='id'&&pairSep(this.i+1);
+        const pairLiteral=this.tokens[this.i]?.kind==='id'&&this.tokens[this.i+1]?.kind==='sym'&&
+          this.tokens[this.i+1]?.value==='='&&this.tokens[this.i+2]?.kind==='id'&&pairSep(this.i+3);
+        const pairFactory=this.tokens[this.i]?.kind==='id'&&
+          this.tokens[this.i+1]?.kind==='sym'&&this.tokens[this.i+1]?.value==='='&&
+          this.tokens[this.i+2]?.kind==='id'&&this.tokens[this.i+2]?.value==='Pair'&&
+          this.tokens[this.i+3]?.kind==='sym'&&this.tokens[this.i+3]?.value==='.'&&
+          this.tokens[this.i+4]?.kind==='id'&&this.tokens[this.i+4]?.value==='of'&&
+          this.tokens[this.i+5]?.kind==='sym'&&this.tokens[this.i+5]?.value==='(';
+        if(!implicitConst&&!constMut&&!readOnlyLet&&(pairBinding||pairLiteral||pairFactory)){
+          const name=this.name();
+          let key=name;
+          if(pairLiteral){this.expect('=');key=this.name();}
+          if(pairFactory){
+            this.expect('=');this.expect('Pair');this.expect('.');this.expect('of');this.expect('(');
+            const token=this.peek();
+            if(token.kind!=='localString')
+              fail('E_PAIR_PUN_KEY: Pair.of requires a statically proved string key in this profile',token);
+            key=token.literal;this.i++;this.expect(',');
+          }
+          if(name==='Pair'||GENERATOR_RESERVED.has(name)||CLASS_METHOD_RESERVED.has(name)||isProtectedPreludeIdentity(name)||
+             GENERATOR_RESERVED.has(key)||CLASS_METHOD_RESERVED.has(key)||!isIdentifier(key))
+            fail('E_PAIR_PUN_KEY: invalid or reserved Pair binding/key',this.peek());
+          if(!pairFactory){this.expect(':');this.expect('=');}
+          const init=this.expression();
+          if(pairFactory)this.expect(')');
+          this.expect(';');
+          if(isConst&&init.kind!=='int')
+            fail('E_PAIR_PUN_CONST: this slice requires a literal int const payload');
+          statements.push({kind:'localPair',name,key,init,constPair:isConst});
+          continue;
+        }
         // Bounded immutable root Product: eager scalar replacement only.
         // No general materialized Product ABI is introduced.
         const head=this.tokens.slice(this.i,this.i+7);
@@ -1276,7 +1326,7 @@ class Parser {
           if(localType==='inferredTrap')localType='inferredInt';
           else if(!['int','bool','string'].includes(localType))fail('ordinary const requires bounded int, bool or string in this profile',this.peek());
         }
-        statements.push({kind:'local',name,init,localType:isConst&&directional?'constInt':directional&&localType==='inferredTrap'?'directionalInferred':localType,writable:readOnlyLet&&localType==='string',taskWritable:readOnlyLet&&localType==='int',lexicalLet:readOnlyLet&&!directional&&localType==='int',bindingTransfer:transfer});
+        statements.push({kind:'local',name,init,immutablePairAlias:!implicitConst&&!constMut&&!readOnlyLet&&!directional&&!transfer&&localType==='inferredInt',constPairAlias:isConst,localType:isConst&&directional?'constInt':directional&&localType==='inferredTrap'?'directionalInferred':localType,writable:readOnlyLet&&localType==='string',taskWritable:readOnlyLet&&localType==='int',lexicalLet:readOnlyLet&&!directional&&localType==='int',bindingTransfer:transfer});
       } else if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='){
         const name=this.name();this.expect('=');
         const init=this.expression();this.expect(';');
@@ -1490,13 +1540,17 @@ class Parser {
           fail('E_SCALAR_SET_SCOPE: branch assignment requires a single-target scalar join');
         result={kind:'local',name:stmt.name,init:stmt.init,localType:'int',lexicalLet:true,scalarSet:true,body:result};
       }
+      else if(stmt.kind==='localPair'){
+        if(result===null)fail('RETURN_EXPLICIT_REQUIRED: Pair local must precede a value return');
+        result={...stmt,body:result};
+      }
       else if(stmt.kind==='localProduct'){
         if(result===null)fail('RETURN_EXPLICIT_REQUIRED: Product local must precede a value return');
         result={kind:'localProduct',name:stmt.name,factory:stmt.factory,fields:stmt.fields,body:result};
       }
       else if(stmt.kind==='local'){
         if(result===null)fail('RETURN_EXPLICIT_REQUIRED: local must precede a value return');
-        result={kind:'local',name:stmt.name,init:stmt.init,localType:stmt.localType,writable:stmt.writable===true,taskWritable:stmt.taskWritable===true,lexicalLet:stmt.lexicalLet===true,rebind:stmt.rebind===true,bindingTransfer:stmt.bindingTransfer===true,transferSet:stmt.transferSet===true,...(stmt.literalName?{literalName:stmt.literalName,literalMutable:stmt.literalMutable===true}:{}),body:result};
+        result={kind:'local',name:stmt.name,init:stmt.init,localType:stmt.localType,immutablePairAlias:stmt.immutablePairAlias===true,constPairAlias:stmt.constPairAlias===true,writable:stmt.writable===true,taskWritable:stmt.taskWritable===true,lexicalLet:stmt.lexicalLet===true,rebind:stmt.rebind===true,bindingTransfer:stmt.bindingTransfer===true,transferSet:stmt.transferSet===true,...(stmt.literalName?{literalName:stmt.literalName,literalMutable:stmt.literalMutable===true}:{}),body:result};
       }
       else if(stmt.kind==='stdoutWrite'||stmt.kind==='stdoutDefer'){
         if(result===null)fail('RETURN_EXPLICIT_REQUIRED: stdout must precede a value return');
@@ -1567,6 +1621,7 @@ class Parser {
         case 'seqVoidCall':add(expr.call);add(expr.value);break;
         case 'rootStdoutDefer':case 'stdoutSeq':case 'taskScope':case 'taskDefer':add(expr.body);break;
         case 'taskSet':case 'taskDeferInt':add(expr.value);add(expr.body);break;
+        case 'localPair':add(expr.init);add(expr.body);break;
         case 'localProduct':for(const field of expr.fields)add(field.expr);add(expr.body);break;
         case 'local':add(expr.init);add(expr.body);break;
         case 'newClass':for(const arg of expr.args)add(arg.expr??arg);break;
@@ -3042,21 +3097,41 @@ function resolveProgram(parsed, indexLocals) {
   }
   function bindArguments(formals,sourceArgs,label,owner,depth,bindings){
     const byName=new Map(formals.map((name,index)=>[name,index]));
-    const paramOrder=[],seen=new Set();let nextPositional=0,hasNamed=false;
+    const paramOrder=[],seen=new Set(),actuals=[];let nextPositional=0,hasNamed=false;
+    // Preserve the pun until typed lexical resolution. Scalar-replaced Pair
+    // values have a checked key and an immutable payload slot, not a Pair ABI.
     for(const arg of sourceArgs){
+      let labelName=arg.name,payload=null;
+      if(arg.pun){
+        const name=arg.expr.name;
+        const local=bindings.findLast(b=>b.name===name);
+        const index=owner.params.indexOf(name);
+        const type=local?local.type:index>=0?owner.paramTypes?.[index]:undefined;
+        const nonPair=['int','bool','float','string','symbol','error','option<int>',
+          'option<bool>','result<int,int>','result<int,string>',
+          'trapResult','trapOptionResult','trapBoolResult'];
+        if(local===undefined&&index<0)fail('unresolved identifier '+name);
+        if(type==='pairScalar'){
+          if(!local||local.payloadType!=='int'||typeof local.key!=='string'||!isIdentifier(local.key))
+            fail('E_PAIR_PUN_KEY: unproved Pair key or payload type');
+          labelName=local.key;
+          payload={kind:'capture',slot:local.slot};
+        }else if(!nonPair.includes(type))
+          fail('E_NAMED_PUN_TYPE_UNSUPPORTED: lexical type is not proved non-Pair');
+      }
       let formal;
-      if(arg.name===null)formal=nextPositional++;
+      if(labelName===null)formal=nextPositional++;
       else{
-        hasNamed=true;formal=byName.get(arg.name);
-        if(formal===undefined)fail('unknown named argument '+arg.name+' for '+label);
+        hasNamed=true;formal=byName.get(labelName);
+        if(formal===undefined)fail('unknown named argument '+labelName+' for '+label);
       }
       if(formal>=formals.length)fail('call arity mismatch for '+label);
       if(seen.has(formal))fail('duplicate argument binding for '+formals[formal]);
-      seen.add(formal);paramOrder.push(formal);
+      seen.add(formal);paramOrder.push(formal);actuals.push({arg,payload});
     }
     if(seen.size!==formals.length)fail('missing argument for '+label);
     return {
-      args:sourceArgs.map(a=>resolve(a.expr,owner,depth+1,bindings)),
+      args:actuals.map(({arg,payload})=>payload??resolve(arg.expr,owner,depth+1,bindings)),
       paramOrder,hasNamed
     };
   }
@@ -3268,6 +3343,21 @@ function resolveProgram(parsed, indexLocals) {
         if(resolvedType(inner,owner)!=='int')fail('await requires immediate int in program-v2; asynchronous await unsupported');
         return inner;
       }
+      case 'localPair': {
+        if(owner.ownerKind==='method'||owner.inlineTask||owner.kind!=='fnc'||
+           owner.params.includes(expr.name)||bindings.some(b=>b.name===expr.name)||
+           owner.params.includes('Pair')||bindings.some(b=>b.name==='Pair')||
+           modules.includes('Pair')||classes.some(c=>c.name==='Pair')||
+           functions.some(f=>f.name==='Pair')||generators.some(g=>g.name==='Pair'))
+          fail('E_PAIR_PUN_PROFILE: immutable unshadowed root Pair binding required');
+        const init=resolve(expr.init,owner,depth+1,bindings);
+        if(resolvedType(init,owner)!=='int'||(expr.constPair&&init.kind!=='int'))
+          fail('E_PAIR_PUN_PROFILE: only checked int payloads are admitted');
+        if(nextCaptureSlot>=MAX_TOKENS)fail('Pair scalar slot budget exceeded');
+        const slot=nextCaptureSlot++;
+        return {kind:'local',slot,init,body:resolve(expr.body,owner,depth+1,
+          [...bindings,{name:expr.name,type:'pairScalar',payloadType:'int',key:expr.key,slot,constPair:expr.constPair}])};
+      }
       case 'localProduct': {
         if(owner.ownerKind==='method'||owner.inlineTask||owner.kind!=='fnc'||owner.params.includes(expr.name)||
            bindings.some(b=>b.name===expr.name)||['Tuple','Record'].includes(expr.name))
@@ -3295,6 +3385,16 @@ function resolveProgram(parsed, indexLocals) {
       }
       case 'local': {
         const previous=bindings.findLast(b=>b.name===expr.name);
+        const pairAlias=expr.init.kind==='variable'&&bindings.findLast(b=>b.name===expr.init.name);
+        if(pairAlias?.type==='pairScalar'){
+          if(!expr.immutablePairAlias||previous||owner.params.includes(expr.name)||
+             expr.name==='Pair'||GENERATOR_RESERVED.has(expr.name)||CLASS_METHOD_RESERVED.has(expr.name)||
+             isProtectedPreludeIdentity(expr.name)||
+             owner.ownerKind==='method'||owner.inlineTask||owner.kind!=='fnc'||
+             (expr.constPairAlias&&!pairAlias.constPair))
+            fail('E_PAIR_PUN_PROFILE: Pair alias must be an immutable root binding with valid const provenance');
+          return resolve(expr.body,owner,depth+1,[...bindings,{...pairAlias,name:expr.name}]);
+        }
         if(owner.ownerKind==='method'||owner.params.includes(expr.name))
           fail('LOCAL_DUPLICATE_OR_SHADOW: '+expr.name);
         if(expr.scalarSet){
@@ -3455,6 +3555,7 @@ function resolveProgram(parsed, indexLocals) {
       }
       case 'variable': {
         const captured=bindings.findLast(b=>b.name===expr.name);
+        if(captured?.type==='pairScalar')fail('E_PAIR_PUN_PROFILE: whole Pair use requires a materialized Pair ABI');
         if(captured?.type==='applyProduct')fail('E_STORED_APPLY_PROFILE: Product escape requires materialized ABI');
         if(captured?.type==='caughtError')fail('E_CATCH_BINDING: caught Error is only available for typed rethrow');
         if(captured)return {kind:captured.type==='error'?'errorCapture':captured.type==='option<bool>'?'optionBoolCapture':captured.type==='trapBoolResult'?'trapBoolCapture':captured.type==='option<int>'?'optionCapture':captured.type==='result<int,int>'?'resultCapture':captured.type==='trapOptionResult'?'trapOptionCapture':captured.type==='trapResult'?'trapCapture':captured.type==='float'?'floatCapture':captured.type==='bool'?'boolCapture':captured.type==='string'?'stringCapture':'capture',slot:captured.slot};
