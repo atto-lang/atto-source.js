@@ -8,7 +8,7 @@ export function compileHostedStdinMatchV1(source){
   const fail=()=>{throw new ProgramCompileError("E_HOSTED_STDIN_MATCH: closed checked stdin match required",tokens[at]);};
   const take=(kind,value)=>{const t=tokens[at];if(t?.kind!==kind||t.value!==value)fail();at++;};
   const w=x=>take("id",x),p=x=>take("sym",x);
-  const status=()=>{const t=tokens[at++];if(t?.kind!=="int"||!/^[0-9]{1,3}$/.test(t.value)||Number(t.value)>255)fail();return Number(t.value);};
+  const status=()=>{const t=tokens[at++];if(t?.kind!=="int"||!/^[0-9]+(?:_[0-9]+)*$/.test(t.value))fail();const n=Number(t.value.replaceAll("_",""));if(!Number.isSafeInteger(n)||n>255)fail();return n;};
   w("pub");if(tokens[at]?.value==="susp")w("susp");else w("suspends");
   w("fnc");w("main");p("(");p(")");p(":");w("int");w("using");w("io");p(",");w("suspend");p("{");
   w("return");w("match");w("readch");
