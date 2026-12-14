@@ -12,6 +12,8 @@ on:
       - 'src/actor-adt-data-wire-v1.mjs'
       - 'tests/fixtures/dst-compiled-counter-v1.atto'
       - 'tests/dst-compiled-actor-replay-v1.test.mjs'
+      - 'tests/dst-compiled-actor-replay-v1.mjs'
+      - 'tests/dst-compiled-actor-oracle-v1.mjs'
       - '.github/workflows/dst-compiled-actor-replay-v1.yml'
   workflow_dispatch:
 permissions:
