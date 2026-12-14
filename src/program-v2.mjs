@@ -640,7 +640,7 @@ class Parser {
           const expr=this.expression();
           if(expr.kind!=='variable'||expr.name!==token.value)
             fail('named argument shorthand requires a lexical variable',token);
-          args.push({name:expr.name,expr});namedSeen=true;
+          args.push({name:expr.name,expr,pun:true});namedSeen=true;
           continue;
         }
         if(this.peek().kind==='id'&&[':', '='].includes(this.tokens[this.i+1]?.value)){
@@ -3055,7 +3055,22 @@ function resolveProgram(parsed, indexLocals) {
   function bindArguments(formals,sourceArgs,label,owner,depth,bindings){
     const byName=new Map(formals.map((name,index)=>[name,index]));
     const paramOrder=[],seen=new Set();let nextPositional=0,hasNamed=false;
+    // Keep the pun marker until the lexical binding's admitted type is known.
+    // This profile has no materialized Pair ABI. Never guess a Pair key or
+    // erase the pun into an explicit whole-value actual before this check.
     for(const arg of sourceArgs){
+      if(arg.pun){
+        const name=arg.expr.name;
+        const local=bindings.findLast(b=>b.name===name);
+        const index=owner.params.indexOf(name);
+        const type=local?local.type:index>=0?owner.paramTypes?.[index]:undefined;
+        const nonPair=['int','bool','float','string','symbol','error','option<int>',
+          'option<bool>','result<int,int>','result<int,string>',
+          'trapResult','trapOptionResult','trapBoolResult'];
+        if(local===undefined&&index<0)fail('unresolved identifier '+name);
+        if(!nonPair.includes(type))
+          fail('E_NAMED_PUN_TYPE_UNSUPPORTED: lexical type is not proved non-Pair');
+      }
       let formal;
       if(arg.name===null)formal=nextPositional++;
       else{
