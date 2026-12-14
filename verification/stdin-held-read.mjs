@@ -42,5 +42,40 @@ for(const path of process.argv.slice(2)){
     if(!first){assert(!done&&closed===1);assert(g.retire(a.token));}
     assert.deepEqual(await p,{ok:true});assert.equal(closed,1);assert.equal(g.begin().code,"REVOKED");
   }
+
+  // A resolved wake promise remains true after revoke; dispatch must recheck authority.
+  for(const outcome of ["record","eof","failure"]){
+    const g=new G({[Symbol.asyncIterator](){return this;},async next(){
+      if(outcome==="failure")throw Error("transport");
+      return outcome==="eof"?{done:true}:{done:false,value:enc.encode("x\n")};
+    },async return(){return {done:true};}});
+    const a=g.begin();assert(g.retire(a.token));assert.equal(await a.wake,true);
+    const queued=g.wakeToken;assert.equal(queued,a.token);
+    assert.deepEqual(await g.revoke(),{ok:true});
+    assert.equal(await a.wake,true);assert.equal(g.wakeToken,null);
+    assert.equal(g.dispatch(queued).state,"stale");assert.equal(g.retire(queued),false);
+    assert.equal(g.begin().code,"REVOKED");
+  }
+  {
+    let calls=0;
+    const g=new G({[Symbol.asyncIterator](){return this;},async next(){calls++;return {done:false,value:enc.encode("a\nb\n")};},async return(){return {done:true};}});
+    const a=g.begin();assert(g.retire(a.token));assert.equal(await a.wake,true);
+    const queued=g.wakeToken;assert.equal(queued,a.token);
+    assert.deepEqual(await g.dispatch(queued).result,{ok:true,value:"a"});
+    const b=g.begin();assert(g.retire(b.token));assert.equal(await b.wake,true);
+    assert.equal(g.dispatch(queued).state,"stale");assert.equal(g.retire(queued),false);
+    assert.equal(g.wakeToken,b.token);assert.deepEqual(await g.dispatch(b.token).result,{ok:true,value:"b"});
+    assert.equal(calls,1);await g.revoke();
+  }
+  {
+    const g=new G({[Symbol.asyncIterator](){return this;},async next(){return {done:false,value:enc.encode("x\n")};},async return(){return {done:true};}});
+    const a=g.begin();assert(g.retire(a.token));assert.equal(await a.wake,true);
+    const queued=g.wakeToken;assert(g.abandon(queued));
+    const b=g.begin();assert(g.retire(b.token));assert.equal(await b.wake,true);
+    assert.equal(await a.wake,true);assert.equal(g.dispatch(queued).state,"stale");
+    assert.equal(g.wakeToken,b.token);assert.deepEqual(await g.dispatch(b.token).result,{ok:true,value:"x"});await g.revoke();
+  }
+  console.log("PASS queued wake revocation, abandonment and successor authority",path);
+
   console.log("PASS held read gate: both orders, terminal outcomes, abandonment, stale wake, dual retirement",path);
 }
