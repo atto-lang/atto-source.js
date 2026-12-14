@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ScopedMailbox} from '../src/actor-adt-mailbox-v1.mjs';
+import {ScopedMailbox,ScopedReplayScheduler} from '../src/actor-adt-mailbox-v1.mjs';
 import {encode} from '../src/actor-adt-data-wire-v1.mjs';
 const value={kind:'none'},frame=encode(value);
 const id=sequence=>({sender:1n,senderIncarnation:1n,sequence:BigInt(sequence),receiver:2n,receiverIncarnation:1n});
@@ -85,4 +85,37 @@ test('descriptor traps cannot mutate scoped mailbox during validation',()=>{
   assert.deepEqual(m.replayPoll(message(id(1))),{kind:'message',value});
   assert.deepEqual(m.replayPoll(message(id(2))),{kind:'message',value});
   assert.equal(m.stats().bytes,0);
+});
+
+test('exclusive schedule gates derive complete canonical eligible sets and reject divergence',()=>{
+  const a=id(1),b={...id(2),receiver:3n},c=id(3);
+  const scope=(receiver,ids,commit=true)=>({receiver,incarnation:1n,slots:2,capacity:14,budget:3,
+    records:ids.map(id=>({id,frame,commit}))});
+  const session=()=>new ScopedReplayScheduler([scope(3n,[b]),scope(2n,[a,c])],3);
+  for(const order of [[a,b,c],[a,c,b],[b,a,c]]){
+    const s=session();let left=[a,c],right=[b];
+    for(const [i,selected] of order.entries()){
+      const enabled=[left[0],right[0]].filter(Boolean).sort((x,y)=>x.sequence<y.sequence?-1:1);
+      assert.deepEqual(s.enabled(),enabled);
+      assert.deepEqual(s.step(i,enabled,selected,value),{kind:'message',value});
+      if(selected.receiver===2n)left.shift();else right.shift();
+    }
+    s.finish();assert.equal(s.consumed(),3);assert.throws(()=>s.finish(),/finished/);
+  }
+  for(const [ordinal,set,chosen,v] of [[1,[a,b],a,value],[0,[a],a,value],[0,[b,a],a,value],
+    [0,[a,a],a,value],[0,[a,b],c,value],[0,[a,b],a,{kind:'ok',value:1n}]]){
+    const s=session();assert.throws(()=>s.step(ordinal,set,chosen,v),/divergence/);
+    assert.equal(s.consumed(),0);assert.throws(()=>s.step(0,[a,b],a,value),/poisoned/);
+    assert.throws(()=>s.finish(),/poisoned/);
+  }
+  const s=session();
+  const trap=new Proxy(a,{getOwnPropertyDescriptor(target,k){
+    assert.throws(()=>s.finish(),/reentrant/);
+    assert.throws(()=>s.step(0,[a,b],a,value),/reentrant/);
+    return Reflect.getOwnPropertyDescriptor(target,k);
+  }});
+  assert.deepEqual(s.step(0,[a,b],trap,value),{kind:'message',value});
+  assert.throws(()=>s.finish(),/divergence/);
+  assert.throws(()=>new ScopedReplayScheduler([scope(2n,[a],false)],0).finish(),/divergence/);
+  assert.throws(()=>new ScopedReplayScheduler([scope(2n,[a]),scope(2n,[c])],2),/scope/);
 });

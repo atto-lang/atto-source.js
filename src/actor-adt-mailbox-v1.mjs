@@ -166,3 +166,82 @@ export class ScopedMailbox {
   }
   abort(){this.#idle();const n=this.#inner.abort();this.#active.clear();return n;}
 }
+
+// Exclusive serialized preloaded DATA scheduler. The trace cannot add work or
+// supply eligibility; no production worker, guest completion or sandbox claim.
+export class ScopedReplayScheduler {
+  #boxes=[]; #expected; #consumed=0; #failed=false; #finished=false; #busy=false;
+  constructor(scopes,expectedSteps){
+    if(!Array.isArray(scopes)||scopes.length<1||scopes.length>64||
+       !Number.isSafeInteger(expectedSteps)||expectedSteps<0||expectedSteps>65536)
+      throw new RangeError('schedule bounds');
+    const receivers=new Set();
+    for(const scope of scopes){
+      const {receiver,incarnation,slots,capacity,budget,records}=scope;
+      if(receivers.has(receiver)||!Array.isArray(records)||records.length>slots)
+        throw new RangeError('schedule scope');
+      receivers.add(receiver);
+      const box=new ScopedMailbox(receiver,incarnation,slots,capacity,budget);
+      for(const record of records){
+        const ticket=box.reserve(record.id,record.frame);
+        if(record.commit===true)box.commit(ticket);
+        else if(record.commit!==false)throw new RangeError('commit flag');
+      }
+      this.#boxes.push(box);
+    }
+    this.#expected=expectedSteps;
+  }
+  #ready(){
+    if(this.#busy)throw new Error('reentrant schedule');
+    if(this.#failed)throw new Error('poisoned schedule');
+    if(this.#finished)throw new Error('finished schedule');
+  }
+  #heads(){
+    const heads=[];
+    for(const box of this.#boxes){
+      const head=box.replayHead();
+      if(head.kind==='message')heads.push({box,head});
+    }
+    heads.sort((a,b)=>{
+      for(const field of identityFields){
+        if(a.head.id[field]<b.head.id[field])return -1;
+        if(a.head.id[field]>b.head.id[field])return 1;
+      }
+      return 0;
+    });
+    return heads;
+  }
+  enabled(){this.#ready();return this.#heads().map(x=>x.head.id);}
+  consumed(){return this.#consumed;}
+  step(ordinal,expectedEnabled,chosen,expectedValue){
+    this.#ready();this.#busy=true;
+    try{
+      if(ordinal!==this.#consumed||ordinal>=this.#expected||
+         !Array.isArray(expectedEnabled)||expectedEnabled.length>this.#boxes.length)
+        throw new Error('ordinal or bounds');
+      // Snapshot caller descriptors while nested scheduling is prohibited.
+      const keys=[];
+      for(let i=0;i<expectedEnabled.length;i++)
+        keys.push(identityKey(copyIdentity(Object.getOwnPropertyDescriptor(expectedEnabled,String(i))?.value)));
+      const selected=identityKey(copyIdentity(chosen));
+      const value={kind:Object.getOwnPropertyDescriptor(expectedValue??{},'kind')?.value,
+        value:Object.getOwnPropertyDescriptor(expectedValue??{},'value')?.value};
+      const heads=this.#heads();
+      if(heads.length!==keys.length||heads.some((x,i)=>identityKey(x.head.id)!==keys[i]))
+        throw new Error('enabled set');
+      const target=heads.find(x=>identityKey(x.head.id)===selected);
+      if(!target||!matchesValue(target.head.value,value))throw new Error('selection or payload');
+      const result=target.box.replayPoll(target.head);
+      if(result.kind!=='message')throw new Error('unexpected dispatch');
+      this.#consumed++;return result;
+    }catch(error){this.#failed=true;throw new Error('schedule divergence',{cause:error});}
+    finally{this.#busy=false;}
+  }
+  finish(){
+    this.#ready();
+    if(this.#consumed!==this.#expected||this.#boxes.some(b=>{
+      const s=b.stats();return s.queued!==0||s.reserved!==0||s.bytes!==0;
+    })){this.#failed=true;throw new Error('schedule divergence');}
+    this.#finished=true;
+  }
+}
