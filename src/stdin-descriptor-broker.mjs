@@ -95,6 +95,8 @@ export class StdinStreamContinuation {
     if(this.#wait)return this.#error("READ_BUSY");
     const claim=this.#broker.claim("stream");if(claim.ok)this.#stream=claim.token;return claim;
   }
+  // Explicit non-consuming select admission. JS next already holds readiness.
+  reserveNext(stream){return this.next(stream);}
   next(stream){
     if(this.#stream===null||this.#stream!==stream)return this.#error("STALE_LEASE");
     if(this.#wait)return this.#error("READ_BUSY");
