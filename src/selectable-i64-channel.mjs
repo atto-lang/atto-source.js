@@ -308,6 +308,55 @@ export class SelectableI64Channel {
     return true;
   }
 
+  // Trusted single-isolate immediate combination, called only within an
+  // owning select commit. No registration, guest callback, or await.
+  // The caller must publish the returned receipt after its policy commit.
+  // EOF never fabricates a payload or satisfies a quorum.
+  static tryReadCombinationDeferred(channels, quorum) {
+    if (!Array.isArray(channels) || channels.length < 1 || channels.length > 64 ||
+        !Number.isSafeInteger(quorum) || quorum < 1 || quorum > channels.length)
+      throw new RangeError('invalid combination arity or quorum');
+    const seen = new Set(), endpoints = [];
+    for (let i=0;i<channels.length;i++) {
+      const d = Object.getOwnPropertyDescriptor(channels,i);
+      if (!d || !Object.hasOwn(d,'value') || !d.value ||
+          !(#values in d.value) || seen.has(d.value))
+        throw new TypeError('distinct channel identities required');
+      seen.add(d.value); endpoints.push(d.value);
+    }
+    const chosen = [];
+    let possible = 0;
+    for (let i=0;i<endpoints.length;i++) {
+      const c=endpoints[i];
+      if (c.#count>0 || !c.#closed) possible++;
+      if (c.#count>0 && chosen.length<quorum) chosen.push(i);
+    }
+    if (chosen.length!==quorum)
+      return {kind:possible<quorum?'exhausted':'miss',values:[]};
+    // Allocate payloads and capture *all* notifications before any mutation.
+    // The trusted lane runs synchronously; no external code runs in this span.
+    const batches=[], values=[];
+    for(const i of chosen) {
+      const c=endpoints[i], batch=new NotificationBatch(c,c.#readers.length);
+      if(c.#closed && c.#count===1)c.#capture(c.#readers,'read',batch);
+      else c.#capture(c.#writers,'write',batch);
+      batches.push(batch); values.push(Object.freeze({index:i,value:c.#values[c.#head]}));
+    }
+    let published=false;
+    const receipt=Object.freeze({kind:'value',values:Object.freeze(values),publish(){
+      if(published)return false;
+      published=true;
+      for(const batch of batches)batch.dispatch();
+      return true;
+    }});
+    for(const i of chosen) {
+      const c=endpoints[i];
+      c.#head=(c.#head+1)%c.#values.length;
+      c.#count--;
+    }
+    return receipt;
+  }
+
   tryRead() {
     if (this.#count===0)
       return {ok:false,eof:this.#closed,value:0n};
