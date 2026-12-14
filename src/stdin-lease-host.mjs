@@ -41,16 +41,30 @@ export class StdinLeaseHost {
     let resolve;const promise=new Promise(r=>resolve=r);
     this.#pending={resolve};this.#pump();return promise;
   }
+  // Trusted scheduler only: reserve without consuming until explicit release.
+  reserve(token){
+    if(!this.#lease||this.#lease.token!==token)return this.#error("STALE_LEASE");
+    if(this.#pending)return this.#error("READ_BUSY");
+    let resolve,notify;
+    const result=new Promise(r=>resolve=r),ready=new Promise(r=>notify=r);
+    this.#pending={resolve,notify,held:true};this.#pump();
+    return Object.freeze({ok:true,result,ready});
+  }
+  release(token){
+    if(!this.#lease||this.#lease.token!==token||!this.#pending?.held||
+       !(this.#staged!==null||this.#failure||this.#eof))return false;
+    this.#pending.held=false;this.#pump();return true;
+  }
   cancel(token){
     if(!this.#lease||this.#lease.token!==token)return false;
     const pending=this.#pending;this.#pending=null;this.#lease=null;
-    pending?.resolve(this.#error("CANCELLED"));return true;
+    pending?.notify?.(false);pending?.resolve(this.#error("CANCELLED"));return true;
   }
   revoke(){
     if(!this.#revoked){
       this.#revoked=true;this.#staged=null;this.#provider=null;
       const pending=this.#pending;this.#pending=null;this.#lease=null;
-      pending?.resolve(this.#error("REVOKED"));
+      pending?.notify?.(false);pending?.resolve(this.#error("REVOKED"));
       if(!this.#active)this.#retired.resolve(Object.freeze({ok:true}));
     }
     return this.#retired.promise;
@@ -62,6 +76,7 @@ export class StdinLeaseHost {
   }
   #pump(){
     if(this.#revoked||!this.#pending)return;
+    if(this.#pending.held&&(this.#staged!==null||this.#failure||this.#eof)){this.#pending.notify(true);return;}
     if(this.#staged!==null){
       const value=this.#staged.value;this.#staged=null;this.#deliver(this.#ok(value));return;
     }
