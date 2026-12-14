@@ -86,10 +86,11 @@ for(const [name,{TripleStdioShutdown:Host}] of modules){
   await h.quiescence;assert.deepEqual(seen,[['out'],['err'],['😀','é\n']]);assert.deepEqual(flushes,[1,1,1]);
  });
  test(name+' default metadata shares stderr budget, ordering and one flush',{timeout:3000},async()=>{
-  const entered=gate(),release=gate(),seen=[[],[]],flushes=[0,0];
+  let entered,release;const seen=[[],[]],flushes=[0,0];
   const endpoints=[{write:async s=>seen[0].push(s),flush:async()=>{flushes[0]++;}},
     {write:async s=>{if(s==='é'){entered.open();await release.promise;}seen[1].push(s);},flush:async()=>{flushes[1]++;}}];
   for(const explicit of [false,true]){
+   entered=gate();release=gate();
    const h=new Host(...endpoints,explicit?endpoints[1]:null,[1,4,2,8]);
    assert.strictEqual(h.stdio.meta,h.process.stdmeta);assert.notEqual(h.stdmeta,h.stderr);
    assert.notEqual(new Host(...endpoints).stdmeta,h.stdmeta);
