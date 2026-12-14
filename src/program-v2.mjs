@@ -174,6 +174,27 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
     if (result.length >= MAX_TOKENS) fail('token budget exceeded', start);
     result.push({kind, value, ...start});
   }
+  // Recognize only an argument boundary of the existing closed literal stdio
+  // profile. Bounded backwards scan; no arbitrary expression or metadata can
+  // become a pipe value. The parser still checks capability, arity and scope.
+  function directStdioLiteralBoundary() {
+    let i=result.length-1, previous=0;
+    const is=(at,kind,value)=>result[at]?.kind===kind&&result[at].value===value;
+    while(is(i,'sym',',')) {
+      if(++previous>=32)return false;
+      i--;
+      const t=result[i];
+      if(t?.kind==='localString'||(t?.kind==='id'&&['true','false'].includes(t.value)))i--;
+      else if(t?.kind==='int'){
+        i--;
+        if(is(i,'sym','-'))i--;
+      }else return false;
+    }
+    return is(i,'sym','(')&&result[i-1]?.kind==='id'&&
+      ['print','println','log'].includes(result[i-1].value)&&
+      is(i-2,'sym','.')&&is(i-3,'id','stdio')&&
+      !is(i-4,'sym','.');
+  }
   while (pos < source.length) {
     const start = {line, col};
     const c = source[pos];
@@ -199,9 +220,10 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
       // Static literals only: explicit typed local initializer or existing
       // capability-checked stdout call. Other profiles/providers fail closed.
       const prefix=result.slice(-6).map(t=>t.value).join(' ');
-      const stdoutLiteral=allowPipeStdout &&
-        ['stdio . out . write (','process . stdout . write (','stdio . stdout . write ('].includes(prefix) &&
-        result.slice(-6).every((t,i)=>t.kind===(i%2===0?'id':'sym'));
+      const stdoutLiteral=allowPipeStdout && (
+        (['stdio . out . write (','process . stdout . write (','stdio . stdout . write ('].includes(prefix) &&
+         result.slice(-6).every((t,i)=>t.kind===(i%2===0?'id':'sym')))||
+        directStdioLiteralBoundary());
       const tail=result.slice(-4);
       const typedLocal=allowPipeLocals && tail.length===4 &&
         ['let','val','const'].includes(tail[0].value) && tail[0].kind==='id' &&
