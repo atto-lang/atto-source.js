@@ -268,3 +268,26 @@ test('mixed-family Pattern collections specialize to the checked nominal subject
     [opt,'in [SP, OP] -> 1, EP -> 0, NP -> 0']
   ])assert.throws(()=>compileProgramV2(make(arms)),/error:/i,arms);
 });
+
+test('overlap is checked after nominal family specialization',async()=>{
+  const p='Pattern @SP = on Some; Pattern @NP = on None; Pattern @OP = on Ok; Pattern @EP = on Err; Pattern @ST = is Some; Pattern @OT = is Ok; ';
+  const make=(domain,arms)=>p+' fnc pick('+(domain==='option'?'Option<int>':'Result<int,int>')+' x): int {return match<int> x over '+arms+' end;} pub fnc positive(int n):int{return pick('+(domain==='option'?'Option.some(n)':'Result.ok(n)')+');} pub fnc negative(int n):int{return pick('+(domain==='option'?'Option.none()':'Result.err(n)')+');}';
+  for(const [domain,a,b,x,y] of [['option','SP','NP','OP','EP'],['result','OP','EP','SP','NP']])
+    for(const foreign of [x,y])for(const reverse of [false,true]){
+      const aa='in ['+a+','+foreign+'] -> 1',bb='in ['+b+','+foreign+'] -> 0';
+      const ns=await load(make(domain,reverse?bb+', '+aa:aa+', '+bb));
+      for(const n of [-9223372036854775808n,-1n,0n,42n,9223372036854775807n]){
+        assert.equal(ns.positive(n),1n);assert.equal(ns.negative(n),0n);
+      }
+    }
+  for(const [domain,arms] of [
+    ['option','in [SP, OP] -> 1, in [SP, NP, EP] -> 0'],
+    ['result','in [SP, OP] -> 1, in [NP, OP, EP] -> 0'],
+    ['option','SP -> 1, ST -> 2, NP -> 0'],
+    ['option','SP -> 1, Some.(42 -> v) -> v, NP -> 0'],
+    ['option','Some.(42 -> v) -> v, Some.(42 -> w) -> w, SP -> 1, NP -> 0'],
+    ['option','in [SP, OP] -> 1'],
+    ['option','in [SP, OP] -> 1, EP -> 0, NP -> 0'],
+    ['result','is in [OT,SP] -> 1, EP -> 0']
+  ])assert.throws(()=>compileProgramV2(make(domain,arms)),/error:/i,arms);
+});
