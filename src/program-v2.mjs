@@ -85,8 +85,8 @@ function requireWellFormedCheckedI64Header(source, allowPipeStdout = false) {
     }
     if(allowPipeStdout && hasPipeTemplateOpener(source,i)) {
       // A directive lookalike inside a static template is payload, not code.
-      // Dynamic templates are rejected here, before profile selection or IR.
-      try { i=scanPipeTemplate(source,i,{collect:false,staticOnly:true}).end; }
+      // The typed-local lexer independently restricts every dynamic hole.
+      try { i=scanPipeTemplate(source,i,{collect:false}).end; }
       catch(error) { if(error instanceof SyntaxError)fail(error.message); throw error; }
       continue;
     }
@@ -231,13 +231,27 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
         tail[2].kind==='id' && tail[3].kind==='sym' && tail[3].value==='=';
       const admitted=stdoutLiteral||typedLocal;
       let literal;
-      try { literal=scanPipeTemplate(source,pos,{collect:admitted,staticOnly:admitted}); }
+      try { literal=scanPipeTemplate(source,pos,{collect:admitted,staticOnly:admitted&&!typedLocal}); }
       catch(error) {
         if(error instanceof SyntaxError)fail(error.message,start);
         throw error;
       }
       if(!admitted)
         fail('E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED: typed String and checked-provider lowering required',start);
+      if(literal.holes!==0&&typedLocal){
+        if(literal.holes!==literal.ranges.length||literal.holes>8||
+           literal.segments.length!==literal.holes+1||
+           literal.segments.some(v=>!validLocalString(v)))
+          fail('E_PIPE_TEMPLATE_PROFILE: bounded scalar interpolation required',start);
+        const names=literal.ranges.map(r=>source.slice(r.begin,r.end).trim());
+        if(names.some(n=>!isIdentifier(n)||n.length>64))
+          fail('E_PIPE_TEMPLATE_PROFILE: only bound scalar identifiers admitted',start);
+        while(pos<literal.end)advance();
+        emit('pipeString','<pipe-string>',start);
+        result.at(-1).segments=literal.segments;
+        result.at(-1).names=names;
+        continue;
+      }
       const value=literal.segments[0];
       if(literal.holes!==0||literal.segments.length!==1||!validLocalString(value))
         fail('E_STRING_PROFILE: invalid Unicode or byte budget',start);
@@ -1659,6 +1673,7 @@ class Parser {
       }
       switch(expr.kind){
         case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'caughtTypeTest':case 'stageArg':break;
+        case 'pipeString':for(const hole of expr.holes)add(hole);break;
         case 'stageSelf':add(expr.inner);break;
         case 'closedNamedStage':add(expr.input);add(expr.body);break;
         case 'tryCatch':add(expr.body);add(expr.handler);break;
@@ -2366,6 +2381,10 @@ class Parser {
         receiver={kind:'methodCall',receiver,name,args:this.argumentsAfterOpen()};
       }
       return receiver;
+    }
+    if(this.peek().kind==='pipeString'){
+      const tok=this.tokens[this.i++];
+      return {kind:'pipeString',segments:tok.segments,holes:tok.names.map(name=>({kind:'variable',name}))};
     }
     if(this.peek().kind==='localString')return {kind:'string',value:this.tokens[this.i++].literal};
     if(this.eat('true'))return {kind:'bool',value:true};
@@ -3130,7 +3149,7 @@ function resolveProgram(parsed, indexLocals) {
       case 'trapOptionMethod':return expr.name==='unwrap'?'option<int>':'bool';
       case 'caughtTypeTest':case 'bool':case 'not':case 'compare':case 'boolCompare':case 'stringCompare':case 'numericCompare':case 'symbolCompare':return 'bool';
       case 'symbol':return 'symbol';
-      case 'string':case 'stringCapture':return 'string';
+      case 'string':case 'stringCapture':case 'pipeString':return 'string';
       case 'boolCapture':return 'bool';
       case 'param':return owner.paramTypes?.[expr.index]??'int';
       case 'newClass':return 'class:'+expr.classIndex;
@@ -3356,6 +3375,17 @@ function resolveProgram(parsed, indexLocals) {
         if(owner.ownerKind==='method'||owner.returnType==='void'||owner.returnType==='infer'||owner.params.includes('Error')||bindings.some(b=>b.name==='Error')||classByName.has('Error')||modules.includes('Error')||[...functions,...generators].some(f=>f.name==='Error'))
           fail('E_EFFECT_PROFILE: explicit result type and unshadowed core Error required');
         return expr;
+      case 'pipeString':{
+        const holes=expr.holes.map(h=>{
+          const value=resolve(h,owner,depth+1,bindings),type=resolvedType(value,owner);
+          if(!['int','bool'].includes(type)||!['param','capture','boolCapture'].includes(value.kind))
+            fail('E_PIPE_TEMPLATE_PROFILE: bound int/bool scalar required');
+          return {type,value};
+        });
+        const size=expr.segments.reduce((n,v)=>n+new TextEncoder().encode(v).length,0)+holes.reduce((n,h)=>n+(h.type==='int'?20:5),0);
+        if(size>256)fail('E_PIPE_TEMPLATE_PROFILE: worst-case UTF-8 budget');
+        return {kind:'pipeString',segments:expr.segments,holes};
+      }
       case 'int':case 'float':case 'bool':case 'string':case 'symbol':return expr;
       case 'caughtTypeTest':{
         const binding=bindings.findLast(b=>b.name===expr.name);
@@ -3936,6 +3966,13 @@ function emitProgram(program, options) {
       case 'float': return '('+String(Number(expr.value))+')';
       case 'symbol':return '_symbol('+JSON.stringify(expr.value)+')';
       case 'bool': return expr.value?'true':'false';
+      case 'pipeString':{
+        // A statically bounded primitive-only concatenation. Each scalar is
+        // read exactly once, left-to-right; no user conversion or eval.
+        const pieces=[JSON.stringify(expr.segments[0])];
+        expr.holes.forEach((h,i)=>pieces.push('String('+emitExpr(h.value,depth+1)+')',JSON.stringify(expr.segments[i+1])));
+        return '('+pieces.join('+')+')';
+      }
       case 'string': return JSON.stringify(expr.value);
       case 'param':return '_p'+expr.index;
       case 'closedNamedStage':return emitNamedStage(expr.body,emitExpr(expr.input,depth+1));
