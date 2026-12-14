@@ -5,6 +5,7 @@ on:
       - 'src/stdin-line-provider.mjs'
       - 'runtime/stdin-line-provider.mjs'
       - 'tests/stdin-line-provider.test.mjs'
+      - 'tests/stdin-framing-refinement.mjs'
       - '.github/workflows/stdin-line-provider.yml'
 permissions:
   contents: read
@@ -23,3 +24,4 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           node --test tests/stdin-line-provider.test.mjs
+          node tests/stdin-framing-refinement.mjs src/stdin-line-provider.mjs
