@@ -120,32 +120,32 @@ pub fnc philox_word_at(int a0, int b0, int c0, int d0, int k0, int l0, int lane)
 }
 
 // Guest-only local cursor transition candidate; not an affine stream type.
-// A terminal cursor retains its last coordinate and sets done=1.
-fnc cursor_next_low(int lo, int hi, int lane, int done): int {
-  if done eq 1 then return lo; fi
+// A terminal cursor retains its last coordinate and sets exhausted_flag=1.
+fnc cursor_next_low(int lo, int hi, int lane, int exhausted_flag): int {
+  if exhausted_flag eq 1 then return lo; fi
   if lane neq 3 then return lo; fi
   if lo neq 4294967295 then return lo+1; fi
   if hi eq 4294967295 then return lo; fi
   return 0;
 }
-fnc cursor_next_high(int lo, int hi, int lane, int done): int {
-  if done eq 1 then return hi; fi
+fnc cursor_next_high(int lo, int hi, int lane, int exhausted_flag): int {
+  if exhausted_flag eq 1 then return hi; fi
   if lane eq 3 && lo eq 4294967295 && hi neq 4294967295 then return hi+1; fi
   return hi;
 }
-fnc cursor_next_lane(int lo, int hi, int lane, int done): int {
-  if done eq 1 then return lane; fi
+fnc cursor_next_lane(int lo, int hi, int lane, int exhausted_flag): int {
+  if exhausted_flag eq 1 then return lane; fi
   if lane neq 3 then return lane+1; fi
   if lo eq 4294967295 && hi eq 4294967295 then return lane; fi
   return 0;
 }
-fnc cursor_next_done(int lo, int hi, int lane, int done): int {
-  if done eq 1 then return 1; fi
+fnc cursor_next_done(int lo, int hi, int lane, int exhausted_flag): int {
+  if exhausted_flag eq 1 then return 1; fi
   if lo eq 4294967295 && hi eq 4294967295 && lane eq 3 then return 1; fi
   return 0;
 }
-fnc cursor_read(int lo, int hi, int lane, int done, int d0, int d1, int k0, int k1): int {
-  if done eq 1 then return -1; fi
+fnc cursor_read(int lo, int hi, int lane, int exhausted_flag, int d0, int d1, int k0, int k1): int {
+  if exhausted_flag eq 1 then return -1; fi
   return match philox_word_at(lo,hi,d0,d1,k0,k1,lane) over
     on Some(n) -> n,
     on None -> -1
@@ -167,14 +167,14 @@ fnc cursor_expected_normal(int i): int {
   return -1;
 }
 fnc cursor_check_normal(): int {
-  return loop (val i:int=0,val lo:int=0,val hi:int=0,val lane:int=0,val done:int=0) {
+  return loop (val i:int=0,val lo:int=0,val hi:int=0,val lane:int=0,val exhausted_flag:int=0) {
     if i eq 12 && lo neq 3 { break 1; }
     if i eq 12 && hi neq 0 { break 2; }
     if i eq 12 && lane neq 0 { break 3; }
-    if i eq 12 && done neq 0 { break 4; }
+    if i eq 12 && exhausted_flag neq 0 { break 4; }
     if i eq 12 { break 42; }
-    if cursor_read(lo,hi,lane,done,0,0,0,0) neq cursor_expected_normal(i) { break 7; }
-    recur(i+1,cursor_next_low(lo,hi,lane,done),cursor_next_high(lo,hi,lane,done),cursor_next_lane(lo,hi,lane,done),cursor_next_done(lo,hi,lane,done));
+    if cursor_read(lo,hi,lane,exhausted_flag,0,0,0,0) neq cursor_expected_normal(i) { break 7; }
+    recur(i+1,cursor_next_low(lo,hi,lane,exhausted_flag),cursor_next_high(lo,hi,lane,exhausted_flag),cursor_next_lane(lo,hi,lane,exhausted_flag),cursor_next_done(lo,hi,lane,exhausted_flag));
   };
 }
 fnc cursor_expected_carry(int i): int {
@@ -189,14 +189,14 @@ fnc cursor_expected_carry(int i): int {
   return -1;
 }
 fnc cursor_check_carry(): int {
-  return loop (val i:int=0,val lo:int=4294967295,val hi:int=0,val lane:int=2,val done:int=0) {
+  return loop (val i:int=0,val lo:int=4294967295,val hi:int=0,val lane:int=2,val exhausted_flag:int=0) {
     if i eq 8 && lo neq 1 { break 1; }
     if i eq 8 && hi neq 1 { break 2; }
     if i eq 8 && lane neq 2 { break 3; }
-    if i eq 8 && done neq 0 { break 4; }
+    if i eq 8 && exhausted_flag neq 0 { break 4; }
     if i eq 8 { break 42; }
-    if cursor_read(lo,hi,lane,done,17,23,5,9) neq cursor_expected_carry(i) { break 7; }
-    recur(i+1,cursor_next_low(lo,hi,lane,done),cursor_next_high(lo,hi,lane,done),cursor_next_lane(lo,hi,lane,done),cursor_next_done(lo,hi,lane,done));
+    if cursor_read(lo,hi,lane,exhausted_flag,17,23,5,9) neq cursor_expected_carry(i) { break 7; }
+    recur(i+1,cursor_next_low(lo,hi,lane,exhausted_flag),cursor_next_high(lo,hi,lane,exhausted_flag),cursor_next_lane(lo,hi,lane,exhausted_flag),cursor_next_done(lo,hi,lane,exhausted_flag));
   };
 }
 fnc cursor_expected_terminal(int i): int {
@@ -206,16 +206,16 @@ fnc cursor_expected_terminal(int i): int {
   return -1;
 }
 fnc cursor_check_terminal(): int {
-  return loop (val i:int=0,val lo:int=4294967295,val hi:int=4294967295,val lane:int=1,val done:int=0) {
+  return loop (val i:int=0,val lo:int=4294967295,val hi:int=4294967295,val lane:int=1,val exhausted_flag:int=0) {
     if i eq 3 && lo neq 4294967295 { break 1; }
     if i eq 3 && hi neq 4294967295 { break 2; }
     if i eq 3 && lane neq 3 { break 3; }
-    if i eq 3 && done neq 1 { break 4; }
-    if i eq 3 && cursor_read(lo,hi,lane,done,4294967295,1,3,7) neq -1 { break 5; }
-    if i eq 3 && cursor_next_done(lo,hi,lane,done) neq 1 { break 6; }
+    if i eq 3 && exhausted_flag neq 1 { break 4; }
+    if i eq 3 && cursor_read(lo,hi,lane,exhausted_flag,4294967295,1,3,7) neq -1 { break 5; }
+    if i eq 3 && cursor_next_done(lo,hi,lane,exhausted_flag) neq 1 { break 6; }
     if i eq 3 { break 42; }
-    if cursor_read(lo,hi,lane,done,4294967295,1,3,7) neq cursor_expected_terminal(i) { break 7; }
-    recur(i+1,cursor_next_low(lo,hi,lane,done),cursor_next_high(lo,hi,lane,done),cursor_next_lane(lo,hi,lane,done),cursor_next_done(lo,hi,lane,done));
+    if cursor_read(lo,hi,lane,exhausted_flag,4294967295,1,3,7) neq cursor_expected_terminal(i) { break 7; }
+    recur(i+1,cursor_next_low(lo,hi,lane,exhausted_flag),cursor_next_high(lo,hi,lane,exhausted_flag),cursor_next_lane(lo,hi,lane,exhausted_flag),cursor_next_done(lo,hi,lane,exhausted_flag));
   };
 }
 pub fnc main(): int {
