@@ -1573,10 +1573,10 @@ class Parser {
         this.i++;this.expect(')');this.expect(';');
         steps.push({kind:'loopStdoutDefer',message:message.literal});
       }else if(this.eat('set')){
-        const name=this.name();this.expect('=');const value=this.expression();this.expect(';');
+        const name=this.name();if(!this.eat('<-'))this.expect('=');const value=this.expression();this.expect(';');
         steps.push({kind:'set',name,value});
       }else if(this.eat('let')){
-        this.expect('int');const name=this.name();this.expect('=');const init=this.expression();this.expect(';');
+        this.eat('mut');this.expect('int');const name=this.name();this.expect('=');const init=this.expression();this.expect(';');
         steps.push({kind:'mutableBind',name,init});
       }else if(this.eat('const')||this.eat('val')){
         this.eat('int');const name=this.name();this.expect('=');const init=this.expression();this.expect(';');
