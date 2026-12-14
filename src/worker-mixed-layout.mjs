@@ -43,6 +43,9 @@ export class WorkerMixedLayout {
   get layout(){return this.#geometry.layout;}
   get byteLength(){return this.#geometry.byteLength;}
   get payloadBytes(){return this.#geometry.payloadBytes;}
+  get quotaProfile(){return this.#geometry.quotaProfile;}
+  get chargedBytes(){return this.#geometry.chargedBytes;}
+  get alignedReservationBytes(){return this.#geometry.alignedReservationBytes;}
   get retired(){return this.#retired;}
 
   #live(){if(this.#retired)throw new Error("mixed actor layout retired");}
@@ -105,6 +108,8 @@ export class WorkerMixedLayout {
 
   snapshot(field){
     this.#live();
+    // Validate even when the initialized prefix is empty.
+    this.#geometry.typeOf(field);
     const result=new NativeArray();
     for(let row=0;row<this.rows;row++)arrayPush.call(result,this.read(row,field));
     return result;

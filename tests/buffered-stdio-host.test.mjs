@@ -128,3 +128,30 @@ test('retired generation cannot consume a recycled quota slot or commit a new wr
  assert.equal((await q.quiescence).ok,true);
  assert.deepEqual(out,['OK']);
 });
+
+test('sealed stdout drain does not gate stderr and abort never becomes successful', {timeout:5000}, async()=>{
+ const modules=[await import('../src/buffered-stdio-host.mjs')];
+ for(const {BufferedStdioHost:Host} of modules) for(const abort of [false,true]){
+  const entered=gate(), release=gate(), stdout=[], stderr=[];
+  const out=new Host(async value=>{entered.open();await release.promise;stdout.push(value);},1,4,1,4);
+  const err=new Host(async value=>{stderr.push(value);},1,4,1,4);
+  try {
+   const record=out.admit('😀');
+   assert.equal((await record.admitted).ok,true);await entered.promise;
+   const pending=out.admit('x');
+   const closed=out.seal();
+   assert.equal((await pending.admitted).code,'CLOSED');
+   let settled=false;closed.then(()=>{settled=true;});
+   const peer=err.admit('ok\n');
+   assert.equal((await peer.delivered).ok,true);
+   assert.equal((await err.seal()).ok,true);
+   assert.deepEqual(stderr,['ok\n']);assert.equal(settled,false);
+   assert.equal(out.accounting.acceptedBytes,4);
+   if(abort){assert.equal(out.abort(),true);assert.equal((await closed).code,'ABORTED');assert.equal((await record.delivered).code,'ABORTED');}
+   release.open();await (out.quiescence??out.physicallyDrained);
+   assert.equal((await closed).ok,!abort);assert.equal((await record.delivered).ok,!abort);
+   assert.deepEqual(stdout,['😀']);assert.equal(out.accounting.acceptedBytes,0);
+   assert.equal(out.abort(),false);
+  } finally {release.open();out.abort();err.abort();}
+ }
+});

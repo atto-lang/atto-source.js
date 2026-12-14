@@ -2,6 +2,9 @@ name: Q31 merge, finish machine and order proofs (host model only)
 on:
   pull_request:
     paths: ['formal/q31-merge-machine.smt2','formal/q31-finish-machine.smt2','formal/q31-finish-order.smt2','.github/workflows/q31-finish-machine.yml']
+  push:
+    branches: [main]
+    paths: ['formal/q31-merge-machine.smt2','formal/q31-finish-machine.smt2','formal/q31-finish-order.smt2','.github/workflows/q31-finish-machine.yml']
 permissions:
   contents: read
 jobs:
@@ -11,11 +14,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Verify exact head and execute all three proofs
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
@@ -27,13 +30,16 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 -version
-          observed="$(timeout 60s z3 -smt2 formal/q31-merge-machine.smt2)"
+          observed="$(timeout 60s z3 -smt2 formal/q31-merge-machine.smt2 2> "$RUNNER_TEMP/q31.stderr")"
+          test ! -s "$RUNNER_TEMP/q31.stderr"
           printf '%s\n' "$observed"
           test "$observed" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat)"
-          observed="$(timeout 60s z3 -smt2 formal/q31-finish-machine.smt2)"
+          observed="$(timeout 60s z3 -smt2 formal/q31-finish-machine.smt2 2> "$RUNNER_TEMP/q31.stderr")"
+          test ! -s "$RUNNER_TEMP/q31.stderr"
           printf '%s\n' "$observed"
           test "$observed" = "$(printf '%s\n' unsat unsat unsat unsat sat sat sat)"
-          observed="$(timeout 60s z3 -smt2 formal/q31-finish-order.smt2)"
+          observed="$(timeout 60s z3 -smt2 formal/q31-finish-order.smt2 2> "$RUNNER_TEMP/q31.stderr")"
+          test ! -s "$RUNNER_TEMP/q31.stderr"
           printf '%s\n' "$observed"
           test "$observed" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

@@ -33,6 +33,7 @@
     "./freestanding-core": "./src/freestanding-core.mjs",
     "./freestanding-core-link": "./src/freestanding-core-link.mjs",
     "./select-runtime": "./src/select-runtime.mjs",
+    "./reusable-i64-read-plan": "./src/reusable-i64-read-plan.mjs",
     "./counted-select-ready-v1": "./src/counted-select-ready-compiler.mjs",
     "./counted-select-i64-batch": "./src/counted-select-i64-batch.mjs",
     "./selectable-i64-channel": "./src/selectable-i64-channel.mjs",
