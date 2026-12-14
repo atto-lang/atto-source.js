@@ -85,8 +85,8 @@ function requireWellFormedCheckedI64Header(source, allowPipeStdout = false) {
     }
     if(allowPipeStdout && hasPipeTemplateOpener(source,i)) {
       // A directive lookalike inside a static template is payload, not code.
-      // Dynamic templates are rejected here, before profile selection or IR.
-      try { i=scanPipeTemplate(source,i,{collect:false,staticOnly:true}).end; }
+      // The typed-local lexer independently restricts every dynamic hole.
+      try { i=scanPipeTemplate(source,i,{collect:false}).end; }
       catch(error) { if(error instanceof SyntaxError)fail(error.message); throw error; }
       continue;
     }
@@ -174,6 +174,27 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
     if (result.length >= MAX_TOKENS) fail('token budget exceeded', start);
     result.push({kind, value, ...start});
   }
+  // Recognize only an argument boundary of the existing closed literal stdio
+  // profile. Bounded backwards scan; no arbitrary expression or metadata can
+  // become a pipe value. The parser still checks capability, arity and scope.
+  function directStdioLiteralBoundary() {
+    let i=result.length-1, previous=0;
+    const is=(at,kind,value)=>result[at]?.kind===kind&&result[at].value===value;
+    while(is(i,'sym',',')) {
+      if(++previous>=32)return false;
+      i--;
+      const t=result[i];
+      if(t?.kind==='localString'||(t?.kind==='id'&&['true','false'].includes(t.value)))i--;
+      else if(t?.kind==='int'){
+        i--;
+        if(is(i,'sym','-'))i--;
+      }else return false;
+    }
+    return is(i,'sym','(')&&result[i-1]?.kind==='id'&&
+      ['print','println','log'].includes(result[i-1].value)&&
+      is(i-2,'sym','.')&&is(i-3,'id','stdio')&&
+      !is(i-4,'sym','.');
+  }
   while (pos < source.length) {
     const start = {line, col};
     const c = source[pos];
@@ -199,9 +220,10 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
       // Static literals only: explicit typed local initializer or existing
       // capability-checked stdout call. Other profiles/providers fail closed.
       const prefix=result.slice(-6).map(t=>t.value).join(' ');
-      const stdoutLiteral=allowPipeStdout &&
-        ['stdio . out . write (','process . stdout . write (','stdio . stdout . write ('].includes(prefix) &&
-        result.slice(-6).every((t,i)=>t.kind===(i%2===0?'id':'sym'));
+      const stdoutLiteral=allowPipeStdout && (
+        (['stdio . out . write (','process . stdout . write (','stdio . stdout . write ('].includes(prefix) &&
+         result.slice(-6).every((t,i)=>t.kind===(i%2===0?'id':'sym')))||
+        directStdioLiteralBoundary());
       const tail=result.slice(-4);
       const typedLocal=allowPipeLocals && tail.length===4 &&
         ['let','val','const'].includes(tail[0].value) && tail[0].kind==='id' &&
@@ -209,13 +231,36 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
         tail[2].kind==='id' && tail[3].kind==='sym' && tail[3].value==='=';
       const admitted=stdoutLiteral||typedLocal;
       let literal;
-      try { literal=scanPipeTemplate(source,pos,{collect:admitted,staticOnly:admitted}); }
+      try { literal=scanPipeTemplate(source,pos,{collect:admitted,staticOnly:admitted&&!typedLocal}); }
       catch(error) {
         if(error instanceof SyntaxError)fail(error.message,start);
         throw error;
       }
       if(!admitted)
         fail('E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED: typed String and checked-provider lowering required',start);
+      if(literal.holes!==0&&typedLocal){
+        if(literal.holes!==literal.ranges.length||literal.holes>8||
+           literal.segments.length!==literal.holes+1||
+           literal.segments.some(v=>!validLocalString(v)))
+          fail('E_PIPE_TEMPLATE_PROFILE: bounded scalar interpolation required',start);
+        // A first checked-expression slice: a bound i64 +/- a canonical
+        // nonnegative decimal literal. Do not admit calls, mutation or coercion.
+        const holes=literal.ranges.map(r=>{
+          const value=source.slice(r.begin,r.end).trim();
+          const identifier=n=>n.length<=64&&isIdentifier(n);
+          if(identifier(value))return {kind:'variable',name:value};
+          const parts=/^([^+\-\r\n]+?)[ \t]*([+-])[ \t]*(0|[1-9][0-9]{0,18})$/u.exec(value);
+          const name=parts?.[1].trim();
+          if(!parts||!identifier(name)||BigInt(parts[3])>MAX)
+            fail('E_PIPE_TEMPLATE_PROFILE: only bound scalar identifiers or checked i64 +/- literal admitted',start);
+          return {kind:'binary',op:parts[2],left:{kind:'variable',name},right:{kind:'int',value:parts[3]}};
+        });
+        while(pos<literal.end)advance();
+        emit('pipeString','<pipe-string>',start);
+        result.at(-1).segments=literal.segments;
+        result.at(-1).holes=holes;
+        continue;
+      }
       const value=literal.segments[0];
       if(literal.holes!==0||literal.segments.length!==1||!validLocalString(value))
         fail('E_STRING_PROFILE: invalid Unicode or byte budget',start);
@@ -1637,6 +1682,7 @@ class Parser {
       }
       switch(expr.kind){
         case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'caughtTypeTest':case 'stageArg':break;
+        case 'pipeString':for(const hole of expr.holes)add(hole);break;
         case 'stageSelf':add(expr.inner);break;
         case 'closedNamedStage':add(expr.input);add(expr.body);break;
         case 'tryCatch':add(expr.body);add(expr.handler);break;
@@ -2344,6 +2390,10 @@ class Parser {
         receiver={kind:'methodCall',receiver,name,args:this.argumentsAfterOpen()};
       }
       return receiver;
+    }
+    if(this.peek().kind==='pipeString'){
+      const tok=this.tokens[this.i++];
+      return {kind:'pipeString',segments:tok.segments,holes:tok.holes};
     }
     if(this.peek().kind==='localString')return {kind:'string',value:this.tokens[this.i++].literal};
     if(this.eat('true'))return {kind:'bool',value:true};
@@ -3108,7 +3158,7 @@ function resolveProgram(parsed, indexLocals) {
       case 'trapOptionMethod':return expr.name==='unwrap'?'option<int>':'bool';
       case 'caughtTypeTest':case 'bool':case 'not':case 'compare':case 'boolCompare':case 'stringCompare':case 'numericCompare':case 'symbolCompare':return 'bool';
       case 'symbol':return 'symbol';
-      case 'string':case 'stringCapture':return 'string';
+      case 'string':case 'stringCapture':case 'pipeString':return 'string';
       case 'boolCapture':return 'bool';
       case 'param':return owner.paramTypes?.[expr.index]??'int';
       case 'newClass':return 'class:'+expr.classIndex;
@@ -3334,6 +3384,20 @@ function resolveProgram(parsed, indexLocals) {
         if(owner.ownerKind==='method'||owner.returnType==='void'||owner.returnType==='infer'||owner.params.includes('Error')||bindings.some(b=>b.name==='Error')||classByName.has('Error')||modules.includes('Error')||[...functions,...generators].some(f=>f.name==='Error'))
           fail('E_EFFECT_PROFILE: explicit result type and unshadowed core Error required');
         return expr;
+      case 'pipeString':{
+        const holes=expr.holes.map(h=>{
+          const value=resolve(h,owner,depth+1,bindings),type=resolvedType(value,owner);
+          const checkedArithmetic=value.kind==='binary'&&['+','-'].includes(value.op)&&
+            ['param','capture'].includes(value.left.kind)&&resolvedType(value.left,owner)==='int'&&
+            value.right.kind==='int';
+          if(!['int','bool'].includes(type)||(!['param','capture','boolCapture'].includes(value.kind)&&!checkedArithmetic))
+            fail('E_PIPE_TEMPLATE_PROFILE: bound int/bool scalar or checked i64 arithmetic required');
+          return {type,value};
+        });
+        const size=expr.segments.reduce((n,v)=>n+new TextEncoder().encode(v).length,0)+holes.reduce((n,h)=>n+(h.type==='int'?20:5),0);
+        if(size>256)fail('E_PIPE_TEMPLATE_PROFILE: worst-case UTF-8 budget');
+        return {kind:'pipeString',segments:expr.segments,holes};
+      }
       case 'int':case 'float':case 'bool':case 'string':case 'symbol':return expr;
       case 'caughtTypeTest':{
         const binding=bindings.findLast(b=>b.name===expr.name);
@@ -3914,6 +3978,13 @@ function emitProgram(program, options) {
       case 'float': return '('+String(Number(expr.value))+')';
       case 'symbol':return '_symbol('+JSON.stringify(expr.value)+')';
       case 'bool': return expr.value?'true':'false';
+      case 'pipeString':{
+        // A statically bounded primitive-only concatenation. Each scalar is
+        // read exactly once, left-to-right; no user conversion or eval.
+        const pieces=[JSON.stringify(expr.segments[0])];
+        expr.holes.forEach((h,i)=>pieces.push('(\'\'+'+emitExpr(h.value,depth+1)+')',JSON.stringify(expr.segments[i+1])));
+        return '('+pieces.join('+')+')';
+      }
       case 'string': return JSON.stringify(expr.value);
       case 'param':return '_p'+expr.index;
       case 'closedNamedStage':return emitNamedStage(expr.body,emitExpr(expr.input,depth+1));

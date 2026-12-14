@@ -4,7 +4,15 @@
 import {tokenizeCountedProfileSource} from './program-v2.mjs';
 const MAX=(1n<<63n)-1n, MIN=-(1n<<63n);
 const reserved=new Set('pub suspends fnc main int bool val let const Channel Future Array new writech readch select nb await when fair first random default over end return if then fi true false and or'.split(' '));
-const expr=(type,code)=>({type,code});
+const expr=(type,code,fold=null,nodes=1)=>({type,code,fold,nodes});
+// Fold only name-free count expressions; preserve intermediate checked overflow.
+function countFold(op,a,b){
+  if(a===null||b===null)return null;
+  const nodes=a.nodes+b.nodes+1;
+  if(a.bad||b.bad||nodes>64)return {nodes,bad:true};
+  const value=op==='+'?a.value+b.value:op==='-'?a.value-b.value:a.value*b.value;
+  return {nodes,value,bad:value<MIN||value>MAX};
+}
 class Parser {
   constructor(source){this.ts=tokenizeCountedProfileSource(source);this.i=0;this.slots=new Map();this.next=0;this.budget=4096;this.depth=0;this.counted=0;this.activeBatch=null;this.pureCondition=false;}
   peek(){return this.ts[this.i];}
@@ -28,7 +36,7 @@ class Parser {
       while(['id','sym'].includes(this.peek().kind)&&Object.hasOwn(prec,this.peek().value)&&prec[this.peek().value]>=min){
         const op=this.peek().value;this.i++;
         const rhs=this.expression(prec[op]+1,projector);
-        if(['+','-','*'].includes(op))lhs=expr('int','_i(('+this.check(lhs,'int')+')'+op+'('+this.check(rhs,'int')+'))');
+        if(['+','-','*'].includes(op))lhs=expr('int','_i(('+this.check(lhs,'int')+')'+op+'('+this.check(rhs,'int')+'))',projector==='@count'?countFold(op,lhs.fold,rhs.fold):null,lhs.nodes+rhs.nodes+1);
         else if(op==='and'||op==='or')lhs=expr('bool','(('+this.check(lhs,'bool')+')'+(op==='and'?'&&':'||')+'('+this.check(rhs,'bool')+'))');
         else lhs=expr('bool','(('+this.check(lhs,'int')+')'+(op==='=='?'===':op==='!='?'!==':op)+'('+this.check(rhs,'int')+'))');
       }
@@ -37,9 +45,9 @@ class Parser {
   }
   primary(projector){
     if(this.eat('(')){const e=this.expression(0,projector);this.need(')');return e;}
-    if(this.eat('-')){if(this.peek().kind==='int'){const raw=this.peek().value;this.i++;const n=-BigInt(raw.replaceAll('_',''));if(n<MIN)this.fail('literal out of range');return expr('int',n+'n');}
-      return expr('int','_i(-('+this.check(this.expression(7,projector),'int')+'))');}
-    if(this.peek().kind==='int')return expr('int',this.literal()+'n');
+    if(this.eat('-')){if(this.peek().kind==='int'){const raw=this.peek().value;this.i++;const n=-BigInt(raw.replaceAll('_',''));if(n<MIN)this.fail('literal out of range');return expr('int',n+'n',{nodes:1,value:n,bad:false});}
+      const operand=this.expression(7,projector);return expr('int','_i(-('+this.check(operand,'int')+'))',null,operand.nodes+1);}
+    if(this.peek().kind==='int'){const n=this.literal();return expr('int',n+'n',{nodes:1,value:n,bad:false});}
     if(projector!==null){const n=this.name();if(projector==='@count')return expr('int',this.get(n,'int').slot);if(n!==projector)this.fail('projection may reference only its binding');return expr('int','_x');}
     if(this.eat('await')){
       if(this.pureCondition)this.fail('effect in condition');
@@ -85,8 +93,9 @@ class Parser {
   // No external producer, arbitrary effect, or handle escape.
   countedSelect(direct){
     if(this.activeBatch)this.fail('await outstanding counted batch first');
-    this.need('(');const count=this.check(this.expression(0,'@count'),'int');this.need(')');
-    const literal=/^-?[0-9]+n$/.test(count)?BigInt(count.slice(0,-1)):null;
+    this.need('(');const countExpr=this.expression(0,'@count'),count=this.check(countExpr,'int');this.need(')');
+    if(countExpr.nodes>64||countExpr.fold?.bad)this.fail('SelectCountInvalid: count expression budget or overflow');
+    const literal=countExpr.fold?.value??null;
     if(literal!==null&&(literal<0n||literal>16n))this.fail('SelectCountInvalid');
     const policy=this.eat('fair')?'fair':(this.eat('first'),'first');
     const over=this.eat('over');if(!over)this.need('{');
@@ -98,7 +107,8 @@ class Parser {
       if(kind==='future')futures.add(s);
       this.need(':');this.need('int');const binding=this.name();
       this.need('->');this.need('{');this.need('return');
-      projects.push('(_x)=>'+this.check(this.expression(0,binding),'int'));
+      const projection=this.expression(0,binding);if(projection.nodes>64)this.fail('counted projection budget');
+      projects.push('(_x)=>'+this.check(projection,'int'));
       this.need(';');this.need('}');cases.push(s.slot);
     }
     if(!cases.length)this.fail('counted select requires at least one arm');
