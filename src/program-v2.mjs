@@ -2537,6 +2537,19 @@ class Parser {
     this.expect(']');
     return this.combinePatterns(parts);
   }
+  // Closed comparison operand: a signed int literal or existing lexical
+  // name. Never parse arbitrary expressions, calls, or implicit binders.
+  scalarPayloadConstraint(at) {
+    if(this.peek().kind==='id'&&!['true','false'].includes(this.peek().value)){
+      const name=this.name();
+      if(name==='_'||GENERATOR_RESERVED.has(name)||isProtectedPreludeIdentity(name))
+        fail('invalid existing payload comparison name',at);
+      return {name};
+    }
+    const value=this.patternLiteral();
+    if(typeof value!=='string')fail('only int payload comparisons admitted',at);
+    return value;
+  }
   patternLiteral() {
     if(this.eat('true'))return true;
     if(this.eat('false'))return false;
@@ -2875,8 +2888,7 @@ class Parser {
               }else if(this.eat('->')){
                 capture();
               }else{
-                payloadConstraint=this.patternLiteral();
-                if(typeof payloadConstraint!=='string')fail('only int payload comparisons admitted',at);
+                payloadConstraint=this.scalarPayloadConstraint(at);
                 if(this.eat('->'))capture();
               }
               this.expect(')');
@@ -2885,8 +2897,7 @@ class Parser {
             }else if(this.eat('of')){
               if(this.eat('_'))payloadConstraint=null;
               else{
-                payloadConstraint=this.patternLiteral();
-                if(typeof payloadConstraint!=='string')fail('only int payload comparisons admitted',at);
+                payloadConstraint=this.scalarPayloadConstraint(at);
               }
               if(this.eat('as'))capture();
             }else{
@@ -2931,7 +2942,8 @@ class Parser {
         if(!value.length)fail('unreachable membership arm');
         for(const item of value)seen.add('int:'+item);
       } else if(tag!=='range') {
-        const key=tag==='integer'?'int:'+value:payloadConstraint!==null?'payload:'+tag+':'+payloadConstraint:tag;
+        const key=tag==='integer'?'int:'+value:payloadConstraint!==null?
+          'payload:'+tag+':'+(typeof payloadConstraint==='string'?'literal:'+payloadConstraint:'name:'+payloadConstraint.name):tag;
         if(payloadConstraint!==null&&seen.has(tag))fail('unreachable constrained ADT arm after full variant',this.peek());
         if(seen.has(key))fail('duplicate match pattern '+key);
         seen.add(key);
@@ -3836,9 +3848,36 @@ function resolveProgram(parsed, indexLocals) {
               }
               const body=resolve(a.body,owner,depth+1,scope);
               if(expr.typed&&resolvedType(body,owner)!=='int')fail('explicit match<int> requires integer arm results');
-              return {value:a.payloadConstraint??null,body};
+              // Resolve the comparator in the surrounding scope, not
+              // the newly introduced capture's scope. Bare names are reads.
+              let comparator=null;
+              if(a.payloadConstraint!==undefined&&typeof a.payloadConstraint!=='string'){
+                comparator=resolve({kind:'variable',name:a.payloadConstraint.name},owner,depth+1,bindings);
+                if(resolvedType(comparator,owner)!=='int')
+                  fail('payload comparison requires an existing int value',null,'E_PATTERN_PAYLOAD_TYPE');
+              }
+              return {value:a.payloadConstraint??null,body,comparator};
             });
-            return {tag,slot,body:branches.length===1?branches[0].body:{kind:'match',subject:{kind:'capture',slot},arms:branches}};
+            let body;
+            if(branches.some(a=>a.comparator!==null)){
+              // A runtime equality constraint is conditional; do not
+              // sort, hoist, or merge it with literal tests. Each reached
+              // comparison reads its operand once after the tag check.
+              if(branches.length>64)fail('runtime payload comparison arm budget exceeded');
+              const tail=branches.at(-1);
+              if(tail.value!==null)fail('runtime payload comparisons require unconditional fallback');
+              body=tail.body;
+              for(let i=branches.length-2;i>=0;i--){
+                const a=branches[i];
+                if(a.value===null)fail('unreachable payload comparison');
+                const right=a.comparator??{kind:'int',value:a.value};
+                body={kind:'if',condition:{kind:'compare',op:'==',left:{kind:'capture',slot},right},yes:a.body,no:body};
+              }
+            }else{
+              body=branches.length===1?branches[0].body:{kind:'match',subject:{kind:'capture',slot},
+                arms:branches.map(({value,body})=>({value,body}))};
+            }
+            return {tag,slot,body};
           });
           return {kind:'adtMatch',adt,subject,arms};
         }
