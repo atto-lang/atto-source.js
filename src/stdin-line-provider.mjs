@@ -9,6 +9,7 @@ export class StdinFrameError extends Error {
 export class StdinLineProvider {
   #source; #buf; #used=0; #chunk=null; #offset=0; #limit; #chunkLimit;
   #busy=false; #eof=false; #failure=null;
+  #closed=false; #closing=false; #closePromise=null; #closeResolve;
   #decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
   constructor(source,maxRecordBytes=65536,maxChunkBytes=65536) {
     if(!source||typeof source[Symbol.asyncIterator]!=="function"||
@@ -30,7 +31,34 @@ export class StdinLineProvider {
     this.#buf.fill(0,0,this.#used);this.#used=0;
     return value;
   }
+  // The source is descriptor-owned. Closing never races iterator.return()
+  // against an outstanding next(); a transport that never completes prevents
+  // quiescence rather than reporting false physical retirement.
+  #clear() {
+    this.#buf.fill(0);this.#used=0;
+    this.#chunk?.fill(0);this.#chunk=null;this.#offset=0;
+  }
+  close() {
+    if(this.#closePromise)return this.#closePromise;
+    this.#closePromise=new Promise(resolve=>{this.#closeResolve=resolve;});
+    this.#closed=true;this.#clear();
+    if(!this.#busy)this.#finishClose();
+    return this.#closePromise;
+  }
+  #finishClose() {
+    if(this.#closing)return;
+    this.#closing=true;
+    const source=this.#source;this.#source=null;
+    Promise.resolve().then(()=>{
+      const retire=source?.return;
+      if(typeof retire==="function")return Promise.resolve(retire.call(source)).then(result=>{
+        if(!result||result.done!==true)throw new StdinFrameError("SOURCE_CLOSE_FAILURE");
+      });
+    }).then(()=>this.#closeResolve(Object.freeze({ok:true})),
+      ()=>this.#closeResolve(Object.freeze({ok:false,code:"SOURCE_CLOSE_FAILURE"})));
+  }
   async read() {
+    if(this.#closed)throw new StdinFrameError("REVOKED");
     if(this.#busy)throw new StdinFrameError("READ_BUSY");
     if(this.#failure)throw this.#failure;
     if(this.#eof)return null;
@@ -51,7 +79,9 @@ export class StdinLineProvider {
         }
         this.#chunk=null;this.#offset=0;
         const next=await this.#source.next();
-        if(next.done) {
+        const done=next.done;
+        if(this.#closed)throw new StdinFrameError("REVOKED");
+        if(done) {
           this.#eof=true;
           return this.#used?this.#record(false):null;
         }
@@ -59,6 +89,7 @@ export class StdinLineProvider {
         // overridable property. Allocate the checked size even if a shared
         // backing buffer grows concurrently; set then fails closed if necessary.
         const chunk=next.value;
+        if(this.#closed)throw new StdinFrameError("REVOKED");
         if(!(chunk instanceof Uint8Array)||typedArrayTag.call(chunk)!=="Uint8Array")throw new StdinFrameError("CHUNK_QUOTA_OR_TYPE");
         const length=typedArrayLength.call(chunk);
         if(length>this.#chunkLimit)throw new StdinFrameError("CHUNK_QUOTA_OR_TYPE");
@@ -67,9 +98,10 @@ export class StdinLineProvider {
         this.#chunk=snapshot;
       }
     } catch (error) {
-      this.#buf.fill(0);this.#used=0;this.#chunk=null;this.#offset=0;
+      this.#clear();
+      if(this.#closed)throw new StdinFrameError("REVOKED");
       this.#failure=error instanceof StdinFrameError?error:new StdinFrameError("SOURCE_FAILURE");
       throw this.#failure;
-    } finally {this.#busy=false;}
+    } finally {this.#busy=false;if(this.#closed)this.#finishClose();}
   }
 }
