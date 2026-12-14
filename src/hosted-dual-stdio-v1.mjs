@@ -34,8 +34,7 @@ export function compileHostedDualStdioV1(source){
     'if(!Number.isSafeInteger(deadline)||deadline<1||deadline>60000)throw new RangeError("invalid shutdown deadline");',
     'for(const q of [host.stdout,host.stderr])if(!q||typeof q.tryAdmitImmediate!=="function"||typeof q.admit!=="function")throw new TypeError("both descriptor capabilities required");',
     'let admissionFailure=null;',
-    'async function emit(q,text){let result=q.tryAdmitImmediate(text);if(result===null)result=await q.admit(text).admitted;if(!result.ok)admissionFailure=result.code;return result.ok;}',
-    ...records.map(([fd,text])=>'if(!await emit(host.'+fd+','+JSON.stringify(text)+'))return {...await host.shutdown(74,deadline),admissionFailure};'),
+    ...records.map(([fd,text])=>'{const q=host.'+fd+',text='+JSON.stringify(text)+';let result=q.tryAdmitImmediate(text);if(result===null)result=await q.admit(text).admitted;if(!result.ok){admissionFailure=result.code;return {...await host.shutdown(74,deadline),admissionFailure};}}'),
     'return {...await host.shutdown('+Number(n.value)+',deadline),admissionFailure};',
     '}'
   ];
