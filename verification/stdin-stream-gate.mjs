@@ -78,5 +78,34 @@ for(const path of process.argv.slice(2)){
   assert.deepEqual(await done,{ok:true});assert.equal(calls,1);
  }
  console.log("PASS per-demand stream cancellation: 12 outcome/order cases and close/revoke fences",path);
+
+ // Explicit select admission has the same held semantics as ordinary JS
+ // next, including already staged records and terminal outcomes.
+ for(const outcome of ["record","eof","failure","invalid"]){
+  let calls=0;
+  const g=new G({[Symbol.asyncIterator](){return this;},async next(){
+   calls++;
+   if(outcome==="failure")throw Error("transport");
+   return outcome==="eof"?{done:true}:{done:false,value:outcome==="invalid"?Buffer.from([255,10]):Buffer.from("x\ny\n")};
+  },async return(){return {done:true};}},8,16);
+  const l=g.open().token,a=g.reserveNext(l);assert(a.ok&&g.retire(a.token));
+  assert(await a.wake);assert(g.abandon(a.token));
+  const b=g.reserveNext(l);assert(b.ok&&b.token!==a.token);
+  assert.equal(g.wakeToken,null);assert.equal(g.dispatch(b.token).state,"waiting");
+  assert.equal(g.next(l).code,"READ_BUSY");assert.equal(g.reserveNext(l).code,"READ_BUSY");
+  assert(g.retire(b.token));assert(await b.wake);assert(g.abandon(b.token));
+  assert.equal(g.dispatch(b.token).state,"stale");
+  const c=g.reserveNext(l);assert(c.ok&&c.token!==b.token);
+  assert(!g.abandon(a.token)&&!g.retire(b.token)&&g.retire(c.token));
+  assert(await c.wake);assert.equal(g.dispatch(b.token).state,"stale");
+  assert.deepEqual(await g.dispatch(c.token).result,outcome==="record"?{ok:true,value:"x"}:outcome==="eof"?{ok:true,value:null}:{ok:false,code:"SOURCE_FAILURE"});
+  assert.equal(g.dispatch(c.token).state,"stale");
+  if(outcome==="record"){
+   const d=g.next(l);assert(g.retire(d.token)&&await d.wake);
+   assert.deepEqual(await g.dispatch(d.token).result,{ok:true,value:"y"});assert(g.close(l));
+  }else assert.equal(g.reserveNext(l).code,"STALE_LEASE");
+  assert.equal(calls,1);assert.deepEqual(await g.revoke(),{ok:true});
+ }
+ console.log("PASS held stream selection: staged record and terminal outcomes remain unconsumed until commit",path);
  console.log("PASS stream gate: per-demand tokens, successor replay, dual retirement, dispatch-close microtask",path);
 }
