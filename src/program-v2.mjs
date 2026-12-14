@@ -1705,7 +1705,7 @@ class Parser {
         this.readPatternEnum();
         continue;
       }
-      if(this.peek().value==='const'&&this.tokens[this.i+1]?.value==='Pattern'){
+      if((this.peek().value==='const'&&this.tokens[this.i+1]?.value==='Pattern')||(this.peek().value==='Pattern'&&this.tokens[this.i+1]?.value==='@')){
         if(functions.length||modules.length||classes.length||generators.length||exportDeclarations.length)
           fail('compile-time Pattern declarations must precede runtime declarations in this profile',this.peek());
         this.readPatternConstant();
@@ -2451,8 +2451,12 @@ class Parser {
     return entry.pattern;
   }
   combinePatterns(parts) {
-    const values=[],types=[];
+    const values=[],types=[],variants=[];
     for(const part of parts){
+      for(const v of part.variants??[]){
+        if(variants.some(x=>x.tag===v.tag))fail('duplicate variant domain in pattern set',this.peek());
+        variants.push(v);
+      }
       for(const v of part.values){
         if(values.includes(v))fail('duplicate pattern literal alternative',this.peek());
         values.push(v);
@@ -2461,10 +2465,11 @@ class Parser {
         if(types.includes(t))fail('duplicate canonical type in pattern set',this.peek());
         types.push(t);
       }
-      if(values.length+types.length>64)fail('compile-time pattern expansion limit',this.peek());
+      if(values.length+types.length+variants.length>64)fail('compile-time pattern expansion limit',this.peek());
     }
-    if(!values.length&&!types.length)fail('empty pattern set',this.peek());
-    return {values,types};
+    if(!values.length&&!types.length&&!variants.length)fail('empty pattern set',this.peek());
+    if(variants.length&&(values.length||types.length))fail('mixed scalar and variant Pattern set unsupported in this profile',this.peek());
+    return {values,types,...(variants.length?{variants}:{})};
   }
   scalarPatternTypeAtom() {
     const builtin=new Map([['int','int'],['Int','int'],['bool','bool'],['boolean','bool'],
@@ -2496,12 +2501,18 @@ class Parser {
     const list=this.eat('in'),parts=[];
     if(list&&this.peek().value!=='['){
       const entry=this.patternRef(true);
-      if(entry.values.length)fail('is in requires type-test-only Pattern[]',this.peek());
+      if(entry.values.length||(entry.variants??[]).some(v=>v.kind!=='type'))fail('is in requires type-test-only Pattern[]',this.peek());
       return entry;
     }
     if(list)this.expect('[');
     do {
-      parts.push(this.scalarPatternTypeAtom());
+      if(list&&this.patternConstants.has(this.peek().value)){
+        const p=this.patternRef(false);
+        if(p.values.length||(p.variants??[]).some(v=>v.kind!=='type'))fail('is in requires type-test-only patterns',this.peek());
+        parts.push(p);
+      }else if(['Some','None','Ok','Err'].includes(this.peek().value)){
+        parts.push({values:[],types:[],variants:[{tag:this.name(),kind:'type'}]});
+      }else parts.push(this.scalarPatternTypeAtom());
     } while(list&&this.eat(','));
     if(list)this.expect(']');
     return this.combinePatterns(parts);
@@ -2578,6 +2589,7 @@ class Parser {
     if(depth>32)fail('compile-time pattern nesting limit',this.peek());
     if(this.eat('on')){
       if(this.patternConstants.has(this.peek().value))return this.patternRef(false);
+      if(['Some','None','Ok','Err'].includes(this.peek().value))return {values:[],types:[],variants:[{tag:this.name(),kind:'variant'}]};
       return {values:[this.patternLiteral()],types:[]};
     }
     if(this.eat('match'))return this.closedMatcherPattern();
@@ -2586,8 +2598,11 @@ class Parser {
     return this.patternRef(false);
   }
   readPatternConstant() {
-    this.expect('const');this.expect('Pattern');
-    const array=this.eat('[');
+    const sigil=this.peek().value==='Pattern';
+    if(!sigil)this.expect('const');
+    this.expect('Pattern');
+    if(sigil)this.expect('@');
+    const array=!sigil&&this.eat('[');
     if(array)this.expect(']');
     const index=this.i,name=this.name();
     if(this.patternConstants.has(name)||this.patternTypeAliases.has(name)||this.patternEnums.has(name)||GENERATOR_RESERVED.has(name)||name==='Pattern')
@@ -2700,6 +2715,7 @@ class Parser {
     return entry.elements[Number(index)];
   }
   scalarPatternArm(pattern) {
+    if(pattern.variants?.length)fail('variant Pattern requires an ADT subject',this.peek());
     if(pattern.values.some(v=>typeof v==='boolean')) {
       if(pattern.types.length||pattern.values.some(v=>typeof v!=='boolean'))
         fail('mixed boolean pattern sets unsupported in this profile',this.peek());
@@ -2832,17 +2848,23 @@ class Parser {
     let family=null,wildcard=false,namedPatternSeen=false,namedProfileOverlap=false;
     const ended=()=>braced?this.peek().value==='}':this.peek().value==='end';
     while(!ended()&&this.peek().kind!=='eof') {
-      let tag=null, bind=null, value=null, interval=null, resolvedTypeWildcard=false, guardFalse=false, payloadConstraint=null, constCapture=false;
+      let tag=null, bind=null, value=null, interval=null, resolvedTypeWildcard=false, guardFalse=false, payloadConstraint=null, constCapture=false, variantTags=null;
+      const admitDescriptor=p=>{
+        if(p.variants?.length){
+          if(family==='int'||p.values.length||p.types.length)fail('cannot mix scalar and ADT patterns',this.peek());
+          family='adt';variantTags=p.variants.map(v=>v.tag);tag=variantTags[0];
+          return;
+        }
+        if(family==='adt')fail('cannot mix scalar and ADT patterns',this.peek());
+        family='int';const r=this.scalarPatternArm(p);tag=r.tag;value=r.value;resolvedTypeWildcard=tag==='wildcard';
+      };
       const canonicalDefault=this.eat('default');
       const legacyElse=!canonicalDefault&&this.eat('else');
       if(canonicalDefault||legacyElse) {
         if(family==='adt')fail('ADT match requires exhaustive named variants, not default',this.peek());
         family='int';tag='wildcard';
       } else if(hasOver&&(this.peek().value==='in'||this.peek().value==='is')){
-        if(family==='adt')fail('cannot mix scalar and ADT patterns',this.peek());
-        family='int';
-        const resolved=this.scalarPatternArm(this.patternDescriptor());
-        tag=resolved.tag;value=resolved.value;resolvedTypeWildcard=tag==='wildcard';
+        admitDescriptor(this.patternDescriptor());
       } else {
         const prefixed=this.eat('on');
         const at=this.peek();
@@ -2860,10 +2882,7 @@ class Parser {
           if(descriptor.interval){tag='range';interval=descriptor.interval;}
           else{const resolved=this.scalarPatternArm(descriptor);tag=resolved.tag;value=resolved.value;}
         } else if(this.patternConstants.has(at.value)){
-          if(family==='adt')fail('cannot mix scalar and ADT patterns',at);
-          family='int';
-          const resolved=this.scalarPatternArm(prefixed?this.patternRef(false):this.directPatternRef());
-          tag=resolved.tag;value=resolved.value;resolvedTypeWildcard=tag==='wildcard';
+          admitDescriptor(prefixed?this.patternRef(false):this.directPatternRef());
         } else if(this.eat('_')){
           if(family==='adt')fail('ADT match forbids wildcard');
           family='int';tag='wildcard';
@@ -2900,6 +2919,9 @@ class Parser {
                 payloadConstraint=this.scalarPayloadConstraint(at);
               }
               if(this.eat('as'))capture();
+            }else if(['->',':','{'].includes(this.peek().value)){
+              // Bare variant identity tests do not extract a payload.
+              bind=null;
             }else{
               // Legacy profile retained during migration.
               this.expect('(');
@@ -2941,6 +2963,8 @@ class Parser {
         value=value.filter(item=>!seen.has('int:'+item));
         if(!value.length)fail('unreachable membership arm');
         for(const item of value)seen.add('int:'+item);
+      } else if(variantTags){
+        for(const v of variantTags){if(seen.has(v))fail('duplicate or unreachable variant pattern '+v,this.peek());seen.add(v);}
       } else if(tag!=='range') {
         const key=tag==='integer'?'int:'+value:payloadConstraint!==null?
           'payload:'+tag+':'+(typeof payloadConstraint==='string'?'literal:'+payloadConstraint:'name:'+payloadConstraint.name):tag;
@@ -3000,10 +3024,10 @@ class Parser {
       for(let i=prefix.length-1;i>=0;i--){
         body={...prefix[i],body};
       }
-      const separated=this.eat(',');
+      const separated=this.eat(',')||(hasOver&&this.eat(';'));
       if(!block&&!separated&&!ended()&&!['on','in','is','default','else'].includes(this.peek().value))
         fail('expected match arm boundary',this.peek());
-      arms.push({tag,bind,value,body,interval,resolvedTypeWildcard,...(payloadConstraint!==null?{payloadConstraint}:{}),...(constCapture?{constCapture:true}:{}),...(guardFalse?{guardFalse:true}:{})});
+      for(const selectedTag of variantTags??[tag])arms.push({tag:selectedTag,bind,value,body,interval,resolvedTypeWildcard,...(payloadConstraint!==null?{payloadConstraint}:{}),...(constCapture?{constCapture:true}:{}),...(guardFalse?{guardFalse:true}:{})});
       if(arms.length>256)fail('match arm limit');
     }
     this.expect(braced?'}':'end');
