@@ -11,7 +11,7 @@ import {validLocalString,validateProgramIRV2,PROGRAM_IR_VERSION,PROGRAM_IR_DIALE
 import {TESTING_SCALAR_SOURCE, TESTING_SCALAR_EXPORTS} from './compiler-owned-testing-scalar.mjs';
 import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
-import {isCoreConstructor,isProtectedPreludeIdentity} from './automatic-prelude.mjs';
+import {isCoreConstructor,isProtectedPreludeIdentity,coreVariantPattern} from './automatic-prelude.mjs';
 import {coreBooleanIntrinsic,isCoreBooleanUnit} from './core-boolean-intrinsics.mjs';
 /**
  * Experimental Oreslang program-to-ESM v2 slice:
@@ -2480,8 +2480,24 @@ class Parser {
   }
   // Pattern descriptors exist only inside the parser. The existing checked
   // scalar match IR receives bounded canonical literals or an int-domain proof.
+  hasPatternName(name) {
+    return this.patternConstants.has(name)||coreVariantPattern(name)!==null;
+  }
+  resolvePatternName(name) {
+    if(this.patternConstants.has(name))return this.patternConstants.get(name);
+    const core=coreVariantPattern(name);
+    if(!core)return undefined;
+    // The flat declaration profile resolves explicit Pattern declarations
+    // first. Once used, an auto-import participates in the existing
+    // conservative no-escape/no-shadow checks. Do not insert unused names.
+    if(this.patternTypeAliases.has(name)||this.patternEnums.has(name))
+      fail('ambiguous core Pattern name '+name,this.peek());
+    const entry={array:false,pattern:{values:[],types:[],variants:[{tag:core.tag,kind:core.kind}]},elements:null};
+    this.patternConstants.set(name,entry);
+    return entry;
+  }
   patternRef(array) {
-    const at=this.peek(),entry=this.patternConstants.get(at.value);
+    const at=this.peek(),entry=this.resolvePatternName(at.value);
     if(at.kind!=='id'||!entry||entry.array!==array)
       fail('expected previously declared compile-time '+(array?'Pattern[]':'Pattern'),at);
     this.patternUses.add(this.i++);
@@ -2543,7 +2559,7 @@ class Parser {
     }
     if(list)this.expect('[');
     do {
-      if(list&&this.patternConstants.has(this.peek().value)){
+      if(list&&this.hasPatternName(this.peek().value)){
         const p=this.patternRef(false);
         if(p.values.length||(p.variants??[]).some(v=>v.kind!=='type'))fail('is in requires type-test-only patterns',this.peek());
         parts.push(p);
@@ -2573,7 +2589,7 @@ class Parser {
     if(depth>32)fail('compile-time pattern nesting limit',this.peek());
     if(this.peek().value!=='[')return this.patternRef(true);
     const next=this.tokens[this.i+1];
-    if(['on','is','in'].includes(next?.value)||this.patternConstants.has(next?.value))
+    if(['on','is','in'].includes(next?.value)||this.hasPatternName(next?.value))
       return this.patternArray(depth+1);
     this.expect('[');
     const parts=[];
@@ -2625,7 +2641,7 @@ class Parser {
   patternDescriptor(depth=0) {
     if(depth>32)fail('compile-time pattern nesting limit',this.peek());
     if(this.eat('on')){
-      if(this.patternConstants.has(this.peek().value))return this.patternRef(false);
+      if(this.hasPatternName(this.peek().value))return this.patternRef(false);
       if(['Some','None','Ok','Err'].includes(this.peek().value))return {values:[],types:[],variants:[{tag:this.name(),kind:'variant'}]};
       return {values:[this.patternLiteral()],types:[]};
     }
@@ -2738,7 +2754,7 @@ class Parser {
     return entry.interval?{values:[],types:[],interval:entry.interval}:{values:[value],types:[]};
   }
   directPatternRef() {
-    const at=this.peek(),entry=this.patternConstants.get(at.value);
+    const at=this.peek(),entry=this.resolvePatternName(at.value);
     if(at.kind!=='id'||!entry)fail('unknown compile-time Pattern',at);
     if(this.tokens[this.i+1]?.value!=='[')return this.patternRef(false);
     if(!entry.array||!Array.isArray(entry.elements))fail('index requires Pattern[]',at);
@@ -2905,7 +2921,7 @@ class Parser {
       } else {
         const prefixed=this.eat('on');
         const at=this.peek();
-        const bare=hasOver&&(this.patternConstants.has(at.value)||this.patternEnums.has(at.value)||['_','Some','None','Ok','Err'].includes(at.value));
+        const bare=hasOver&&(this.hasPatternName(at.value)||this.patternEnums.has(at.value)||['_','Some','None','Ok','Err'].includes(at.value));
         if(!prefixed&&!bare)fail("expected 'on' or a closed direct Pattern arm",at);
         if(!prefixed&&this.patternConstants.has(at.value)&&['Some','None','Ok','Err'].includes(at.value))
           fail('ambiguous stored Pattern and ADT constructor name',at);
@@ -2918,7 +2934,7 @@ class Parser {
           const descriptor=this.namedPatternEnumRef();
           if(descriptor.interval){tag='range';interval=descriptor.interval;}
           else{const resolved=this.scalarPatternArm(descriptor);tag=resolved.tag;value=resolved.value;}
-        } else if(this.patternConstants.has(at.value)){
+        } else if(this.hasPatternName(at.value)){
           admitDescriptor(prefixed?this.patternRef(false):this.directPatternRef());
         } else if(this.eat('_')){
           if(family==='adt')fail('ADT match forbids wildcard');
