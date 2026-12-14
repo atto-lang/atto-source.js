@@ -2819,7 +2819,7 @@ class Parser {
     let family=null,wildcard=false,namedPatternSeen=false,namedProfileOverlap=false;
     const ended=()=>braced?this.peek().value==='}':this.peek().value==='end';
     while(!ended()&&this.peek().kind!=='eof') {
-      let tag=null, bind=null, value=null, interval=null, resolvedTypeWildcard=false, guardFalse=false;
+      let tag=null, bind=null, value=null, interval=null, resolvedTypeWildcard=false, guardFalse=false, payloadConstraint=null, constCapture=false;
       const canonicalDefault=this.eat('default');
       const legacyElse=!canonicalDefault&&this.eat('else');
       if(canonicalDefault||legacyElse) {
@@ -2862,13 +2862,33 @@ class Parser {
           } else {
             // New syntax is explicit; unsupported dotted value comparisons
             // and constrained or mutable captures cannot become binders.
+            const capture=()=>{
+              constCapture=this.eat('@')||this.eat('const');
+              bind=this.name();
+              if(bind==='_'||GENERATOR_RESERVED.has(bind)||isProtectedPreludeIdentity(bind))
+                fail('invalid explicit payload binding name',at);
+            };
             if(this.eat('.')){
               this.expect('(');
-              if(this.eat('_'))bind=null;
-              else {this.expect('->');bind=this.name();}
+              if(this.eat('_')){
+                if(this.eat('->'))capture();
+              }else if(this.eat('->')){
+                capture();
+              }else{
+                payloadConstraint=this.patternLiteral();
+                if(typeof payloadConstraint!=='string')fail('only int payload comparisons admitted',at);
+                if(this.eat('->'))capture();
+              }
               this.expect(')');
             }else if(this.eat('as')){
-              bind=this.name();
+              capture();
+            }else if(this.eat('of')){
+              if(this.eat('_'))payloadConstraint=null;
+              else{
+                payloadConstraint=this.patternLiteral();
+                if(typeof payloadConstraint!=='string')fail('only int payload comparisons admitted',at);
+              }
+              if(this.eat('as'))capture();
             }else{
               // Legacy profile retained during migration.
               this.expect('(');
@@ -2911,7 +2931,8 @@ class Parser {
         if(!value.length)fail('unreachable membership arm');
         for(const item of value)seen.add('int:'+item);
       } else if(tag!=='range') {
-        const key=tag==='integer'?'int:'+value:tag;
+        const key=tag==='integer'?'int:'+value:payloadConstraint!==null?'payload:'+tag+':'+payloadConstraint:tag;
+        if(payloadConstraint!==null&&seen.has(tag))fail('unreachable constrained ADT arm after full variant',this.peek());
         if(seen.has(key))fail('duplicate match pattern '+key);
         seen.add(key);
       }
@@ -2970,7 +2991,7 @@ class Parser {
       const separated=this.eat(',');
       if(!block&&!separated&&!ended()&&!['on','in','is','default','else'].includes(this.peek().value))
         fail('expected match arm boundary',this.peek());
-      arms.push({tag,bind,value,body,interval,resolvedTypeWildcard,...(guardFalse?{guardFalse:true}:{})});
+      arms.push({tag,bind,value,body,interval,resolvedTypeWildcard,...(payloadConstraint!==null?{payloadConstraint}:{}),...(constCapture?{constCapture:true}:{}),...(guardFalse?{guardFalse:true}:{})});
       if(arms.length>256)fail('match arm limit');
     }
     this.expect(braced?'}':'end');
@@ -2980,10 +3001,12 @@ class Parser {
       const result=tags.has('Ok')||tags.has('Err');
       if(option&&result)fail('cannot mix Option and Result variant patterns');
       const required=option?['Some','None']:['Ok','Err'];
-      if(arms.length!==2||required.some(tag=>!tags.has(tag)))
-        fail('non-exhaustive ADT match; expected '+required.join('/'));
+      if(required.some(tag=>!arms.some(a=>a.tag===tag&&a.payloadConstraint===undefined)))
+        fail('non-exhaustive ADT match; expected unconditional '+required.join('/'));
       return {kind:'adtMatch',adt:option?'option<int>':'result<int,int>',
-        typed,subject,arms:arms.map(arm=>({tag:arm.tag,bind:arm.bind,body:arm.body}))};
+        typed,subject,arms:arms.map(arm=>({tag:arm.tag,bind:arm.bind,body:arm.body,
+          ...(arm.payloadConstraint!==undefined?{payloadConstraint:arm.payloadConstraint}:{}),
+          ...(arm.constCapture?{constCapture:true}:{})}))};
     }
     if(namedPatternSeen&&namedProfileOverlap)fail('overlapping ordinary named pattern enum match');
     if(arms.some(a=>a.tag==='range'))return this.lowerNamedRangeMatch(subject,arms,intervalSlot,typed);
@@ -3787,6 +3810,38 @@ function resolveProgram(parsed, indexLocals) {
         if(adt==='trapResult'&&expr.arms.some(arm=>arm.tag==='Err'&&arm.bind!==null)&&
            !(subject.kind==='trap'&&subject.operandType==='int'))
           fail('E_ERROR_BINDING: typed Error binding requires a proven scalar trap; mixed returned Err payload is not Error');
+        // Scalar-only new capture forms: dispatch the already tag-checked
+        // payload through existing validated scalar match IR. Each arm gets
+        // a separate lexical name scope, even when the underlying slot is
+        // shared. No new IR opcode or unchecked runtime projection.
+        const refined=expr.arms.some(a=>a.payloadConstraint!==undefined||a.constCapture);
+        if(refined){
+          if(!['option<int>','result<int,int>'].includes(subjectType)||adt!==subjectType)
+            fail('constrained/const capture requires a checked scalar ADT',null,'E_PATTERN_PAYLOAD_TYPE');
+          const tags=[...new Set(expr.arms.map(a=>a.tag))];
+          const arms=tags.map(tag=>{
+            const group=expr.arms.filter(a=>a.tag===tag);
+            const needsSlot=group.some(a=>a.bind!==null||a.payloadConstraint!==undefined);
+            let slot=null;
+            if(needsSlot){
+              if(tag==='None'||nextCaptureSlot>=MAX_TOKENS)fail('invalid ADT capture slot');
+              slot=nextCaptureSlot++;
+            }
+            const branches=group.map(a=>{
+              let scope=bindings;
+              if(a.bind!==null){
+                if(owner.params.includes(a.bind)||bindings.some(b=>b.name===a.bind))
+                  fail('ADT payload binding shadows an existing name '+a.bind);
+                scope=[...bindings,{name:a.bind,slot,type:'int'}];
+              }
+              const body=resolve(a.body,owner,depth+1,scope);
+              if(expr.typed&&resolvedType(body,owner)!=='int')fail('explicit match<int> requires integer arm results');
+              return {value:a.payloadConstraint??null,body};
+            });
+            return {tag,slot,body:branches.length===1?branches[0].body:{kind:'match',subject:{kind:'capture',slot},arms:branches}};
+          });
+          return {kind:'adtMatch',adt,subject,arms};
+        }
         const arms=expr.arms.map(arm=>{
           let slot=null,scope=bindings;
           if(arm.bind!==null){
