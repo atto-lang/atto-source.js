@@ -101,3 +101,29 @@ test('late checked projection failure discards prefix, detaches every alias, pre
   }
   console.log('LATE_PROJECTION_FAILURE_PASS rounds=128');
 });
+
+test('projection cannot reenter the serialized batch driver or consume peers',async()=>{
+  for(let round=0;round<128;round++){
+    const a=new Channel(2),peer=new Future();
+    a.tryWrite(7n);a.tryWrite(9n);
+    let calls=0,losers=0;
+    const batch=new Batch(1,[a,peer],'first',[
+      v=>{
+        calls++;
+        assert.equal(a.pendingReaders+peer.pendingWaiters,0);
+        assert.throws(()=>batch.cancel(),/reentry/);
+        assert.throws(()=>batch.pump(),/reentry/);
+        return v;
+      },
+      v=>{losers++;return v;}
+    ]);
+    assert.equal(batch.pump(),true);assert.equal(batch.pump(),true);
+    assert.deepEqual(await batch.completion,[7n]);
+    assert.deepEqual([calls,losers],[1,0]);
+    assert.equal(batch.cancel(),false);assert.equal(batch.pump(),false);
+    assert.equal(a.tryRead().value,9n);
+    assert.equal(peer.status,'pending');assert.equal(peer.resolve(42n),true);
+    assert.equal(a.pendingReaders+peer.pendingWaiters,0);
+  }
+  console.log('COUNTED_PROJECTION_REENTRY_PASS rounds=128');
+});
