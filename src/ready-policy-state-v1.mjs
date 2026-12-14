@@ -43,15 +43,16 @@ export class ReadyPolicyState {
     this.#last=now;this.#committed=true;return true;
   }
   // Earliest eligible tick assuming no intervening commits. No reservation or
-  // scheduling side effect. null: exhausted or no representable future tick.
+  // scheduling side effect. Only ready/future results carry a tick.
   next_eligible(now){
-    if(!this.#valid(now))throw new RangeError("invalid policy clock");
+    if(!this.#valid(now))return {kind:"invalid",tick:null};
     const {rate,period,burst,cooldown,limit}=this.#p;
-    if(limit&&this.#count>=limit)return null;
+    if(limit&&this.#count>=limit)return {kind:"exhausted",tick:null};
     let t=now;const later=x=>{if(x>t)t=x};
     if(this.#committed)later(this.#last+cooldown);
     if(rate&&BigInt(this.#size-this.#expired(now))>=rate)later(this.#history[this.#head]+period);
     if(burst){const gap=period-this.#available(now);if(gap>0n)later(now+gap/rate+(gap%rate===0n?0n:1n));}
-    return t<=ReadyPolicyState.#MAX?t:null;
+    return t>ReadyPolicyState.#MAX?{kind:"out_of_range",tick:null}:
+      {kind:t===now?"ready":"future",tick:t};
   }
 }
