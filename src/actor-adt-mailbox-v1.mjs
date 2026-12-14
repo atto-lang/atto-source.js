@@ -27,7 +27,7 @@ export class Mailbox {
     if(this.#pending.size+this.#count>=this.#slots||length>this.#capacity-this.#bytes)throw new Error('full');
     if(this.#serial===maxTicket)throw new Error('exhausted');
     const ticket=Object.freeze({});
-    this.#pending.set(ticket,{length,value});
+    this.#pending.set(ticket,{length,value,ticket});
     this.#serial++;this.#bytes+=length;return ticket;
   }
   #entry(ticket){
@@ -51,6 +51,12 @@ export class Mailbox {
     this.#count--;this.#bytes-=entry.length;
     return entry;
   }
+  // Snapshot actual committed ticket and value; no queue storage escapes.
+  peekCommitted(){
+    if(!this.#count)return {kind:this.#closed?'closed_drained':'open_empty'};
+    const entry=this.#queued[this.#head];
+    return {kind:'message',ticket:entry.ticket,value:{...entry.value}};
+  }
   // Dequeue is not handler completion, durable settlement or application ACK.
   poll(){
     if(!this.#count)return {kind:this.#closed?'closed_drained':'open_empty'};
@@ -69,4 +75,84 @@ export class Mailbox {
   close(){
     this.#closed=true;for(const entry of this.#pending.values())this.#bytes-=entry.length;this.#pending.clear();
   }
+}
+
+
+// Serialized trusted-host logical identity. No scheduler/tenant authentication.
+// A bounded tombstone ledger deliberately fails closed; production reclamation
+// and globally unique identity issuance remain outside this adapter.
+const identityFields=['sender','senderIncarnation','sequence','receiver','receiverIncarnation'];
+function uint64(n){return typeof n==='bigint'&&n>0n&&n<=maxTicket;}
+function copyIdentity(id){
+  if(id===null||typeof id!=='object')throw new Error('identity');
+  const result={};
+  for(const key of identityFields){
+    const d=Object.getOwnPropertyDescriptor(id,key);
+    if(!d||!Object.hasOwn(d,'value')||!uint64(d.value))throw new Error('identity');
+    result[key]=d.value;
+  }
+  return Object.freeze(result);
+}
+const identityKey=id=>identityFields.map(k=>id[k].toString()).join(':');
+function matchesValue(actual,expected){
+  return expected!==null&&typeof expected==='object'&&
+    actual.kind===expected.kind&&actual.value===expected.value;
+}
+export class ScopedMailbox {
+  #inner; #receiver; #incarnation; #budget; #seen=new Set(); #active=new Map();
+  constructor(receiver,incarnation,slots,capacity,budget){
+    if(!uint64(receiver)||!uint64(incarnation)||!Number.isSafeInteger(budget)||budget<1||budget>65536)
+      throw new RangeError('identity bounds');
+    this.#inner=new Mailbox(slots,capacity);
+    this.#receiver=receiver;this.#incarnation=incarnation;this.#budget=budget;
+  }
+  stats(){return this.#inner.stats();}
+  reserve(input,frame){
+    const id=copyIdentity(input),key=identityKey(id);
+    if(id.receiver!==this.#receiver||id.receiverIncarnation!==this.#incarnation||this.#seen.has(key))
+      throw new Error('identity');
+    if(this.#seen.size>=this.#budget)throw new Error('budget');
+    const ticket=this.#inner.reserve(frame);
+    this.#seen.add(key);this.#active.set(ticket,{id,committed:false});
+    return ticket;
+  }
+  commit(ticket){
+    const entry=this.#active.get(ticket);
+    if(!entry||entry.committed)throw new Error('ticket');
+    this.#inner.commit(ticket);entry.committed=true;
+  }
+  rollback(ticket){
+    this.#inner.rollback(ticket);this.#active.delete(ticket);
+  }
+  replayHead(){
+    const head=this.#inner.peekCommitted();
+    if(head.kind!=='message')return head;
+    const entry=this.#active.get(head.ticket);
+    if(!entry?.committed)throw new Error('identity mapping');
+    return {kind:'message',id:{...entry.id},value:head.value};
+  }
+  replayPoll(expected){
+    // Read the trusted caller's plain data before observing the actual queue.
+    // No user-defined property reads occur between the observation and dequeue.
+    const kind=Object.getOwnPropertyDescriptor(expected??{},'kind')?.value;
+    let id,value;
+    if(kind==='message'){
+      id=copyIdentity(Object.getOwnPropertyDescriptor(expected,'id')?.value);
+      const raw=Object.getOwnPropertyDescriptor(expected,'value')?.value;
+      if(raw===null||typeof raw!=='object')throw new Error('replay');
+      value={kind:Object.getOwnPropertyDescriptor(raw,'kind')?.value,
+        value:Object.getOwnPropertyDescriptor(raw,'value')?.value};
+    }
+    const actual=this.replayHead();
+    if(actual.kind!==kind||(kind==='message'&&
+      (identityKey(actual.id)!==identityKey(id)||!matchesValue(actual.value,value))))throw new Error('replay');
+    const head=this.#inner.peekCommitted(), result=this.#inner.poll();
+    if(head.kind==='message')this.#active.delete(head.ticket);
+    return result;
+  }
+  close(){
+    this.#inner.close();
+    for(const [ticket,entry] of this.#active)if(!entry.committed)this.#active.delete(ticket);
+  }
+  abort(){const n=this.#inner.abort();this.#active.clear();return n;}
 }
