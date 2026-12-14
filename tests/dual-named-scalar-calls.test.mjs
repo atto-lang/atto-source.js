@@ -33,7 +33,7 @@ test('invalid binding or unproved reorder cannot publish either JS mode',()=>{
 });
 
 test('ordered named arguments preserve first fault in emitted trusted and metered ESM',async()=>{
-  const div='1/0', mod='Integer.mod(1,0)';
+  const div='Integer.rem(1,0)', mod='Integer.mod(1,0)';
   for(const compiler of [compile,compileUntrusted]){
     for(const [args,expected] of [
       ['a:'+div+',b='+mod,/^Division by zero$/],
@@ -58,7 +58,7 @@ test('metered ordered actuals and callee enter exactly once per successful invoc
 test('faulting prefix skips later operand and invocation in metered ESM',async()=>{
   // Two entries per failing call: main and first operand. A suffix call
   // or premature invocation would exhaust the fuel earlier.
-  const s=prefix+'fnc bad(): int { return 1/0; } pub fnc main(): int { return f(a=bad(),b:four()); }';
+  const s=prefix+'fnc bad(): int { return Integer.rem(1,0); } pub fnc main(): int { return f(a=bad(),b:four()); }';
   const ns=await import('data:text/javascript,'+encodeURIComponent(compileUntrusted(s)));
   for(let i=0;i<2047;i++)assert.throws(()=>ns.main(),e=>e instanceof RangeError&&e.message==='Division by zero');
   assert.throws(()=>ns.main(),e=>e.code==='ATTO_GUEST_FUEL_EXHAUSTED');
