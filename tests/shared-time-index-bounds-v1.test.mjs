@@ -13,7 +13,7 @@ function opt(got,want){
   assert.equal(got.value,want);
 }
 test('compile exact shared source, validate IR, execute generated ESM',async()=>{
-  assert.equal(createHash('sha1').update('blob '+raw.length+'\0').update(raw).digest('hex'),'252442b40a925136d0332354d08944de6c4d96ec');
+  assert.equal(createHash('sha1').update('blob '+raw.length+'\0').update(raw).digest('hex'),'6bd600838bff940ea5dd56edfeba5103ab47e637');
   const source=new TextDecoder('utf-8',{fatal:true}).decode(raw);
   const ir=compileToProgramIRV2(source);
   const code=compileProgramIRV2(ir);
@@ -24,7 +24,7 @@ test('compile exact shared source, validate IR, execute generated ESM',async()=>
     assert.equal(m.window_contains(a,b,c),a>=0n&&a<b&&a<=c&&c<b);
     const ring=a>0n&&0n<=b&&b<a&&0n<=c&&c<a?(b+c)%a:null;
     opt(m.ring_index(a,b,c),ring);
-    opt(m.time_nearest_prefers_left(a,b,c),a<=b&&b<=c?b-a<=c-b:null);
+    opt(m.time_nearest_tick(a,b,c),a<=b&&b<=c?(b-a<=c-b?a:c):null);
   }
   for(const a of x)for(const b of x){
     opt(m.time_index_midpoint(a,b),a>=0n&&a<b?a+(b-a)/2n:null);
