@@ -1,3 +1,4 @@
+import {hasPipeTemplateOpener,scanPipeTemplate} from './pipe-template-v1.mjs';
 import {instantiateSharedReturnV1} from './shared-return-lifetime-v1.mjs';
 import {selectCheckedI64KernelsV1} from './wasm-i64-kernel-v1.mjs';
 import {lowerContextualScalar} from './contextual-scalar-v1.mjs';
@@ -186,6 +187,14 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false) {
       }
       if (nesting) fail('unterminated comment',start);
       continue;
+    }
+    if (hasPipeTemplateOpener(source,pos)) {
+      try { scanPipeTemplate(source,pos,{collect:false}); }
+      catch(error) {
+        if(error instanceof SyntaxError)fail(error.message,start);
+        throw error;
+      }
+      fail('E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED: typed String and checked-provider lowering required',start);
     }
     if (c==='#') {
       advance();
