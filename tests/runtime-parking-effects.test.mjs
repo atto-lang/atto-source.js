@@ -31,3 +31,46 @@ test('256 deterministic reachability oracle trials and exact graph budget',()=>{
   const full=Array.from({length:1024},(_,i)=>node(i===1023?2:0,Array(16).fill((i+1)%1024)));
   assert.ok(inferParking(full).every(x=>x===2));
 });
+
+test('exhaustive three-callable graphs match independent transitive closure',()=>{
+  let checked=0, oneHopCounterexamples=0;
+  for(let graph=0;graph<512;graph++){
+    const reach=Array.from({length:3},(_,i)=>Array.from({length:3},(_,j)=>i===j||!!(graph&(1<<(3*i+j)))));
+    const nodes=Array.from({length:3},(_,i)=>node(0,[0,1,2].filter(j=>graph&(1<<(3*i+j)))));
+    for(let k=0;k<3;k++)for(let i=0;i<3;i++)for(let j=0;j<3;j++)reach[i][j] ||= reach[i][k]&&reach[k][j];
+    for(let labels=0;labels<512;labels++){
+      const local=[labels&7,(labels>>3)&7,(labels>>6)&7];
+      for(let i=0;i<3;i++)nodes[i].direct=local[i];
+      const actual=inferParking(nodes);
+      for(let i=0;i<3;i++){
+        let expected=0,oneHop=local[i];
+        for(let j=0;j<3;j++){
+          if(reach[i][j])expected|=local[j];
+          if(graph&(1<<(3*i+j)))oneHop|=local[j];
+        }
+        assert.equal(actual[i],expected);
+        const policy=parkingPolicy(actual[i]);
+        assert.equal(policy.requiresResumableFrame,expected!==0);
+        assert.equal(policy.requiresSuspendAnnotation,!!(expected&1));
+        assert.equal(policy.safeWithExclusiveLoan,expected===0);
+        if(oneHop!==expected)oneHopCounterexamples++;
+        checked++;
+      }
+    }
+    for(let external=0;external<8;external++){
+      for(let i=0;i<3;i++){
+        nodes[i].direct=0;
+        nodes[i].calls=nodes[i].calls.filter(t=>t!==null);
+        if(external&(1<<i))nodes[i].calls.push(null);
+      }
+      const actual=inferParking(nodes);
+      for(let i=0;i<3;i++){
+        const expected=reach[i].some((r,j)=>r&&!!(external&(1<<j)))?4:0;
+        assert.equal(actual[i],expected);
+        checked++;
+      }
+    }
+  }
+  assert.equal(checked,798720);
+  assert.ok(oneHopCounterexamples>0,'oracle must reject one-hop inference');
+});
