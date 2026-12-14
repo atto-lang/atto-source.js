@@ -120,7 +120,7 @@ class Parser {
     // Dynamic counts are conservatively affine; runtime validates the count
     // before materializing the source plan.
     if(literal!==0n)for(const s of futures)s.moved=true;
-    const args=literal===0n?'0n,()=>[[],[]]':count+',()=>[['+cases.join(',')+'],['+projects.join(',')+']]';
+    const args=literal===0n?'0n,()=>[[],[]]':'_count(()=>'+count+'),()=>[['+cases.join(',')+'],['+projects.join(',')+']]';
     const code='_startBatch('+args+','+JSON.stringify(policy)+',_owned,_fence)';
     return direct?expr('array','(await '+code+')'):expr('futureArray',code);
   }
@@ -197,6 +197,7 @@ function _read(c){const r=c.tryRead();if(!r.ok)throw new Error('E_READY_ONLY: ch
 function _at(a,i){if(i<0||i>=a.length)throw new RangeError('E_ARRAY_BOUNDS');return _i(a[i]);}
 function _ready(project){const f=new _Future();try{f.resolve(_i(project()));}catch(e){f.fail(e);}return f;}
 function _awaitReady(f){const s=f.subscribeReady(()=>{});try{const c=f.createResultCell();if(!f.tryCommit(s,c))throw new Error('E_READY_ONLY: Future would suspend');if(c.status!=='value')throw c.error??new Error('Future failed');return _i(c.value);}finally{s.close();}}
+function _count(evaluate){try{return evaluate();}catch(e){if(e instanceof RangeError&&e.message==='E_I64_OVERFLOW')throw new RangeError('SelectCountInvalid',{cause:e});throw e;}}
 function _startBatch(count,plan,policy,owned,fence){
   if(typeof count!=='bigint'||count<0n||count>16n)throw new RangeError('SelectCountInvalid');
   const n=Number(count),[s,p]=n===0?[[],[]]:plan();
