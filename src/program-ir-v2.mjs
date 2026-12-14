@@ -453,9 +453,9 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         if(allowScalarWhile===true||expected!=='string'||!Array.isArray(expr.holes)||expr.holes.length<1||expr.holes.length>8||
            !Array.isArray(expr.segments)||expr.segments.length!==expr.holes.length+1||
            !Array.from(expr.segments).every(validLocalString))fail('invalid scalar pipe string');
-        const segments=Array.from(expr.segments);
+        const segments=sequence(expr.segments,9,'scalar pipe segments').slice();
         let size=segments.reduce((n,v)=>n+new TextEncoder().encode(v).length,0);
-        const holes=Array.from(expr.holes,h=>{
+        const holes=sequence(expr.holes,8,'scalar pipe holes').map(h=>{
           record(h,['type','value'],'scalar pipe hole');
           if(!['int','bool'].includes(h.type)||!h.value||!['param','capture','boolCapture'].includes(h.value.kind))
             fail('invalid scalar pipe hole');
