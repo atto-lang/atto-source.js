@@ -243,13 +243,22 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
            literal.segments.length!==literal.holes+1||
            literal.segments.some(v=>!validLocalString(v)))
           fail('E_PIPE_TEMPLATE_PROFILE: bounded scalar interpolation required',start);
-        const names=literal.ranges.map(r=>source.slice(r.begin,r.end).trim());
-        if(names.some(n=>!isIdentifier(n)||n.length>64))
-          fail('E_PIPE_TEMPLATE_PROFILE: only bound scalar identifiers admitted',start);
+        // A first checked-expression slice: a bound i64 +/- a canonical
+        // nonnegative decimal literal. Do not admit calls, mutation or coercion.
+        const holes=literal.ranges.map(r=>{
+          const value=source.slice(r.begin,r.end).trim();
+          const identifier=n=>n.length<=64&&isIdentifier(n);
+          if(identifier(value))return {kind:'variable',name:value};
+          const parts=/^([^+\-\r\n]+?)[ \t]*([+-])[ \t]*(0|[1-9][0-9]{0,18})$/u.exec(value);
+          const name=parts?.[1].trim();
+          if(!parts||!identifier(name)||BigInt(parts[3])>MAX)
+            fail('E_PIPE_TEMPLATE_PROFILE: only bound scalar identifiers or checked i64 +/- literal admitted',start);
+          return {kind:'binary',op:parts[2],left:{kind:'variable',name},right:{kind:'int',value:parts[3]}};
+        });
         while(pos<literal.end)advance();
         emit('pipeString','<pipe-string>',start);
         result.at(-1).segments=literal.segments;
-        result.at(-1).names=names;
+        result.at(-1).holes=holes;
         continue;
       }
       const value=literal.segments[0];
@@ -2384,7 +2393,7 @@ class Parser {
     }
     if(this.peek().kind==='pipeString'){
       const tok=this.tokens[this.i++];
-      return {kind:'pipeString',segments:tok.segments,holes:tok.names.map(name=>({kind:'variable',name}))};
+      return {kind:'pipeString',segments:tok.segments,holes:tok.holes};
     }
     if(this.peek().kind==='localString')return {kind:'string',value:this.tokens[this.i++].literal};
     if(this.eat('true'))return {kind:'bool',value:true};
@@ -3378,8 +3387,11 @@ function resolveProgram(parsed, indexLocals) {
       case 'pipeString':{
         const holes=expr.holes.map(h=>{
           const value=resolve(h,owner,depth+1,bindings),type=resolvedType(value,owner);
-          if(!['int','bool'].includes(type)||!['param','capture','boolCapture'].includes(value.kind))
-            fail('E_PIPE_TEMPLATE_PROFILE: bound int/bool scalar required');
+          const checkedArithmetic=value.kind==='binary'&&['+','-'].includes(value.op)&&
+            ['param','capture'].includes(value.left.kind)&&resolvedType(value.left,owner)==='int'&&
+            value.right.kind==='int';
+          if(!['int','bool'].includes(type)||(!['param','capture','boolCapture'].includes(value.kind)&&!checkedArithmetic))
+            fail('E_PIPE_TEMPLATE_PROFILE: bound int/bool scalar or checked i64 arithmetic required');
           return {type,value};
         });
         const size=expr.segments.reduce((n,v)=>n+new TextEncoder().encode(v).length,0)+holes.reduce((n,h)=>n+(h.type==='int'?20:5),0);
