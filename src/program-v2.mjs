@@ -158,10 +158,10 @@ export function tokenizeScheduledUnwindSource(source) { return tokenize(source,t
 // Explicit metadata lexer entry preserves source locations and ordinary
 // trivia; default compiler tokenization still rejects annotation markers.
 export function tokenizeClosedMetadataProfileSource(source) { return tokenize(source,false,true); }
-function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, allowPipeStdout=false) {
+function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, allowPipeStdout=false, allowPipeLocals=false) {
   validateSourceText(source);
   if (new TextEncoder().encode(source).length > MAX_BYTES) fail('oversized or invalid source');
-  requireWellFormedCheckedI64Header(source,allowPipeStdout);
+  requireWellFormedCheckedI64Header(source,allowPipeStdout||allowPipeLocals);
   const result = [];
   let pos = 0, line = 1, col = 1;
   function advance() {
@@ -196,20 +196,25 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
       continue;
     }
     if (hasPipeTemplateOpener(source,pos)) {
-      // Restricted first executable slice: one static literal argument of a
-      // capability-checked stdout.write call. No imports, provider suffixes,
-      // metadata profiles, general String expressions or dynamic holes.
+      // Static literals only: explicit typed local initializer or existing
+      // capability-checked stdout call. Other profiles/providers fail closed.
       const prefix=result.slice(-6).map(t=>t.value).join(' ');
       const stdoutLiteral=allowPipeStdout &&
         ['stdio . out . write (','process . stdout . write (','stdio . stdout . write ('].includes(prefix) &&
         result.slice(-6).every((t,i)=>t.kind===(i%2===0?'id':'sym'));
+      const tail=result.slice(-4);
+      const typedLocal=allowPipeLocals && tail.length===4 &&
+        ['let','val','const'].includes(tail[0].value) && tail[0].kind==='id' &&
+        ['string','String'].includes(tail[1].value) && tail[1].kind==='id' &&
+        tail[2].kind==='id' && tail[3].kind==='sym' && tail[3].value==='=';
+      const admitted=stdoutLiteral||typedLocal;
       let literal;
-      try { literal=scanPipeTemplate(source,pos,{collect:stdoutLiteral,staticOnly:stdoutLiteral}); }
+      try { literal=scanPipeTemplate(source,pos,{collect:admitted,staticOnly:admitted}); }
       catch(error) {
         if(error instanceof SyntaxError)fail(error.message,start);
         throw error;
       }
-      if(!stdoutLiteral)
+      if(!admitted)
         fail('E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED: typed String and checked-provider lowering required',start);
       const value=literal.segments[0];
       if(literal.holes!==0||literal.segments.length!==1||!validLocalString(value))
@@ -4534,7 +4539,7 @@ function admitUnusedRefinementsBeforeCheckedUnwrap(tokens){
 }
 
 export function compileToProgramIRV2(source, options) {
-  const sourceTokens=tokenize(source,false,false,options?.stdout===true);
+  const sourceTokens=tokenize(source,false,false,options?.stdout===true,true);
   const tokens=lowerContextualScalar(sourceTokens,fail,GENERATOR_RESERVED,isProtectedPreludeIdentity,MAX_TOKENS);
   rejectExecutionDomains(tokens,fail,{inlineScalarTasks:true});
   rejectUnsupportedHttpActors(tokens,fail);
