@@ -15,6 +15,7 @@ export class StdinDescriptorBroker {
   reserve(token){return this.#host.reserve(token);}
   release(token){return this.#host.release(token);}
   cancel(token){return this.#host.cancel(token);}
+  cancelPending(token){return this.#host.cancelPending(token);}
   revoke(){
     if(!this.#retirement){
       const host=this.#host.revoke();
@@ -127,6 +128,11 @@ export class StdinStreamContinuation {
       return value;
     });
     return Object.freeze({state:"ready",result});
+  }
+  // Abandon a losing select arm, not the stream lease.
+  abandon(op){
+    if(!this.#owns(op)||this.#wait.abandoned||!this.#broker.cancelPending(this.#wait.stream))return false;
+    const w=this.#wait;w.abandoned=true;w.notify(false);if(w.retired)this.#clear();return true;
   }
   close(stream){
     if(this.#stream===null||this.#stream!==stream)return false;

@@ -55,6 +55,12 @@ export class StdinLeaseHost {
        !(this.#staged!==null||this.#failure||this.#eof))return false;
     this.#pending.held=false;this.#pump();return true;
   }
+  // Owner-lane only: remove a demand without surrendering stream authority.
+  cancelPending(token){
+    if(!this.#lease||this.#lease.token!==token||this.#lease.kind!=="stream"||!this.#pending)return false;
+    const pending=this.#pending;this.#pending=null;
+    pending.notify?.(false);pending.resolve(this.#error("CANCELLED"));return true;
+  }
   cancel(token){
     if(!this.#lease||this.#lease.token!==token)return false;
     const pending=this.#pending;this.#pending=null;this.#lease=null;
