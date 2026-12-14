@@ -457,10 +457,15 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         let size=segments.reduce((n,v)=>n+new TextEncoder().encode(v).length,0);
         const holes=sequence(expr.holes,8,'scalar pipe holes').map(h=>{
           record(h,['type','value'],'scalar pipe hole');
-          if(!['int','bool'].includes(h.type)||!h.value||!['param','capture','boolCapture'].includes(h.value.kind))
+          if(!['int','bool'].includes(h.type))fail('invalid scalar pipe hole');
+          const value=node(h.value,owner,depth+1,h.type,active);
+          const checkedArithmetic=h.type==='int'&&value.kind==='binary'&&['+','-'].includes(value.op)&&
+            ['param','capture'].includes(value.left.kind)&&value.right.kind==='int'&&
+            !value.right.value.startsWith('-');
+          if(!['param','capture','boolCapture'].includes(value.kind)&&!checkedArithmetic)
             fail('invalid scalar pipe hole');
           size+=h.type==='int'?20:5;
-          return {type:h.type,value:node(h.value,owner,depth+1,h.type,active)};
+          return {type:h.type,value};
         });
         if(size>256)fail('scalar pipe string byte budget');
         return {kind:'pipeString',segments,holes};
