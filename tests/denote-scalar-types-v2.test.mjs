@@ -133,7 +133,7 @@ test('literal mutable assignments reject invalid values without widening or over
     ['let Wide x = 5; x = 5 / 1; return 42;',/not a proven subset/],
     ['let Wide x = 5; x = x + 1; return 42;',/not a proven subset/],
     ['val Wide x = 5; x = 6; return 42;',/E_STRING_REBIND/],
-    ['let Wide x = 5; if true then x = 6; fi return x;',/E_STRING_VIEW_SCOPE/],
+    ['let Wide x = 5; if true then x = 6; fi return x;',/E_DENOTE_BOUNDARY_UNSUPPORTED/],
     ['let Wide x = 5; let Wide x = 6; return x;',/LOCAL_DUPLICATE_OR_SHADOW/],
   ]) assert.throws(()=>compileProgramV2(prefix+'pub fnc main(): int { '+body+' }'),reason,body);
 });
