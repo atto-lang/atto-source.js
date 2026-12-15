@@ -1,7 +1,7 @@
 name: Theatre historical roster (HOST ONLY)
 on:
   pull_request:
-    paths: ['verification/theatre-durable/historical-roster-v1.mjs','.github/workflows/theatre-historical-roster.yml']
+    paths: ['verification/theatre-durable/historical-roster-v1.mjs','verification/theatre-durable/historical-roster.mjs','.github/workflows/theatre-historical-roster.yml']
 permissions:
   contents: read
 jobs:
@@ -21,3 +21,5 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           node verification/theatre-durable/historical-roster-v1.mjs
           node --jitless verification/theatre-durable/historical-roster-v1.mjs
+          node verification/theatre-durable/historical-roster.mjs
+          node --jitless verification/theatre-durable/historical-roster.mjs
