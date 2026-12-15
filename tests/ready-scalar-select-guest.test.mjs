@@ -47,3 +47,13 @@ test('direct default selection does not allocate a ready Future in generated mai
  assert.doesNotMatch(direct,/_ready\(|_awaitReady\(/);
  assert.match(stored,/_ready\(/);assert.match(stored,/_awaitReady\(/);
 });
+
+test('explicit select diagnostics distinguish type mismatch and discarded Future',()=>{
+ const p='pub susp fnc main(): int { ';
+ for(const [body,expected] of [
+   ['const int v = select<int> { default: -> 7 }; return v;', /select produces a Future/],
+   ['select<int> { default: -> 7 }; return 42;', /unused select Future/],
+   ['await select<int> { default: -> true }; return 42;', /expected int expression/],
+   ['const Future<int> f = select<int> { default: -> false }; return await f;', /expected int expression/],
+ ]) assert.throws(()=>compileCountedReadyV1(p+body+' }'),expected);
+});

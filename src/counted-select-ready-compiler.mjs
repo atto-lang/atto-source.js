@@ -50,6 +50,8 @@ class Parser {
       const fold=projector==='@count'&&operand.fold!==null?{nodes,value:operand.fold.bad?0n:-operand.fold.value,bad:operand.fold.bad||nodes>64||operand.fold.value===MIN}:null;
       return expr('int','_i(-('+this.check(operand,'int')+'))',fold,nodes);}
     if(this.peek().kind==='int'){const n=this.literal();return expr('int',n+'n',{nodes:1,value:n,bad:false});}
+    if(this.eat('true'))return expr('bool','true');
+    if(this.eat('false'))return expr('bool','false');
     if(projector!==null){const n=this.name();if(projector==='@count')return expr('int',this.get(n,'int').slot);if(n!==projector)this.fail('projection may reference only its binding');return expr('int','_x');}
     if(this.eat('await')){
       if(this.pureCondition)this.fail('effect in condition');
@@ -82,6 +84,7 @@ class Parser {
       if(this.activeBatch)this.fail('await outstanding counted batch before channel access');
       return expr('int','_read('+this.get(this.name(),'channel').slot+')');
     }
+    if(this.peek().value==='select')this.fail('select produces a Future; explicitly await it or bind a Future');
     const n=this.name(),s=this.slots.get(n);if(!s||s.moved)this.fail('unknown or moved lexical binding');
     if(s.type==='int')return expr('int',s.slot);
     if(s.type==='array'){
@@ -176,6 +179,7 @@ class Parser {
       else if(this.peek().value==='await'&&this.ts[this.i+1]?.value==='select'){
         const value=this.check(this.expression(),'int');this.need(';');stmts.push(value+';');
       }
+      else if(this.peek().value==='select')this.fail('unused select Future; bind it or explicitly await it');
       else if(this.eat('writech')){
         if(this.activeBatch)this.fail('await outstanding counted batch before channel access');
         const s=this.get(this.name(),'channel');this.need(',');const v=this.check(this.expression(),'int');this.need(';');stmts.push('_write('+s.slot+','+v+');');
