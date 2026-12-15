@@ -47,3 +47,23 @@ test('direct default selection does not allocate a ready Future in generated mai
  assert.doesNotMatch(direct,/_ready\(|_awaitReady\(/);
  assert.match(stored,/_ready\(/);assert.match(stored,/_awaitReady\(/);
 });
+
+test('canonical semantic negatives report specific reasons and emit no artifact via CLI',async()=>{
+ const dir=await mkdtemp(join(process.cwd(),'.ready-semantic-'));
+ try{
+  const bad=[
+   ['pub susp fnc main(): int { const int v = select<int> { default: -> 7 }; return v + 35; }',/Future-to-value/],
+   ['pub susp fnc main(): int { select<int> { default: -> 7 }; return 42; }',/unused-select-future/],
+   ['pub susp fnc main(): int { await select<int> { default: -> true }; return 42; }',/incompatible-arm-result/],
+   ['pub susp fnc main(): int { await select<int> { default: -> (false) }; return 42; }',/incompatible-arm-result/],
+   ['pub susp fnc main(): int { const Future<int> f = nb select<int> { default: -> 7 }; return (await f) + 35; }',/retired nb select/]
+  ];
+  for(let i=0;i<bad.length;i++){
+   const input=join(dir,'case'+i+'.atto'),output=join(dir,'guest'+i+'.mjs');
+   await writeFile(input,bad[i][0]);
+   const r=spawnSync(process.execPath,['bin/oreslang-jsc.mjs','--counted-ready-v1',input,'--out='+output],{encoding:'utf8'});
+   assert.notEqual(r.status,0);assert.match(r.stderr,bad[i][1]);
+   await assert.rejects(import(pathToFileURL(output)),{code:'ERR_MODULE_NOT_FOUND'});
+  }
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
