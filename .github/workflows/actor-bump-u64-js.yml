@@ -1,0 +1,29 @@
+name: Actor bump offset admission JS (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - verification/actor-bump-u64-reference-v1.mjs
+      - .github/workflows/actor-bump-u64-js.yml
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Exact head offset reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/actor-bump-u64-reference-v1.mjs)" = 5170857b34234e6ce747297e16145cd3349fe371
+          node verification/actor-bump-u64-reference-v1.mjs | tee /tmp/arena-js.txt
+          grep -Fx '{"cases":1083521,"accepted":396154,"denied":687367,"invalid":32}' /tmp/arena-js.txt
