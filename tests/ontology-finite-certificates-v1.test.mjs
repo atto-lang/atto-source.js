@@ -143,3 +143,61 @@ test("portable tuple output ordering differs from canonical wire record order",(
   if(disagreements!==254)throw Error("negative control count");
   console.log(JSON.stringify({tupleOrderCases:512,pipeOrderDisagreements:disagreements,exactBoundaries:512}));
 });
+
+test("exhaustive repeated-variable, literal and multi-premise joins",()=>{
+  const H="ATTO-ONTOLOGY-FINITE/1\n",T="ATTO-ONTOLOGY-TRACE/1\n";
+  const bytes=s=>Uint8Array.from(s,c=>c.charCodeAt(0));
+  const xs=["a","b"],ys=["c","d"];
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  const check=(ok,msg)=>{if(!ok)throw Error(msg);};
+  let programs=0,steps=0,cuts=0,mutants=0;
+  for(let em=0;em<16;em++)for(let fm=0;fm<16;fm++)for(let dm=0;dm<16;dm++){
+    const rows=[],derived=[];
+    const e=(i,j)=>!!(em&(1<<(2*i+j)));
+    const f=(j,i)=>!!(fm&(1<<(2*j+i)));
+    const d=(i,j)=>!!(dm&(1<<(2*i+j)));
+    for(let i=0;i<2;i++)for(let j=0;j<2;j++){
+      if(e(i,j))rows.push(["e",xs[i],ys[j]]);
+      if(f(j,i))rows.push(["f",ys[j],xs[i]]);
+      if(d(i,j))rows.push(["d",xs[i],xs[j]]);
+    }
+    for(let i=0;i<2;i++){
+      const diag=d(i,i),mut=ys.some((_,j)=>e(i,j)&&f(j,i));
+      if(diag)derived.push(["diag",xs[i]]);
+      if(mut)derived.push(["mut",xs[i]]);
+      if(diag&&mut)derived.push(["ok",xs[i]]);
+      if(ys.some((_,j)=>e(i,j)))derived.push(["both",xs[i]]);
+    }
+    if(ys.some((_,j)=>e(0,j)&&f(j,1)))derived.push(["hit"]);
+    const wire=H+"C|a|X\nC|b|X\nC|c|Y\nC|d|Y\n"
+      +"R|both|X\nR|diag|X\nR|d|X|X\nR|e|X|Y\nR|f|Y|X\nR|hit\nR|mut|X\nR|ok|X\n"
+      +rows.map(r=>"F|"+r.join("|")).sort().map(s=>s+"\n").join("")
+      +"Q|a|diag,?x|d,?x,?x\nQ|b|mut,?x|e,?x,?y|f,?y,?x\n"
+      +"Q|c|hit|e,a,?y|f,?y,b\nQ|d|ok,?x|diag,?x|mut,?x\nQ|e|both,?x|e,?x,?y|e,?x,?y\n";
+    const expected=rows.concat(derived).sort((a,b)=>a.join(",")<b.join(",")?-1:a.join(",")>b.join(",")?1:0);
+    const data=bytes(wire),p=certifyFiniteOntology(data),n=evaluateFiniteOntology(data);
+    check(p.status==="COMPLETE"&&n.status==="COMPLETE"&&same(p.facts,expected)&&same(n.facts,expected),"join oracle "+em+"/"+fm+"/"+dm);
+    const records=String.fromCharCode(...p.certificate).slice(T.length).trimEnd().split("\n").filter(Boolean);
+    check(records.length===derived.length,"productive count");
+    const bindings=records.reduce((sum,r)=>sum+r.split("|").length-2,0);
+    const work=4+rows.length+10+records.length+bindings+23+expected.length;
+    const result=verifyFiniteOntologyCertificate(data,p.certificate,expected.length,work);
+    check(result.status==="COMPLETE"&&same(result.facts,expected)&&result.work===work,"exact work");
+    const cut=verifyFiniteOntologyCertificate(data,p.certificate,4096,work-1);
+    check(same(cut,{status:"INDETERMINATE"}),"atomic work cutoff");cuts++;
+    if(expected.length){
+      check(same(verifyFiniteOntologyCertificate(data,p.certificate,expected.length-1,work),{status:"INDETERMINATE"}),"atomic fact cutoff");cuts++;
+    }
+    for(let i=0;i<records.length;i++){
+      const removed=records.filter((_,j)=>i!==j);
+      const proof=bytes(T+removed.map(r=>r+"\n").join(""));
+      check(same(verifyFiniteOntologyCertificate(data,proof),{status:"INVALID"}),"omitted derivation");mutants++;
+      const changed=records.slice(),fields=changed[i].split("|");
+      fields[2]=fields[1]==="c"?"a":"c";changed[i]=fields.join("|");
+      check(same(verifyFiniteOntologyCertificate(data,bytes(T+changed.map(r=>r+"\n").join(""))),{status:"INVALID"}),"wrong nominal binding");mutants++;
+    }
+    programs++;steps+=records.length;
+  }
+  check(programs===4096,"program count");
+  console.log(JSON.stringify({joinPrograms:programs,productiveSteps:steps,cutoffs:cuts,rejectedMutations:mutants}));
+});
