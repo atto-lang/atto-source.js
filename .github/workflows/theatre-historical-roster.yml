@@ -1,0 +1,23 @@
+name: Theatre historical roster (HOST ONLY)
+on:
+  pull_request:
+    paths: ['verification/theatre-durable/historical-roster-v1.mjs','.github/workflows/theatre-historical-roster.yml']
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact head and roster replay
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          node verification/theatre-durable/historical-roster-v1.mjs
+          node --jitless verification/theatre-durable/historical-roster-v1.mjs
