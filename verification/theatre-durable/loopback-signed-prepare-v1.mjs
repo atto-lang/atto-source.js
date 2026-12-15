@@ -34,8 +34,8 @@ function worker(path,i,provision,drop){
         db.prepare('INSERT INTO owner VALUES(1,?,?,?)').run(p.id,epochBytes(p),pk);db.exec('COMMIT');
     }
     function checkOwner(){
-        const row=db.prepare('SELECT id,epoch,pk FROM owner WHERE slot=1').get();
-        assert(row&&equal(row.id,p.id)&&equal(row.epoch,epochBytes(p))&&equal(row.pk,pk));
+        const row=db.prepare("SELECT CASE WHEN typeof(id)='blob' AND length(id)=16 THEN id END AS id, CASE WHEN typeof(epoch)='blob' AND length(epoch)=8 THEN epoch END AS epoch, CASE WHEN typeof(pk)='blob' AND length(pk)=44 THEN pk END AS pk FROM owner WHERE slot=1").get();
+        assert(row&&row.id&&row.epoch&&row.pk&&equal(row.id,p.id)&&equal(row.epoch,epochBytes(p))&&equal(row.pk,pk));
     }
     checkOwner();
     const server=createServer({allowHalfOpen:true},socket=>{
@@ -50,9 +50,12 @@ function worker(path,i,provision,drop){
             if(frame.length!==24||!frame.subarray(0,16).equals(tx)||!frame.subarray(16).equals(epochBytes(p))){socket.end();return}
             try{
                 db.exec('BEGIN IMMEDIATE');checkOwner();
-                const prior=db.prepare('SELECT digest,intent FROM prepared WHERE domain=?').get(domain);
+                const read=()=>db.prepare("SELECT CASE WHEN typeof(digest)='blob' AND length(digest)=32 THEN digest END AS digest, CASE WHEN typeof(intent)='blob' AND length(intent)=32 THEN intent END AS intent FROM prepared WHERE domain=?").get(domain);
+                const prior=read();
                 if(prior){if(!equal(prior.digest,digest)||!equal(prior.intent,p.intent))throw Error('scope collision')}
-                else db.prepare('INSERT INTO prepared VALUES(?,?,?)').run(domain,digest,p.intent);
+                else if(db.prepare('INSERT INTO prepared VALUES(?,?,?)').run(domain,digest,p.intent).changes!==1)throw Error('prepare insert ignored');
+                checkOwner();const stored=read();
+                if(!stored||!stored.digest||!stored.intent||!equal(stored.digest,digest)||!equal(stored.intent,p.intent))throw Error('prepare readback mismatch');
                 db.exec('COMMIT');
             }catch(e){if(db.isTransaction)db.exec('ROLLBACK');socket.destroy();return}
             // The injected crash is after the durable commit, before signing or reply.
@@ -100,6 +103,18 @@ async function test(){
     try{
         const paths=parts.map((_,i)=>join(root,'p'+i+'.sqlite'));
         let workers=await Promise.all(paths.map((p,i)=>launch(p,i+1,true,i===1)));
+        // Suppressed and rewritten writes must not issue a signed TCP reply.
+        const fault=new DatabaseSync(paths[0]);
+        for(const ddl of [
+            "CREATE TRIGGER injected BEFORE INSERT ON prepared BEGIN SELECT RAISE(IGNORE); END;",
+            "CREATE TRIGGER injected AFTER INSERT ON prepared BEGIN UPDATE prepared SET intent=zeroblob(32); END;"
+        ]){
+            fault.exec(ddl);
+            assert.equal((await exchange(workers[0].port,request(parts[0]))).length,0);
+            assert.equal(fault.prepare('SELECT count(*) c FROM prepared').get().c,0);
+            fault.exec('DROP TRIGGER injected;');
+        }
+        fault.close();
         const replies=await Promise.all(workers.map((w,i)=>exchange(w.port,request(parts[i]),true)));
         assert.equal(replies[0].length,64);assert.equal(replies[1].length,0);assert.equal(replies[2].length,64);
         const [code,signal]=await workers[1].exit;assert.equal(code,null);assert.equal(signal,'SIGKILL');
@@ -123,6 +138,7 @@ async function test(){
         const forged=rs.map(r=>({...r}));forged[1].signature=Buffer.from(rs[1].signature);forged[1].signature[0]^=1;
         assert.equal(admission(forged),false);
         assert.equal(admission([rs[0],rs[0],rs[2]]),false);
+        console.log('THEATRE_TCP_PREPARE_READBACK_PASS suppressed=1 rewritten=1 guest_atto=0');
         console.log('THEATRE_LOOPBACK_PREPARE_PASS participants=3 crash_after_commit=1 malformed=2 replay=3 guest_atto=0');
     }finally{
         await Promise.all(children.map(async c=>{if(c.exitCode===null&&c.signalCode===null){const e=once(c,'exit');c.kill('SIGKILL');await e}}));
