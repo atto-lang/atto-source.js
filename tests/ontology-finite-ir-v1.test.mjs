@@ -1,31 +1,28 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { generateFixtures } from "../verification/ontology/finite-ir-fixtures.mjs";
 import { test } from "node:test";
 import { checkFiniteOntology } from "../src/ontology-finite-ir-v1.mjs";
 
 const bytes = s => Buffer.from(s, "latin1");
 const header = "ATTO-ONTOLOGY-FINITE/1\n";
 
-test("exact 2588-vector spec byte corpus", () => {
-  const generator = fileURLToPath(new URL("../verification/ontology/ontology_finite_ir_vectors.py", import.meta.url));
-  const output = execFileSync("python3", [generator], { maxBuffer: 4 * 1024 * 1024 });
-  assert.equal(createHash("sha256").update(output).digest("hex"),
-    "aee5344ca2f4c155775ff6f7e8c28ecfdf4e4199cd8972d355e96a85958acd1e");
-  const rows = output.toString("ascii").trimEnd().split("\n");
-  assert.equal(rows.length, 2588);
+for (const [kind, count, digest] of [
+  ["vectors", 2588, "aee5344ca2f4c155775ff6f7e8c28ecfdf4e4199cd8972d355e96a85958acd1e"],
+  ["grounding", 516, "c22fee23382cd61de374384231dbcbc946c62e544d0e98bdbc1713f5c9500218"]
+]) test(`exact ${count}-vector spec ${kind} corpus`, () => {
+  const rows = generateFixtures(kind);
+  assert.equal(rows.length, count);
+  const hash = createHash("sha256");
   const ids = new Set();
-  for (const row of rows) {
-    const fields = row.split("\t");
-    // Empty hex field is permitted for the empty-input fixture.
-    assert.equal(fields.length, 3);
-    const [expected, id, hex] = fields;
-    assert.match(hex, /^(?:[a-f0-9]{2})*$/);
+  for (const [expected, id, wire] of rows) {
+    const data = bytes(wire);
+    hash.update(`${expected}\t${id}\t${data.toString("hex")}\n`);
     assert.ok(!ids.has(id), id);
     ids.add(id);
-    assert.equal(checkFiniteOntology(Buffer.from(hex, "hex")), expected, id);
+    assert.equal(checkFiniteOntology(data), expected, id);
   }
+  assert.equal(hash.digest("hex"), digest);
 });
 
 test("512 exhaustive typed rules against independent grounding oracle", () => {
