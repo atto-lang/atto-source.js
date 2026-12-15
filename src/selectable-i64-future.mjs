@@ -85,7 +85,7 @@ export class SelectableI64Future {
     if(!state)
       throw new TypeError('result cell must come from this runtime');
     resetCell(state);
-    if(!this._matches(sub)||this.#status==='pending')return false;
+    if(!this.#matches(sub)||this.#status==='pending')return false;
     this.#closeSlot(this.#waiters[SUBSCRIPTIONS.get(sub).index]);
     state.status=this.#status;
     state.value=this.#value;
@@ -106,7 +106,9 @@ export class SelectableI64Future {
 
   cancel(){return this.#complete('cancelled',0n,null);}
 
-  _matches(sub){
+  _matches(sub){return this.#matches(sub);}
+
+  #matches(sub){
     const identity=SUBSCRIPTIONS.get(sub);
     if(!identity || identity.owner!==this)return false;
     const waiter=this.#waiters[identity.index];
@@ -114,7 +116,7 @@ export class SelectableI64Future {
   }
 
   _close(sub){
-    if(!this._matches(sub))return false;
+    if(!this.#matches(sub))return false;
     this.#closeSlot(this.#waiters[SUBSCRIPTIONS.get(sub).index]);
     return true;
   }
