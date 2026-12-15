@@ -117,3 +117,29 @@ test("independent typed-domain cardinality, body-only witnesses and reversed rel
   require(cases===689&&cuts===2051&&mutants===2708&&steps===5077&&maxWork===121,"case counts");
   console.log(JSON.stringify({cases,cuts,mutants,steps,maxWork}));
 });
+
+test("portable tuple output ordering differs from canonical wire record order",()=>{
+  const H="ATTO-ONTOLOGY-FINITE/1\n",T="ATTO-ONTOLOGY-TRACE/1\n";
+  const bytes=s=>Uint8Array.from(s,c=>c.charCodeAt(0));
+  const names=["a","a-","a.","a0","a:","aA","a_","aa","b"];
+  let disagreements=0;
+  for(let mask=0;mask<512;mask++){
+    const rows=names.filter((_,i)=>mask&(1<<i)).flatMap(n=>names.filter((_,i)=>(i+mask)%3===0).map(c=>[n,c]));
+    const wire=H+names.map(n=>"C|"+n+"|N").sort().join("\n")+"\n"
+      +names.map(n=>"R|"+n+"|N").sort().join("\n")+"\n"
+      +rows.map(r=>"F|"+r.join("|")).sort().map(x=>x+"\n").join("");
+    const expected=rows.slice().sort((a,b)=>{
+      for(let i=0;i<Math.min(a.length,b.length);i++)if(a[i]!==b[i])return a[i]<b[i]?-1:1;
+      return a.length-b.length;
+    });
+    const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+    const evaluated=evaluateFiniteOntology(bytes(wire)),verified=verifyFiniteOntologyCertificate(bytes(wire),bytes(T));
+    if(evaluated.status!=="COMPLETE"||verified.status!=="COMPLETE"||!same(evaluated.facts,expected)||!same(verified.facts,expected))throw Error("tuple order "+mask);
+    if(!same(rows.map(r=>r.join(",")).sort().map(x=>x.split(",")),expected))throw Error("key order "+mask);
+    if(!same(rows.map(r=>"F|"+r.join("|")).sort().map(x=>x.slice(2).split("|")),expected))disagreements++;
+    const exact=verifyFiniteOntologyCertificate(bytes(wire),bytes(T),expected.length,verified.work);
+    if(exact.status!=="COMPLETE"||!same(exact.facts,expected))throw Error("exact boundary "+mask);
+  }
+  if(disagreements!==254)throw Error("negative control count");
+  console.log(JSON.stringify({tupleOrderCases:512,pipeOrderDisagreements:disagreements,exactBoundaries:512}));
+});
