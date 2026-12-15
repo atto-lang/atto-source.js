@@ -59,6 +59,7 @@ export function startRequiredI64Pump(scope, source, destination, quantum=16) {
     } catch(error){finish('fault',error);}
     finally {running=false;retire();}
   }
-  request();
+  try{lease.onCancel(()=>finish('cancelled'));request();}
+  catch(error){finish('fault',error);}
   return Object.freeze({cancel:()=>finish('cancelled'),get outcome(){return outcome;},get retired(){return retired;}});
 }
