@@ -59,7 +59,8 @@ function voter(path,n,i,provision){
     db.exec('BEGIN IMMEDIATE; CREATE TABLE owner(slot INTEGER PRIMARY KEY CHECK(slot=1), roster BLOB NOT NULL CHECK(length(roster)=32), id INTEGER NOT NULL, pk BLOB NOT NULL CHECK(length(pk)=32)) STRICT; CREATE TABLE vote(slot INTEGER PRIMARY KEY CHECK(slot=1), value BLOB NOT NULL CHECK(length(value)=32), ballot BLOB NOT NULL CHECK(length(ballot)=8)) STRICT;');
     db.prepare('INSERT INTO owner VALUES(1,?,?,?)').run(rd,i,pk);db.exec('COMMIT');
   }
-  const checkOwner=()=>{const row=db.prepare('SELECT roster,id,pk FROM owner WHERE slot=1').get();assert(row&&eq(row.roster,rd)&&row.id===i&&eq(row.pk,pk))};
+  const checkOwner=()=>{const row=db.prepare("SELECT CASE WHEN typeof(roster)='blob' AND length(roster)=32 THEN roster END AS roster,id,CASE WHEN typeof(pk)='blob' AND length(pk)=32 THEN pk END AS pk FROM owner WHERE slot=1").get();assert(row&&row.roster&&row.pk&&eq(row.roster,rd)&&row.id===i&&eq(row.pk,pk))};
+  const readVote=()=>{const row=db.prepare("SELECT CASE WHEN typeof(value)='blob' AND length(value)=32 THEN value END AS value,CASE WHEN typeof(ballot)='blob' AND length(ballot)=8 THEN ballot END AS ballot FROM vote WHERE slot=1").get();if(row)assert(row.value&&row.ballot&&Buffer.from(row.ballot).readBigUInt64BE()>0n&&values.slice(1).some(v=>eq(v,row.value)));return row};
   checkOwner();
   const server=createServer({allowHalfOpen:true},socket=>{
     let frame=Buffer.alloc(0);
@@ -70,11 +71,12 @@ function voter(path,n,i,provision){
       const ballot=frame.readBigUInt64BE(1),value=frame.subarray(9,41);
       try{
         db.exec('BEGIN IMMEDIATE');checkOwner();
-        const prior=db.prepare('SELECT value,ballot FROM vote WHERE slot=1').get();
+        const prior=readVote();
         if(prior){
           if(!eq(prior.value,value)||Buffer.from(prior.ballot).readBigUInt64BE()>ballot){db.exec('ROLLBACK');socket.end();return}
-          db.prepare('UPDATE vote SET ballot=? WHERE slot=1').run(u64(ballot));
-        }else db.prepare('INSERT INTO vote VALUES(1,?,?)').run(value,u64(ballot));
+          assert.equal(db.prepare('UPDATE vote SET ballot=? WHERE slot=1').run(u64(ballot)).changes,1);
+        }else assert.equal(db.prepare('INSERT INTO vote VALUES(1,?,?)').run(value,u64(ballot)).changes,1);
+        checkOwner();const stored=readVote();assert(stored&&eq(stored.value,value)&&eq(stored.ballot,u64(ballot)));
         db.exec('COMMIT');
       }catch(e){if(db.isTransaction)db.exec('ROLLBACK');socket.destroy();return}
       socket.end(sign(null,voteMessage(n,i,ballot,value),privateKey(i+10)));
@@ -145,10 +147,22 @@ async function scenario(root,n){
   assert.equal((await exchange(a[0].port,bad)).length,0);
   assert.equal((await exchange(a[0].port,request(1,1).subarray(0,169))).length,0);
   {const db=new DatabaseSync(paths[0],{readOnly:true});assert.equal(db.prepare('SELECT count(*) c FROM vote').get().c,0);db.close()}
+  const fault=new DatabaseSync(paths[0]);
+  async function rejectWrite(ddl,ballot){
+    const before=fault.prepare('SELECT * FROM vote').get();
+    fault.exec(ddl);
+    try{assert.equal((await exchange(a[0].port,request(1,ballot))).length,0);assert.deepEqual(fault.prepare('SELECT * FROM vote').get(),before)}
+    finally{fault.exec('DROP TRIGGER fault')}
+  }
+  await rejectWrite("CREATE TRIGGER fault BEFORE INSERT ON vote BEGIN SELECT RAISE(IGNORE); END;",1);
+  await rejectWrite("CREATE TRIGGER fault AFTER INSERT ON vote BEGIN UPDATE vote SET value=zeroblob(32); END;",1);
   // 1+1+1 (three) or 2+2+1 (five): independent TCP endpoints are cut.
   for(let j=0;j<n;j++){a[j].allowed=j<q-1;b[j].allowed=j>=q}
   assert.deepEqual(await invoke(n,1,1,a),{count:q-1,cert:false});
   assert.deepEqual(await invoke(n,2,1,b),{count:q-1,cert:false});
+  await rejectWrite("CREATE TRIGGER fault BEFORE UPDATE ON vote BEGIN SELECT RAISE(IGNORE); END;",2);
+  await rejectWrite("CREATE TRIGGER fault AFTER UPDATE ON vote BEGIN UPDATE vote SET ballot=zeroblob(8); END;",2);
+  fault.close();
   // A gets one additional voter; leader is killed after majority replies.
   a[q-1].allowed=true;await invoke(n,1,1,a,true);
   let commits=0,aborts=0;
@@ -170,6 +184,7 @@ async function scenario(root,n){
   }
   const sig=sign(null,voteMessage(n,1,3,values[1]),privateKey(11));
   assert(!certificate(n,1,3,Array.from({length:q},()=>({i:1,sig}))));
+  console.log('THEATRE_TCP_VOTER_READBACK_PASS voters='+n+' suppressed=2 rewritten=2 guest_atto=0');
   console.log('THEATRE_TCP_QUORUM_PASS voters='+n+' minority='+String(q-1)+' majority='+q+' leader_sigkill=1 voter_restart=1 conflicting_quorum=0 guest_atto=0');
 }
 async function test(){

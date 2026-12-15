@@ -17,17 +17,23 @@ class Parser {
   integer(){let sign=this.eat('-')?-1n:1n;const t=this.peek();if(t?.kind!=='int'||!/^\d+(?:_\d+)*$/.test(t.value)||t.value.length>64)this.fail('expected bounded integer');this.i++;const v=sign*BigInt(t.value.replaceAll('_',''));if(v<MIN||v>MAX)this.fail('i64 range');return v;}
   scalar(){if(this.peek()?.kind==='int'||this.is('-'))return this.integer()+'n';return this.lookup('int').id;}
   type(){if(this.eat('int'))return 'int';if(this.eat('Channel')){this.need('<');this.need('int');this.need('>');return 'channel';}if(this.eat('Future')){this.need('<');const t=this.eat('int')?'future-int':this.eat('void')?'future-void':this.fail('Future payload');this.need('>');return t;}this.fail('type unsupported');}
-  operation(){this.operations++;const n=this.peek();this.need('nb');if(!this.adjacent(n,this.peek()))this.fail('nb! must be contiguous');this.need('!');
+  operation(allowBare=false){this.operations++;const n=this.peek();this.need('nb');if(!this.adjacent(n,this.peek()))this.fail('nb! must be contiguous');this.need('!');
     if(this.eat('readch'))return {type:'int',fn:'_read',args:this.lookup('channel').id};
     if(this.eat('writech')){const ch=this.lookup('channel').id;this.need(',');return {type:'void',fn:'_write',args:ch+','+this.scalar()};}
-    this.need('(');let op;
-    if(this.pair('<'))op={type:'int',fn:'_read',args:this.lookup('channel').id};
+    const wrapped=this.eat('(');if(!wrapped&&!allowBare)this.fail('expected (');let op;
+    if(wrapped&&this.pair('<'))op={type:'int',fn:'_read',args:this.lookup('channel').id};
     else if(this.slots.get(this.peek()?.value)?.type==='channel'){
-      const ch=this.lookup('channel').id;if(!this.pair('<'))this.fail('expected << write');op={type:'void',fn:'_write',args:ch+','+this.scalar()};
+      const left=this.lookup('channel').id;
+      if(this.pair('<')){
+        if(this.slots.get(this.peek()?.value)?.type==='channel')op=this.pump(this.lookup('channel').id,left);
+        else op={type:'void',fn:'_write',args:left+','+this.scalar()};
+      }else if(this.pair('>'))op=this.pump(left,this.lookup('channel').id);
+      else this.fail('expected directional channel operation');
     }else{const value=this.scalar();if(!this.pair('>'))this.fail('expected >> write');op={type:'void',fn:'_write',args:this.lookup('channel').id+','+value};}
-    this.need(')');return op;
+    if(wrapped)this.need(')');return op;
   }
-  start(op,mode){return op.fn+'(_s,'+op.args+','+JSON.stringify(mode)+')';}
+  pump(source,sink){if(source===sink)this.fail('distinct pump endpoints required');return {type:'void',fn:'_pump',args:source+','+sink};}
+  start(op,mode){if(op.fn==='_pump'){if(mode==='value')this.fail('pump has void completion');return '_pump(_s,'+op.args+(mode==='join'?',16,"join"':'')+')';}return op.fn+'(_s,'+op.args+','+JSON.stringify(mode)+')';}
   awaited(type){if(this.eat('(')){const op=this.operation();this.need(')');if(type!=='void'&&op.type!==type)this.fail('await payload mismatch');return 'await _join('+this.start(op,type==='void'?'join':'value')+')';}
     const s=this.slots.get(this.name());if(!s||s.used||!s.type.startsWith('future-')||(type!=='void'&&s.type!=='future-'+type))this.fail('expected matching live Future');s.used=true;return 'await _join('+s.id+')';}
   binding(){const type=this.type(),name=this.name();if(this.slots.has(name)||this.slots.size>=128)this.fail('duplicate or excessive binding');this.need('=');let expr;
@@ -37,7 +43,7 @@ class Parser {
     this.need(';');const id='_v'+this.slots.size;this.slots.set(name,{type,id,used:false});this.code.push('const '+id+'='+expr+';');
   }
   parse(){this.eat('pub');this.need('suspends');this.need('fnc');this.need('main');this.need('(');this.need(')');this.need(':');this.need('int');this.need('{');
-    while(!this.is('return')){if(this.code.length>=256)this.fail('statement budget');if(this.eat('const')||this.eat('val'))this.binding();else if(this.eat('await')){this.code.push(this.awaited('void')+';');this.need(';');}else if(this.is('nb')){this.code.push(this.start(this.operation(),'discard')+';');this.need(';');}else this.fail('unsupported statement');}
+    while(!this.is('return')){if(this.code.length>=256)this.fail('statement budget');if(this.eat('const')||this.eat('val'))this.binding();else if(this.eat('await')){this.code.push(this.awaited('void')+';');this.need(';');}else if(this.is('nb')){this.code.push(this.start(this.operation(true),'discard')+';');this.need(';');}else if(this.slots.get(this.peek()?.value)?.type==='channel'){const ch=this.lookup('channel').id;this.need('.');this.need('close');this.need('(');this.need(')');this.need(';');this.code.push(ch+'.close();');}else this.fail('unsupported statement');}
     this.need('return');const ret=this.eat('await')?this.awaited('int'):this.scalar();this.need(';');this.need('}');if(this.peek()?.kind!=='eof'||this.i!==this.t.length-1)this.fail('trailing tokens');if(this.operations===0)this.fail('requires nb! operation');
     return this.code.join('\n')+'\n_result='+ret+';';
   }
@@ -47,6 +53,7 @@ const prelude=`import {MessageChannel as _Liveness} from 'node:worker_threads';
 import {SelectableI64Channel as _Channel} from './selectable-i64-channel.mjs';
 import {createRequiredOperationScope as _scope} from './required-operation-scope-v1.mjs';
 import {startRequiredI64Read as _read,startRequiredI64Write as _write} from './required-i64-operation-v1.mjs';
+import {startRequiredI64Pump as _pump} from './required-i64-pump-v1.mjs';
 import {finishRequiredRoot as _finish} from './required-root-shutdown.node.mjs';
 async function _join(op){const r=await op.completion;if(r.kind!=='ok')throw r.error??Error('E_REQUIRED_CANCELLED');return r.value;}
 const _outputs={shutdown:exitCode=>({exitCode}),quiescence:Promise.resolve({ok:true})};
