@@ -1,0 +1,11 @@
+# Typed positive closure trace v1 (host implementation candidate)
+
+The canonical finite IR program remains the input, including its asserted facts. The trace is checked **relative to the exact supplied program bytes**, not independently authenticated. It is not a signed receipt or authority token.
+
+Trace grammar: ASCII, LF-terminated header `ATTO-ONTOLOGY-TRACE/1` followed by zero or more LF-terminated `P|rule-id|constant-id...` lines. The substitutions are ordered by ASCII variable name, including variables only occurring in the body. A ground rule has no substitution fields. Each step must add one new fact; premises must have been asserted or proved earlier. Repeated steps, unknown rules/constants, type mismatches, malformed bytes and unsupported cycles fail. Proof size <=262144 bytes; at most 4096 steps. Byte acquisition must already be bounded. The host realm and its builtins must be trusted.
+
+Producer uses the existing typed join engine and records a witness when a new fact is inserted. Checker revalidates program bytes and independently enumerates every typed substitution to verify saturation. An empty type domain has no substitutions. It returns no partial successful facts on exhaustion. Producer and checker logical-work counters are implementation-local; no timing/heap or common budget contract is asserted. The checker may return INDETERMINATE for an expensive closure even if the producer succeeded. An accepted trace proves least closure only relative to the admitted positive program and initial facts. It is not a proof of asserted fact truth, completeness of imports, ontology policy, or permission.
+
+Next: ratify a portable proof contract with canonical program digest, snapshot/semantic version, provenance, common deterministic work units, and independent non-JS implementations. Never use this candidate as capability admission.
+
+Tested bounded host cases: 512 graphs, 1,024 two-atom programs/initial subsets, 2,048 typed rule/input combinations, 3,570 malformed/omitted/duplicate/unknown-step mutations, 3,873 work cutoff checks, and explicit unsupported-cycle and byte/view bounds. The test oracle is independent of inference joins. No guest or unbounded machine-checked theorem claim.
