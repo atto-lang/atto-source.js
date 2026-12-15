@@ -15,6 +15,26 @@ const digest=hash(payload),ids=[1,2,3],epoch=Buffer.alloc(8);epoch.writeBigUInt6
 const key=i=>createPrivateKey({key:Buffer.concat([Buffer.from('302e020100300506032b657004220420','hex'),Buffer.alloc(32,i)]),type:'pkcs8',format:'der'});
 const pubs=ids.map(i=>createPublicKey(key(i)));
 const msg=i=>Buffer.concat([Buffer.from('atto-fixture-settled-v1\0'),plan,event,digest,Buffer.alloc(16,i),epoch]);
+
+function reservationCertificateTest(message){
+  const scope='f5a5c89b9dc480de4742fc69e22dbebd441ffe8548da5c73d8cff2af2ce03a61',keys=[1,2,3,4,5].map(i=>createPublicKey(key(i)));
+  function certify(s,id,read,decision,proof){
+    if(!/^[0-9a-f]{64}$/.test(s)||!Number.isInteger(id)||id<0||id>1||!Number.isInteger(read)||read<1||read>3||!['commit','abort'].includes(decision)||proof.length<3||proof.length>5)return false;
+    const m=message(s,id,read,decision),seen=new Set();
+    for(const {i,sig} of proof){if(!Number.isInteger(i)||i<1||i>5||seen.has(i)||sig.length!==64||!verify(null,m,keys[i-1],sig))return false;seen.add(i)}
+    return true;
+  }
+  const votes=keys.map((_,j)=>({i:j+1,sig:sign(null,message(scope,0,3,'commit'),key(j+1))}));
+  assert.equal(votes[0].sig.toString('hex'),'3cd0f806079bfe410edfc9f80325e50bd2f34c29498022067edd017ac4bb73ce8c41620ad6d1ed899f23cd827d8edf1bf5dc7a7fa37669d33bdebc25342b2703');
+  for(let mask=0;mask<32;mask++){const proof=votes.filter((_,j)=>mask&(1<<j));assert.equal(certify(scope,0,3,'commit',proof),proof.length>=3)}
+  const good=votes.slice(0,3);
+  for(const args of [['0'.repeat(64),0,3,'commit'],[scope,1,3,'commit'],[scope,0,2,'commit'],[scope,0,3,'abort']])assert(!certify(...args,good));
+  assert(!certify(scope,0,3,'commit',[good[0],good[0],good[2]]));
+  for(let bit=0;bit<512;bit++){const sig=Buffer.from(good[1].sig);sig[bit>>3]^=1<<(bit&7);assert(!certify(scope,0,3,'commit',[good[0],{i:2,sig},good[2]]))}
+  const abort=good.map(({i})=>({i,sig:sign(null,message(scope,0,3,'abort'),key(i))}));
+  assert(certify(scope,0,3,'abort',abort));assert(!certify(scope,0,3,'commit',abort));assert(certify(scope,0,3,'commit',good));
+  console.log('RESERVATION_INSTANCE_CERTIFICATE_PASS subsets=32 bitflips=512 cross_scope=4 abort=1 guest_atto=0');
+}
 function open(path){
   const db=new DatabaseSync(path);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000');
@@ -103,6 +123,7 @@ if(process.argv[2]==='subscriber-crash'){
 }else{
   const root=mkdtempSync(join(tmpdir(),'theatre-outbox-')),resources=ids.map(i=>open(join(root,'r'+i))),publisher=open(join(root,'out')),subpath=join(root,'sub'),subscriber=open(subpath);
   try{
+    reservationCertificateTest((scope,id,read,decision)=>Buffer.from('atto-reservation-reference-v2/'+scope+'/'+id+'/'+read+'/'+decision));
     for(const [j,r] of resources.entries()){
       r.exec('CREATE TABLE owner(slot INTEGER PRIMARY KEY CHECK(slot=1),id INTEGER NOT NULL,epoch BLOB NOT NULL,pk BLOB NOT NULL) STRICT; CREATE TABLE settled(slot INTEGER PRIMARY KEY CHECK(slot=1),event BLOB NOT NULL,digest BLOB NOT NULL) STRICT');
       r.prepare('INSERT INTO owner VALUES(1,?,?,?)').run(j+1,epoch,pubs[j].export({type:'spki',format:'der'}));
