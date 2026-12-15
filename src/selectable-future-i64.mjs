@@ -93,7 +93,7 @@ export class SelectableFutureI64 {
     const waiter = this.#waiters[index];
     waiter.id = id;
     waiter.active = true;
-    waiter.notify = notify;
+    waiter.notify = this.#settled ? null : notify;
 
     if (this.#settled) {
       try {
@@ -183,6 +183,9 @@ export class SelectableFutureI64 {
       ]);
     }
 
+    // The snapshot owns in-flight callbacks. Terminal tickets own only
+    // commit authority; neither pending nor late registration pins captures.
+    for (const waiter of this.#waiters) waiter.notify = null;
     this.#settled = true;
     this.#outcome = outcome;
 
