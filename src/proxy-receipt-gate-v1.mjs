@@ -7,8 +7,10 @@ const fields = Object.freeze(['tenant', 'caller_incarnation', 'target_actor',
 const stages = Object.freeze({dispatched: 0, admitted: 1, started: 2, processed: 3});
 const outcomes = Object.freeze(['pending', 'rejected', 'failed', 'indeterminate']);
 function checked_identity(value) {
-  if (!value || Object.getPrototypeOf(value) !== Object.prototype ||
-      Object.getOwnPropertyDescriptor(value, 'protocol_major')?.value !== 1)
+  if (!value || Object.getPrototypeOf(value) !== Object.prototype)
+    throw Error('E_PROXY_IDENTITY');
+  const protocol = Object.getOwnPropertyDescriptor(value, 'protocol_major');
+  if (!protocol || !Object.hasOwn(protocol, 'value') || protocol.value !== 1)
     throw Error('E_PROXY_IDENTITY');
   const copy = {protocol_major: 1};
   for (const field of fields) {
@@ -17,7 +19,11 @@ function checked_identity(value) {
         typeof descriptor.value !== 'bigint' || descriptor.value <= 0n ||
         descriptor.value > 18446744073709551615n)
       throw Error('E_PROXY_IDENTITY');
-    copy[field] = descriptor.value;
+    // Define own data directly: an inherited setter must not swallow or
+    // rewrite authenticated correlation fields. Null-prototype descriptor
+    // avoids inherited descriptor keys, while preserving the public shape.
+    Object.defineProperty(copy, field, {__proto__: null, value: descriptor.value,
+      enumerable: true, writable: false, configurable: false});
   }
   return Object.freeze(copy);
 }
