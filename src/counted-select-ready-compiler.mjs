@@ -50,7 +50,8 @@ class Parser {
       const fold=projector==='@count'&&operand.fold!==null?{nodes,value:operand.fold.bad?0n:-operand.fold.value,bad:operand.fold.bad||nodes>64||operand.fold.value===MIN}:null;
       return expr('int','_i(-('+this.check(operand,'int')+'))',fold,nodes);}
     if(this.peek().kind==='int'){const n=this.literal();return expr('int',n+'n',{nodes:1,value:n,bad:false});}
-    if(projector==='$no_binding'&&(this.peek().value==='true'||this.peek().value==='false')&&this.peek().kind==='id')this.fail('incompatible-arm-result: closed scalar body requires int, not bool');
+    if(this.eat('true'))return expr('bool','true');
+    if(this.eat('false'))return expr('bool','false');
     if(projector!==null){const n=this.name();if(projector==='@count')return expr('int',this.get(n,'int').slot);if(n!==projector)this.fail('projection may reference only its binding');return expr('int','_x');}
     if(this.peek().kind==='id'&&this.peek().value==='select')this.fail('Future-to-value: select produces a Future; use await select for an int value');
     if(this.eat('await')){
@@ -146,10 +147,29 @@ class Parser {
     this.need('default');this.need(':');this.need('->');
     const block=this.eat('{');if(block)this.need('return');
     // Closed scalar only: no user calls, capture, ownership, or suspension.
-    const value=this.check(this.expression(0,'$no_binding'),'int');
+    const result=this.expression(0,'$no_binding');
+    if(result.type!=='int')this.fail('incompatible-arm-result: expected int expression');
+    const value=result.code;
     if(block){this.need(';');this.need('}');}
     this.need(over?'end':'}');
     return value;
+  }
+  // A closed directly awaited void default has no externally visible
+  // Future, registration or result slot. Keep checked effects in order.
+  readyVoidStatement(){
+    if(this.activeBatch)this.fail('await outstanding counted batch first');
+    this.need('await');this.need('select');this.need('<');this.need('void');this.need('>');
+    const over=this.eat('over');if(!over)this.need('{');
+    this.need('default');this.need(':');this.need('->');this.need('{');
+    const effects=[];
+    while(!this.eat('}')){
+      if(effects.length>=64)this.fail('void selection effect quota exceeded');
+      const value=this.expression(0,'$no_binding');
+      effects.push(this.check(value,'int')+';');
+      this.need(';');
+    }
+    this.need(over?'end':'}');this.need(';');this.scalarSelections++;
+    return '{'+effects.join('')+'}';
   }
   binding(mutable=false){
     let type=this.type();const n=this.name();if(this.slots.has(n)||this.next>=128)this.fail('duplicate or excessive lexical binding');
@@ -175,6 +195,9 @@ class Parser {
       // Canonical immutable const and compatibility val share the same typed slot.
       if(this.eat('const')||this.eat('val'))stmts.push(this.binding());
       else if(this.eat('let'))stmts.push(this.binding(true));
+      else if(this.peek().value==='await'&&this.ts[this.i+1]?.value==='select'&&this.ts[this.i+2]?.value==='<'&&this.ts[this.i+3]?.value==='void'){
+        stmts.push(this.readyVoidStatement());
+      }
       else if(this.peek().value==='await'&&this.ts[this.i+1]?.value==='select'){
         const value=this.check(this.expression(),'int');this.need(';');stmts.push(value+';');
       }
