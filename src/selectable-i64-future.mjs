@@ -1,16 +1,24 @@
 import {normalizeSelectFailure} from './select-failure.mjs';
 
 const SUBSCRIPTIONS = new WeakMap();
+const RESULT_CELLS = new WeakMap();
 
 const I64_MIN=-(1n<<63n);
 const I64_MAX=(1n<<63n)-1n;
 
 class ResultCell {
-  status='pending';
-  value=0n;
-  error=null;
-  reset(){this.status='pending';this.value=0n;this.error=null;}
+  constructor() {
+    RESULT_CELLS.set(this,{status:'pending',value:0n,error:null});
+    // No external setter or overridden reset can execute during commit.
+    Object.freeze(this);
+  }
+  get status(){return RESULT_CELLS.get(this).status;}
+  get value(){return RESULT_CELLS.get(this).value;}
+  get error(){return RESULT_CELLS.get(this).error;}
+  reset(){resetCell(RESULT_CELLS.get(this));}
 }
+function resetCell(state){state.status='pending';state.value=0n;state.error=null;}
+Object.freeze(ResultCell.prototype);
 
 class Subscription {
   constructor(owner,index,id){this.owner=owner;this.index=index;this.id=id;}
@@ -73,14 +81,15 @@ export class SelectableI64Future {
   }
 
   tryCommit(sub,cell){
-    if(!(cell instanceof ResultCell))
+    const state=RESULT_CELLS.get(cell);
+    if(!state)
       throw new TypeError('result cell must come from this runtime');
-    cell.reset();
+    resetCell(state);
     if(!this._matches(sub)||this.#status==='pending')return false;
     this.#closeSlot(this.#waiters[SUBSCRIPTIONS.get(sub).index]);
-    cell.status=this.#status;
-    cell.value=this.#value;
-    cell.error=this.#error;
+    state.status=this.#status;
+    state.value=this.#value;
+    state.error=this.#error;
     return true;
   }
 
