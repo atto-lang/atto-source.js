@@ -63,3 +63,31 @@ function verify(evaluate) {
 }
 
 test("bounded inference refinement against independent graph and grounding oracles",()=>{ console.log(JSON.stringify(verify(evaluateFiniteOntology))); });
+
+function leastness(evaluate){
+  const ids=["a","b"],header="ATTO-ONTOLOGY-FINITE/1\nR|a\nR|b\n";
+  const subset=(x,y)=>(x&y)===x;
+  let programs=0,cases=0,models=0;
+  for(let program=0;program<256;program++){
+    const rules=[];
+    for(let i=0;i<8;i++)if(program&(1<<i))rules.push({head:i>>2,body:i&3,id:`r${i}`});
+    for(let asserted=0;asserted<4;asserted++){
+      let least=3;
+      for(let model=0;model<4;model++){
+        if(!subset(asserted,model)||!rules.every(r=>!subset(r.body,model)||Boolean(model&(1<<r.head))))continue;
+        least&=model;models++;
+      }
+      let wire=header;
+      for(let i=0;i<2;i++)if(asserted&(1<<i))wire+=`F|${ids[i]}\n`;
+      for(const r of rules)wire+=`Q|${r.id}|${ids[r.head]}`+ids.filter((_,i)=>r.body&(1<<i)).map(x=>"|"+x).join("")+"\n";
+      const result=evaluate(Uint8Array.from(wire,c=>c.charCodeAt(0)));
+      if(result.status!=="COMPLETE")throw Error("complete");
+      const expected=ids.filter((_,i)=>least&(1<<i)).map(x=>[x]);
+      if(JSON.stringify(result.facts)!==JSON.stringify(expected))throw Error("least closed superset");
+      cases++;
+    }programs++;
+  }
+  return {programs,cases,closedSupersetWitnesses:models};
+}
+
+test("all two-atom positive programs refine intersection-of-models leastness",()=>{ console.log(JSON.stringify(leastness(evaluateFiniteOntology))); });
