@@ -117,3 +117,41 @@ for(const [label,source,expected,options] of cases) test(label, async()=>{
   if(expected==='overflow') assert.throws(()=>guest.main(),/E_OVERFLOW/);
   else assert.equal(guest.main(),BigInt(expected));
 });
+
+test('exhaustive scalar constructor write order and dependency oracle',async()=>{
+  const fields=['a','b','c'];
+  const permutations=[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]];
+  const source=body=>'define struct Triple { int a; int b; int c; } with { constructor(){'+body+'} mtd int • sum(){return self.a+self.b+self.c;} } pub fnc main():int {let t=Triple();return t.sum();}';
+  let admitted=0,rejected=0;
+  async function verify(body,expected){
+    if(expected===null){
+      assert.throws(()=>compileAttachedStruct(source(body)),/E_ATTACHED_STRUCT/,body);
+      rejected++;return;
+    }
+    const code=compileAttachedStruct(source(body));
+    const guest=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+    assert.equal(guest.main(),expected,body);
+    admitted++;
+  }
+  for(const order of permutations)for(let mask=0;mask<64;mask++){
+    let choices=mask,body='',values=new Map(),valid=true;
+    for(const index of order){
+      const choice=choices%4;choices=Math.floor(choices/4);
+      const target=fields[index];
+      if(choice===0){body+='self.'+target+'=1;';values.set(target,1n)}
+      else{
+        const from=fields[choice-1];body+='self.'+target+'=self.'+from+'+1;';
+        if(!values.has(from))valid=false;
+        else values.set(target,values.get(from)+1n);
+      }
+    }
+    await verify(body,valid?[...values.values()].reduce((a,b)=>a+b,0n):null);
+  }
+  async function seq(list){
+    const body=list.map(i=>'self.'+fields[i]+'=1;').join('');
+    await verify(body,list.length===3&&new Set(list).size===3?3n:null);
+    if(list.length<4)for(let i=0;i<3;i++)await seq([...list,i]);
+  }
+  await seq([]);
+  assert.deepEqual({admitted,rejected},{admitted:42,rejected:463});
+});
