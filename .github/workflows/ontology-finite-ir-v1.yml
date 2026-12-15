@@ -5,6 +5,7 @@ on:
       - 'src/ontology-finite-ir-v1.mjs'
       - 'tests/ontology-finite-ir-v1.test.mjs'
       - 'tests/ontology-finite-inference-v1.test.mjs'
+      - 'tests/ontology-finite-certificates-v1.test.mjs'
       - 'verification/ontology/ontology_finite_ir_vectors.py'
       - 'verification/ontology/ontology_finite_ir_grounding_v1.py'
       - '.github/workflows/ontology-finite-ir-v1.yml'
@@ -23,7 +24,7 @@ jobs:
           persist-credentials: false
       - run: |
           node --version
-          node --test tests/ontology-finite-ir-v1.test.mjs tests/ontology-finite-inference-v1.test.mjs
+          node --test tests/ontology-finite-ir-v1.test.mjs tests/ontology-finite-inference-v1.test.mjs tests/ontology-finite-certificates-v1.test.mjs
       - name: Execute exact finite grounding and limit controls
         run: |
           set -euo pipefail
