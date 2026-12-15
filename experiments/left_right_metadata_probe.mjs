@@ -66,6 +66,35 @@ async function checks(make){
   const revoked=Proxy.revocable(initial(),{});revoked.revoke();
   assert.equal(h.publish(h.read(0),revoked.proxy),'invalid');
   assert.deepEqual(h.read(0),{revision:2n,table:expected});assert.equal(h.step(),'idle');
+  // Reentrant caller accessors run before the gate. A nested successful
+  // publication must invalidate the outer token, not be silently overwritten.
+  const r=await make(0n,empty()),r0=r.read(0),outer=initial();
+  let calls=0,nested,repair;
+  Object.defineProperty(outer,'1',{get(){
+    calls++;nested=r.publish(r0,initial());repair=r.step();return 99n;
+  }});
+  assert.equal(r.publish(r0,outer),'stale');
+  assert.equal(calls,1);assert.equal(nested,'published');assert.equal(repair,'repaired');
+  assert.deepEqual(r.read(0),{revision:1n,table:initial()});assert.equal(r.step(),'idle');
+  // A thrown accessor rejects only the outer operation, not a previously
+  // committed nested operation. Foreign tokens must not invoke any getter.
+  const r1=r.read(0),badOuter=initial();let effects=0,innerResult;
+  Object.defineProperty(badOuter,'1',{get(){
+    effects++;innerResult=r.publish(r1,empty());throw Error('after nested commit');
+  }});
+  assert.equal(r.publish(t,badOuter),'foreign');assert.equal(effects,0);
+  assert.equal(r.publish(r1,badOuter),'invalid');assert.equal(effects,1);
+  assert.equal(innerResult,'published');assert.deepEqual(r.read(0),{revision:2n,table:empty()});
+  assert.equal(r.step(),'repaired');
+  const terminal=await make(MAX-1n,empty()),last=terminal.read(0),proposal=initial();
+  let lastNested;
+  Object.defineProperty(proposal,'1',{get(){lastNested=terminal.publish(last,empty());return 99n;}});
+  assert.equal(terminal.publish(last,proposal),'stale');assert.equal(lastNested,'published');
+  const lastRead=terminal.read(0);
+  assert.deepEqual(lastRead,{revision:MAX,table:empty()});
+  assert.equal(terminal.publish(lastRead,initial()),'exhausted');assert.equal(terminal.step(),'repaired');
+  assert.equal(terminal.publish(lastRead,initial()),'exhausted');assert.deepEqual(terminal.read(0),lastRead);
+  console.log('REENTRANT_METADATA_PASS cases=3');
 }
 
 const A=2,G=3,P=4,O=5,C=6,W=7,T=8,B=9;
