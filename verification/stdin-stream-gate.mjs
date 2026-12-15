@@ -192,5 +192,44 @@ for(const path of process.argv.slice(2)){
   assert(b.retire(fresh.token));await Promise.all([a.revoke(),b.revoke()]);
  }
  console.log("PASS pair selection commit: 16 histories, exact held tokens, retirement and loser replay",path);
+
+ for(const retireFirst of [false,true]){
+  const started=defer(),finish=defer();let calls=0;
+  const g=new G({[Symbol.asyncIterator](){return this;},async next(){
+   if(++calls===1){started.resolve();await finish.promise;return {done:false,value:Buffer.from("a\nb\nc\n")};}
+   return {done:true};
+  },async return(){return {done:true};}},8,16);
+  const a=g.beginRead();assert(a.ok);await started.promise;
+  assert.equal(g.open().code,"READ_BUSY");assert.equal(g.beginRead().code,"READ_BUSY");
+  if(retireFirst)assert(g.retire(a.token));
+  assert(g.abandon(a.token));assert.equal(g.dispatch(a.token).state,"stale");
+  if(!retireFirst){assert.equal(g.open().code,"READ_BUSY");assert(g.retire(a.token));}
+  const s=g.open();assert(s.ok);assert.equal(g.beginRead().code,"CONSUMER_BUSY");
+  const b=g.reserveNext(s.token);assert(b.ok&&b.token!==a.token&&!g.retire(a.token));
+  assert(g.retire(b.token));await turn();assert.equal(calls,1);
+  finish.resolve();assert(await b.wake);
+  assert.deepEqual(await g.dispatch(b.token).result,{ok:true,value:"a"});
+  assert.equal(g.beginRead().code,"CONSUMER_BUSY");assert(g.close(s.token));
+  const c=g.beginRead();assert(c.ok&&g.retire(c.token)&&await c.wake);
+  assert.deepEqual(await g.dispatch(c.token).result,{ok:true,value:"b"});
+  const t=g.open();assert(t.ok);const d=g.next(t.token);assert(g.retire(d.token)&&await d.wake);
+  assert.deepEqual(await g.dispatch(d.token).result,{ok:true,value:"c"});assert(g.close(t.token));
+  const e=g.reserveRead();assert(e.ok&&g.retire(e.token)&&await e.wake);
+  assert.deepEqual(await g.dispatch(e.token).result,{ok:true,value:null});
+  const f=g.beginRead();assert(f.ok&&g.retire(f.token)&&await f.wake);
+  assert.deepEqual(await g.dispatch(f.token).result,{ok:true,value:null});assert.equal(calls,2);
+  await g.revoke();
+ }
+ {
+  const a=new G({async *[Symbol.asyncIterator](){yield Buffer.from("x\n");}},8,8);
+  const b=new G({async *[Symbol.asyncIterator](){yield Buffer.from("y\n");}},8,8);
+  const x=a.reserveRead(),y=b.reserveRead();assert(a.retire(x.token)&&await x.wake);await turn();
+  assert.deepEqual(await G.commitPair(a,x.token,b,y.token).result,{ok:true,value:"x"});
+  assert.equal(b.open().code,"READ_BUSY");assert(b.retire(y.token));
+  const s=b.open();assert(s.ok);const z=b.reserveNext(s.token);assert(b.retire(z.token)&&await z.wake);
+  assert.deepEqual(await b.dispatch(z.token).result,{ok:true,value:"y"});
+  assert(b.close(s.token));await Promise.all([a.revoke(),b.revoke()]);
+ }
+ console.log("PASS shared descriptor gate: one-shot/stream handoff, physical replay and selection",path);
  console.log("PASS stream gate: per-demand tokens, successor replay, dual retirement, dispatch-close microtask",path);
 }
