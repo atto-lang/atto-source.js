@@ -15,10 +15,19 @@ function run(command,args){
 const actions=[['a','k',0n,[1],0],['a','k',0n,[2],0],['b','k',1n,[1,2],0],
  ['c','z',0n,[],0],['a','k',0n,[1],1],['d','k',2n,[3],0]];
 try{
- const lib=join(tmp,'libgate.so');
- run('cc',['-std=c11','-Wall','-Wextra','-Werror','-O2','-fPIC','-shared','-I'+native,
-  join(native,'sqlite_local_store.c'),join(native,'sqlite_owned_gate.c'),'-lsqlite3','-o',lib]);
- const oracle=JSON.parse(run('python3',[fileURLToPath(new URL('./sqlite-native-differential.py',import.meta.url)),lib]));
+ const objects=['sqlite_local_store','sqlite_owned_gate'].map(name=>{
+  const obj=join(tmp,name+'.o');
+  run('cc',['-std=c11','-Wall','-Wextra','-Werror','-O2','-I'+native,'-c',
+   join(native,name+'.c'),'-o',obj]);
+  return obj;
+ });
+ run('ar',['crs',join(tmp,'libgate.a'),...objects]);
+ const runner=join(tmp,'native-oracle');
+ run('rustc',['--edition=2021','-D','warnings','-O',
+  fileURLToPath(new URL('./sqlite-native-differential.rs',import.meta.url)),
+  '-L','native='+tmp,'-l','static=gate','-l','sqlite3','-o',runner]);
+ const oracle=JSON.parse(run(runner,[tmp]));
+ assert.equal(oracle.length,2592);
  const owner={tenant:1n,actor:2n,incarnation:1n,issuer:3n},cap={};
  let traceIndex=0,checks=0;
  const path=join(tmp,'node.db');
