@@ -2,16 +2,16 @@
 // Each guest turn returns before the host awaits a read or write admission.
 // Payload is retained by the descriptor until dispatch, then transferred
 // once into the bounded output queue; output delivery is a separate receipt.
-import {StdinReadContinuation} from './stdin-descriptor-broker.mjs';
+import {StdinStreamContinuation} from './stdin-descriptor-broker.mjs';
 export async function runHostedStdinEchoV1(guest,source,host,recordLimit=65536,chunkLimit=65536,deadline=5000){
   if(!guest||typeof guest.begin!=="function"||typeof guest.resumeRead!=="function"||typeof guest.resumeWrite!=="function"||
      !host||typeof host.shutdown!=="function"||typeof host.stdout?.tryAdmitImmediate!=="function"||typeof host.stdout?.admit!=="function")throw new TypeError("trusted guest and output host required");
   if(!Number.isSafeInteger(deadline)||deadline<1||deadline>60000)throw new RangeError("invalid deadline");
-  const gate=new StdinReadContinuation(source,recordLimit,chunkLimit);
+  const gate=new StdinStreamContinuation(source,recordLimit,chunkLimit);
   let exitCode=74,outcome=null,admissionFailure=null,retirement;
   try{
     if(guest.begin()!==1)throw Error("invalid read request");
-    const read=gate.begin();if(!read.ok)throw Error("input reservation failed");
+    const read=gate.beginRead();if(!read.ok)throw Error("input reservation failed");
     if(!gate.retire(read.token)||!await read.wake||gate.wakeToken!==read.token)throw Error("invalid read wake");
     const d=gate.dispatch(read.token);if(d.state!=="ready")throw Error("invalid dispatch");
     const result=await d.result;
