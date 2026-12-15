@@ -592,7 +592,7 @@ function rejectExplicitLifetimeSignature(tokens, begin, fail) {
 }
 
 class Parser {
-  constructor(tokens,coreBooleanModules=new Set()) {this.tokens = tokens;this.i = 0;this.depth = 0;this.expressions = 0;this.statementNodes = 0;this.coreBooleanModules=coreBooleanModules;this.scalarDenotations=new Map();this.literalDenotations=new Map();this.denotationTargets=new Map();this.patternConstants=new Map();this.patternEnums=new Map();this.patternUses=new Set();this.patternTypeNames=new Set();this.patternTypeAliases=new Map();this.patternAliasUses=new Set();this.scalarGenericNames=new Set();}
+  constructor(tokens,coreBooleanModules=new Set(),onWarning=()=>{}) {this.onWarning=onWarning;this.tokens = tokens;this.i = 0;this.depth = 0;this.expressions = 0;this.statementNodes = 0;this.coreBooleanModules=coreBooleanModules;this.scalarDenotations=new Map();this.literalDenotations=new Map();this.denotationTargets=new Map();this.patternConstants=new Map();this.patternEnums=new Map();this.patternUses=new Set();this.patternTypeNames=new Set();this.patternTypeAliases=new Map();this.patternAliasUses=new Set();this.scalarGenericNames=new Set();}
   peek() {return this.tokens[this.i];}
   eat(s) {if(this.peek().value === s) {this.i++; return true;} return false;}
   expect(s) {if(!this.eat(s)) fail('expected ' + s + ', found ' + this.peek().value,this.peek());}
@@ -1338,12 +1338,18 @@ class Parser {
         // Declaration-only const sugar in the existing root scalar profile.
         // Do not rewrite tokens globally or enable directional/aggregate syntax.
         if(depth!==0)fail('LOCAL_BRANCH_SCOPE_UNSUPPORTED',this.peek());
-        const typed=this.eat('int');
+        const typeFirst=this.eat('int');
         this.expect('@');
-        const name=this.name();this.expect('=');
+        const constMut=this.eat('mut');
+        const prefixTyped=typeFirst||this.eat('int');
+        const name=this.name();
+        const suffixTyped=!prefixTyped&&(this.eat(':')||this.eat('as'));
+        if(suffixTyped)this.expect('int');
+        this.expect('=');
         const init=this.expression();this.expect(';');
+        const typed=prefixTyped||suffixTyped;
         const localType=typed?'int':'inferredInt';
-        statements.push({kind:'local',name,init,immutablePairAlias:!typed,constPairAlias:true,localType,writable:false,taskWritable:false,lexicalLet:false,bindingTransfer:false});
+        statements.push({kind:'local',name,init,immutablePairAlias:!typed&&!constMut,constPairAlias:!constMut,localType,writable:false,taskWritable:false,lexicalLet:false,bindingTransfer:false});
       } else if(this.peek().value==='val'||this.peek().value==='const'||
                  (this.peek().value==='int'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='=')||
                  (this.peek().value==='let'&&((this.tokens[this.i+1]?.value==='mut'&&this.tokens[this.i+2]?.value==='int')||['int','bool','string'].includes(this.tokens[this.i+1]?.value)||this.literalDenotations.has(this.tokens[this.i+1]?.value)||this.scalarDenotations.has(this.tokens[this.i+1]?.value)||
@@ -1358,9 +1364,14 @@ class Parser {
         // Explicit mutable int uses the existing checked lexical int-let path.
         // No additional mutable aggregate or task capability is introduced.
         if(readOnlyLet&&this.peek().value==='mut'&&this.tokens[this.i+1]?.value==='int')this.expect('mut');
-        if(!implicitConst&&!explicitConst&&!readOnlyLet)this.expect('val');
+        const isVal=!implicitConst&&!explicitConst&&!readOnlyLet;
+        if(isVal)this.expect('val');
         // Function-scope scalar locals; only typed string let may rebind.
         if(depth!==0)fail('LOCAL_BRANCH_SCOPE_UNSUPPORTED',this.peek());
+        if(isVal&&this.peek().value==='mut'){
+          const loc=this.tokens[this.i++];
+          this.onWarning({severity:'warning',code:'redundant_mut',message:"'val' already implies mutable contents",line:loc.line,column:loc.col});
+        }
         // A restricted immutable Pair<int> local may be scalar-replaced only
         // when its key is literal and all uses are checked payload puns/aliases.
         // Keep the nominal identity in scope; never turn a Pair into an int.
@@ -4860,7 +4871,9 @@ export function compileToProgramIRV2(source, options) {
   });
   const core=lowerCompilerOwnedBooleanImports(mixed??tokens);
   const linked=lowerCompilerOwnedTestingImports(core.rootTokens);
-  const parsed=bindCompilerOwnedTestingImports(new Parser(linked.rootTokens,core.aliases).parse(),linked.locals);
+  const onWarning=options?.onWarning??(warning=>console.warn(
+    'warning['+warning.code+']: '+warning.message+' at '+warning.line+':'+warning.column));
+  const parsed=bindCompilerOwnedTestingImports(new Parser(linked.rootTokens,core.aliases,onWarning).parse(),linked.locals);
   const program=resolveProgram(parsed,options?.indexLocals);
   return validateProgramIRV2({
     schemaVersion:PROGRAM_IR_VERSION,

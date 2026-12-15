@@ -1,5 +1,5 @@
 // Multi-process LOOPBACK host witness, not a production Proxy or Raft transport.
-// Requests are pinned to a trusted fixture plan; public fixture keys only.
+// Requests are signed by the enrolled fixture Director and bound to the exact plan and participant; public fixture keys only.
 import assert from 'node:assert/strict';
 import {createPrivateKey,createPublicKey,sign,verify} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
@@ -19,7 +19,15 @@ const key=i=>createPrivateKey({key:Buffer.concat([Buffer.from('302e0201003005060
 const pub=i=>createPublicKey(key(i));
 const epochBytes=p=>{const b=Buffer.alloc(8);b.writeBigUInt64BE(p.epoch);return b};
 const msg=(h,p)=>Buffer.concat([Buffer.from('atto-tx-prepare-receipt-v1\0'),h,p.id,epochBytes(p),p.intent]);
-const request=p=>Buffer.concat([tx,epochBytes(p)]);
+const director=key(99),directorPub=createPublicKey(director);
+const requestBody=p=>Buffer.concat([tx,epochBytes(p),p.id,digest]);
+const requestMessage=b=>Buffer.concat([Buffer.from('atto-theatre-prepare-request-fixture-v1\0'),b]);
+const request=p=>{const b=requestBody(p);return Buffer.concat([b,sign(null,requestMessage(b),director)])};
+const frameSize=72+64;
+function validRequest(frame,p){
+    return frame.length===frameSize&&frame.subarray(0,72).equals(requestBody(p))&&
+        verify(null,requestMessage(frame.subarray(0,72)),directorPub,frame.subarray(72));
+}
 const equal=(a,b)=>Buffer.from(a).equals(b);
 function worker(path,i,provision,drop){
     const p=parts[i-1],k=key(i),pk=pub(i).export({format:'der',type:'spki'});
@@ -43,11 +51,11 @@ function worker(path,i,provision,drop){
         socket.setTimeout(3000,()=>socket.destroy());
         socket.on('error',()=>socket.destroy());
         socket.on('data',b=>{
-            if(frame.length+b.length>24){socket.destroy();return}
+            if(frame.length+b.length>frameSize){socket.destroy();return}
             frame=Buffer.concat([frame,b]);
         });
         socket.on('end',()=>{
-            if(frame.length!==24||!frame.subarray(0,16).equals(tx)||!frame.subarray(16).equals(epochBytes(p))){socket.end();return}
+            if(!validRequest(frame,p)){socket.end();return}
             try{
                 db.exec('BEGIN IMMEDIATE');checkOwner();
                 const read=()=>db.prepare("SELECT CASE WHEN typeof(digest)='blob' AND length(digest)=32 THEN digest END AS digest, CASE WHEN typeof(intent)='blob' AND length(intent)=32 THEN intent END AS intent FROM prepared WHERE domain=?").get(domain);
@@ -131,8 +139,17 @@ async function test(){
         assert.equal((await exchange(workers[1].port,stale)).length,0);
         const wrong=Buffer.from(request(parts[1]));wrong[0]^=1;
         assert.equal((await exchange(workers[1].port,wrong)).length,0);
-        assert.equal((await exchange(workers[1].port,Buffer.alloc(23))).length,0);
-        assert.equal((await exchange(workers[1].port,Buffer.alloc(25))).length,0);
+        assert.equal((await exchange(workers[1].port,Buffer.alloc(frameSize-1))).length,0);
+        assert.equal((await exchange(workers[1].port,Buffer.alloc(frameSize+1))).length,0);
+        const forgedReq=Buffer.from(request(parts[1]));forgedReq[72]^=1;
+        assert.equal((await exchange(workers[1].port,forgedReq)).length,0);
+        assert.equal((await exchange(workers[1].port,request(parts[0]))).length,0);
+        const altered=Buffer.from(request(parts[1]));altered[40]^=1;
+        assert.equal((await exchange(workers[1].port,altered)).length,0);
+        const unsigned=request(parts[1]).subarray(0,72);
+        assert.equal((await exchange(workers[1].port,Buffer.concat([unsigned,sign(null,requestMessage(unsigned),key(2))]))).length,0);
+        assert.deepEqual(await exchange(workers[1].port,request(parts[1])),rs[1].signature);
+        console.log('THEATRE_AUTH_PREPARE_REQUEST_PASS forged=1 foreign_target=1 foreign_plan=1 wrong_authority=1 guest_atto=0');
         const foreign=plan(domain,tenant,fill(16,4),parts);
         assert.equal(admission(rs.map(r=>({...r,planDigest:foreign})),foreign),false);
         const forged=rs.map(r=>({...r}));forged[1].signature=Buffer.from(rs[1].signature);forged[1].signature[0]^=1;

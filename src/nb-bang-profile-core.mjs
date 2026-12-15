@@ -58,10 +58,10 @@ import {finishRequiredRoot as _finish} from './required-root-shutdown.node.mjs';
 async function _join(op){const r=await op.completion;if(r.kind!=='ok')throw r.error??Error('E_REQUIRED_CANCELLED');return r.value;}
 const _outputs={shutdown:exitCode=>({exitCode}),quiescence:Promise.resolve({ok:true})};
 export async function main(signal){if(signal!==undefined&&!(signal instanceof AbortSignal))throw TypeError('AbortSignal required');
-const _s=_scope(),{port1,port2}=new _Liveness();port1.ref();let _result;const cancel=()=>_s.requestCancel();
+const _s=_scope(64,true),{port1,port2}=new _Liveness();port1.ref();let _result;const cancel=()=>_s.requestCancel();
 try{if(signal){signal.addEventListener('abort',cancel,{once:true});if(signal.aborted)cancel();}
 try{`;
-const suffix=`\n}catch(error){_s.requestCancel();await _finish(_s,_outputs);throw error;}
+const suffix=`\n}catch(error){_s.requestCancel();const d=await _finish(_s,_outputs);if(d.required.failures)throw d.required.firstFailure;throw error;}
 const d=await _finish(_s,_outputs);if(d.required.failures)throw d.required.firstFailure;if(d.output.exitCode!==0)throw Error('E_REQUIRED_CANCELLED');return _result;
 }finally{signal?.removeEventListener('abort',cancel);port1.close();port2.close();}}
 `;
