@@ -150,15 +150,24 @@ export class StdinStreamContinuation {
   }
   // Trusted owner turn. No await, guest callback or projection between
   // preflight, winner consumption and losing arm abandonment.
-  static commitPair(winner,w,loser,l){
+  // Trusted owner-lane immutable arm records; no await or guest callback.
+  static commitMany(arms,winner){
     const stale=()=>Object.freeze({state:"stale"});
-    if(!(winner instanceof StdinStreamContinuation)||!(loser instanceof StdinStreamContinuation)||winner===loser||
-       !winner.#owns(w)||!winner.#wait.selected||winner.#wait.abandoned||
-       !loser.#owns(l)||!loser.#wait.selected||loser.#wait.abandoned)return stale();
-    if(winner.wakeToken!==w)return Object.freeze({state:"waiting"});
-    const result=winner.dispatch(w);
-    if(!loser.abandon(l))throw Error("serialized selection invariant");
+    if(!Array.isArray(arms)||arms.length<2||arms.length>64||!Number.isInteger(winner)||winner<0||winner>=arms.length)return stale();
+    // Snapshot arm identity before dispatch; trusted callers supply plain data.
+    const entries=[];
+    for(const a of arms){
+      const g=a?.gate,op=a?.token;
+      if(!(g instanceof StdinStreamContinuation)||!g.#owns(op)||!g.#wait.selected||g.#wait.abandoned||entries.some(e=>e.gate===g))return stale();
+      entries.push({gate:g,token:op});
+    }
+    const w=entries[winner];if(w.gate.wakeToken!==w.token)return Object.freeze({state:"waiting"});
+    const result=w.gate.dispatch(w.token);
+    for(let i=0;i<entries.length;i++)if(i!==winner&&!entries[i].gate.abandon(entries[i].token))throw Error("serialized selection invariant");
     return result;
+  }
+  static commitPair(winner,w,loser,l){
+    return this.commitMany([{gate:winner,token:w},{gate:loser,token:l}],0);
   }
   // Abandon a losing select arm, not the stream lease.
   abandon(op){
