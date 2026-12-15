@@ -53,6 +53,7 @@ class Parser {
     if(this.eat('true'))return expr('bool','true');
     if(this.eat('false'))return expr('bool','false');
     if(projector!==null){const n=this.name();if(projector==='@count')return expr('int',this.get(n,'int').slot);if(n!==projector)this.fail('projection may reference only its binding');return expr('int','_x');}
+    if(this.peek().kind==='id'&&this.peek().value==='select')this.fail('Future-to-value: select produces a Future; use await select for an int value');
     if(this.eat('await')){
       if(this.pureCondition)this.fail('effect in condition');
       // A closed zero-arg scalar lambda may be invoked directly, without
@@ -84,7 +85,6 @@ class Parser {
       if(this.activeBatch)this.fail('await outstanding counted batch before channel access');
       return expr('int','_read('+this.get(this.name(),'channel').slot+')');
     }
-    if(this.peek().value==='select')this.fail('select produces a Future; explicitly await it or bind a Future');
     const n=this.name(),s=this.slots.get(n);if(!s||s.moved)this.fail('unknown or moved lexical binding');
     if(s.type==='int')return expr('int',s.slot);
     if(s.type==='array'){
@@ -147,7 +147,9 @@ class Parser {
     this.need('default');this.need(':');this.need('->');
     const block=this.eat('{');if(block)this.need('return');
     // Closed scalar only: no user calls, capture, ownership, or suspension.
-    const value=this.check(this.expression(0,'$no_binding'),'int');
+    const result=this.expression(0,'$no_binding');
+    if(result.type!=='int')this.fail('incompatible-arm-result: expected int expression');
+    const value=result.code;
     if(block){this.need(';');this.need('}');}
     this.need(over?'end':'}');
     return value;
@@ -179,7 +181,6 @@ class Parser {
       else if(this.peek().value==='await'&&this.ts[this.i+1]?.value==='select'){
         const value=this.check(this.expression(),'int');this.need(';');stmts.push(value+';');
       }
-      else if(this.peek().value==='select')this.fail('unused select Future; bind it or explicitly await it');
       else if(this.eat('writech')){
         if(this.activeBatch)this.fail('await outstanding counted batch before channel access');
         const s=this.get(this.name(),'channel');this.need(',');const v=this.check(this.expression(),'int');this.need(';');stmts.push('_write('+s.slot+','+v+');');
@@ -197,7 +198,8 @@ class Parser {
       }else if(this.peek().kind==='id'&&this.ts[this.i+1]?.value==='='){
         const s=this.get(this.name(),'int');if(!s.mutable)this.fail('cannot assign immutable binding');
         this.need('=');const value=this.check(this.expression(),'int');this.need(';');stmts.push(s.slot+'='+value+';');
-      }else this.fail('unsupported statement in ready-only profile');
+      }else if(this.peek().kind==='id'&&this.peek().value==='select')this.fail('unused-select-future: await or store the select Future');
+      else this.fail('unsupported statement in ready-only profile');
     }
     this.need('return');stmts.push('return '+this.check(this.expression(),'int')+';');this.need(';');this.need('}');
     if(this.activeBatch)this.fail('outstanding counted batch must be awaited');
