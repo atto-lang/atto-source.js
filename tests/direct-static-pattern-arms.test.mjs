@@ -323,3 +323,9 @@ test('automatic core Pattern names remain compile-time and specialize by subject
     'fnc pick(Option<int> x,int SomePattern):int{return match<int> x over SomePattern -> 1, NonePattern -> 0 end;} pub fnc main():int{return pick(Option.some(42),0);}'
   ])assert.throws(()=>compileProgramV2(src),/error:/i,src);
 });
+
+// Cross-backend candidate: exact i64 equality and semantic coverage of distinct slots.
+test('direct descriptors retain i64 width and prove coverage by predicate, not slot identity',async()=>{
+  for(const src of ["const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 0, ps[1] -> 42, _ -> 0 end; } pub fnc main(): int { return classify(4294967297); }","const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(1); }"]) assert.equal((await load(src)).main(),42n,src);
+  for(const src of ["const Pattern[] ps = [on 5,on 5]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0, _ -> 0 end; } pub fnc main(): int { return classify(5); }","const Pattern[] ps = [on 5,on 7]; fnc classify(int x): int { return match<int> x over ps[0] -> 42, ps[1] -> 0 end; } pub fnc main(): int { return classify(5); }"]) assert.throws(()=>compileProgramV2(src),/error:/i,src);
+});
