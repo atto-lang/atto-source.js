@@ -3,18 +3,18 @@ import {SelectableI64Channel} from './selectable-i64-channel.mjs';
 // Trusted single-isolate host operations, not compiler intrinsics. Discard
 // allocates no result Promise; join keeps completion only; value keeps payload.
 // A transient channel commit cell is still required by the existing substrate.
-export function startRequiredI64Read(scope, channel, mode='discard') {
-  return start(scope,channel,mode,true,0n);
+export function startRequiredI64Read(scope, channel, mode='discard', parent=undefined) {
+  return start(scope,channel,mode,true,0n,parent);
 }
-export function startRequiredI64Write(scope, channel, value, mode='discard') {
+export function startRequiredI64Write(scope, channel, value, mode='discard', parent=undefined) {
   if(typeof value!=='bigint'||value<-(1n<<63n)||value>(1n<<63n)-1n)
     throw new TypeError('signed i64 BigInt required');
-  return start(scope,channel,mode,false,value);
+  return start(scope,channel,mode,false,value,parent);
 }
-function start(scope,channel,mode,isRead,value){
+function start(scope,channel,mode,isRead,value,parent){
   if(!(channel instanceof SelectableI64Channel))throw new TypeError('signed i64 channel required');
   if(!['discard','join','value'].includes(mode))throw new RangeError('invalid disposition');
-  const lease=scope.admit();
+  const lease=scope.admit(parent);
   let resolve,completion;
   if(mode!=='discard')completion=new Promise(r=>{resolve=r;});
   let subscription=null,timer=null,running=false,terminal=false,retired=false,outcome=null,receipt;

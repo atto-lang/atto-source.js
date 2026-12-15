@@ -3,14 +3,14 @@ import {SelectableI64Channel} from './selectable-i64-channel.mjs';
 // Trusted single-isolate host operation. No guest task, discarded-result Promise,
 // arbitrary guest callback, or polling. Timers yield to the host between quanta.
 // A launcher must await scope.seal() before sealing its output endpoints.
-export function startRequiredI64Pump(scope, source, destination, quantum=16, mode='discard') {
+export function startRequiredI64Pump(scope, source, destination, quantum=16, mode='discard', parent=undefined) {
   if (!(source instanceof SelectableI64Channel) ||
       !(destination instanceof SelectableI64Channel) || source===destination)
     throw new TypeError('distinct signed-i64 channels required');
   if (!Number.isSafeInteger(quantum) || quantum<1 || quantum>1024)
     throw new RangeError('invalid pump quantum');
   if(mode!=='discard'&&mode!=='join')throw new RangeError('invalid pump disposition');
-  const lease=scope.admit();
+  const lease=scope.admit(parent);
   let resolve,completion,receipt;
   if(mode==='join')completion=new Promise(r=>{resolve=r;});
   let timer=null, read=null, write=null, running=false, terminal=false, retired=false;
