@@ -1,5 +1,5 @@
 // Host-only candidate finite data-profile validation. No authorization or guest compilation.
-function decodeFiniteOntology(input) {
+function snapshotBytes(input, maxBytes) {
   // Caller supplies an acquired, bounded byte view in a trusted host realm.
   // Reject non-Uint8Array and shared buffers using intrinsic brand checks.
   const proto = Object.getPrototypeOf(Uint8Array.prototype);
@@ -15,12 +15,19 @@ function decodeFiniteOntology(input) {
   } catch {
     return "INVALID";
   }
-  if (size > 65536) return "INDETERMINATE";
+  if (size > maxBytes) return "INDETERMINATE";
   if (size === 0) return "INVALID";
   // Typed-array constructor copies actual elements, not user-defined iterators.
   let bytes;
   try { bytes = new Uint8Array(input); } catch { return "INVALID"; }
   if (bytes.length !== size || bytes[size - 1] !== 10) return "INVALID";
+  return bytes;
+}
+
+function decodeFiniteOntology(input) {
+  const bytes = snapshotBytes(input, 65536);
+  if (typeof bytes === "string") return bytes;
+  const size = bytes.length;
   let records = 0;
   for (const b of bytes) {
     if (b === 10) records++;
@@ -80,10 +87,10 @@ function decodeFiniteOntology(input) {
       for (const body of fields.slice(3)) if (!atom(body.split(","), env, false, false)) return "INVALID";
       if (!atom(fields[2].split(","), env, true, false)) return "INVALID";
       rules.add(fields[1]);
-      clauses.push({ head: fields[2].split(","), body: fields.slice(3).map(x => x.split(",")) });
+      clauses.push({ id: fields[1], head: fields[2].split(","), body: fields.slice(3).map(x => x.split(",")) });
     }
   }
-  return { facts, clauses, relations };
+  return { facts, clauses, relations, constants };
 }
 
 function checkFiniteOntology(input) {
@@ -91,7 +98,7 @@ function checkFiniteOntology(input) {
   return typeof decoded === "string" ? decoded : "COMPLETE";
 }
 
-function evaluateFiniteOntology(input, maxFacts = 4096, maxWork = 1000000) {
+function evaluateInternal(input, maxFacts, maxWork, certified) {
   // Host logical budget, not a physical CPU or heap bound. Acquisition and
   // decoding have their own wire limits. Numeric options cannot invoke getters.
   if (!Number.isSafeInteger(maxFacts) || maxFacts < 0 || maxFacts > 4096 ||
@@ -101,6 +108,8 @@ function evaluateFiniteOntology(input, maxFacts = 4096, maxWork = 1000000) {
   if (typeof d === "string") return {status:d};
   const db = new Map([...d.relations.keys()].map(k=>[k,new Map()]));
   let work=0, count=0;
+  const trace = ["ATTO-ONTOLOGY-TRACE/1\n"];
+  let traceBytes = trace[0].length;
   const exhausted=()=>({status:"INDETERMINATE"});
   const charge=()=>{if(work>=maxWork)return false;work++;return true;};
   const insert = tuple => {
@@ -135,7 +144,16 @@ function evaluateFiniteOntology(input, maxFacts = 4096, maxWork = 1000000) {
           const tuple=rule.head.map(t=>variable(t)?frame.env.get(t):t);
           const added=insert(tuple);
           if(added<0)return exhausted();
-          if(added===1)changed=true;
+          if(added===1){
+            changed=true;
+            if(certified){
+              if(!charge())return exhausted();
+              const values=[...frame.env.keys()].sort().map(v=>frame.env.get(v));
+              const record=["P",rule.id,...values].join("|")+"\n";
+              if(traceBytes+record.length>262144)return exhausted();
+              traceBytes+=record.length;trace.push(record);
+            }
+          }
           stack.pop();continue;
         }
         const atom=rule.body[frame.depth],rows=snapshot.get(atom[0]);
@@ -161,7 +179,111 @@ function evaluateFiniteOntology(input, maxFacts = 4096, maxWork = 1000000) {
     facts.push(row.slice());
   }
   facts.sort((a,b)=>{const x=JSON.stringify(a),y=JSON.stringify(b);return x<y?-1:x>y?1:0;});
+  const result={status:"COMPLETE",facts,work};
+  if(certified)result.certificate=Uint8Array.from(trace.join(""),c=>c.charCodeAt(0));
+  return result;
+}
+
+function evaluateFiniteOntology(input,maxFacts=4096,maxWork=1000000){
+  return evaluateInternal(input,maxFacts,maxWork,false);
+}
+
+function certifyFiniteOntology(input,maxFacts=4096,maxWork=1000000){
+  return evaluateInternal(input,maxFacts,maxWork,true);
+}
+
+function verifyFiniteOntologyCertificate(input,certificate,maxFacts=4096,maxWork=1000000){
+  const invalid=()=>({status:"INVALID"}), exhausted=()=>({status:"INDETERMINATE"});
+  if(!Number.isSafeInteger(maxFacts)||maxFacts<0||maxFacts>4096||
+     !Number.isSafeInteger(maxWork)||maxWork<0||maxWork>1000000)return invalid();
+  const d=decodeFiniteOntology(input);
+  if(typeof d==="string")return {status:d};
+  const bytes=snapshotBytes(certificate,262144);
+  if(typeof bytes==="string")return {status:bytes};
+  let work=0;
+  const charge=()=>{if(work>=maxWork)return false;work++;return true;};
+  const header="ATTO-ONTOLOGY-TRACE/1\n";
+  let lineCount=0;
+  for(const b of bytes){if(b===10)lineCount++;else if(b<33||b>126)return invalid();}
+  if(bytes.length<header.length)return invalid();
+  for(let i=0;i<header.length;i++)if(bytes[i]!==header.charCodeAt(i))return invalid();
+  if(lineCount-1>4096)return exhausted();
+  const known=new Map();
+  for(const fact of d.facts){
+    if(!charge()||known.size>=maxFacts)return exhausted();
+    known.set(fact.join(","),fact);
+  }
+  const domains=new Map();
+  for(const [name,type] of d.constants){
+    if(!charge())return exhausted();
+    if(!domains.has(type))domains.set(type,[]);
+    domains.get(type).push(name);
+  }
+  const rules=new Map();
+  for(const rule of d.clauses){
+    if(!charge())return exhausted();
+    const types=new Map();
+    for(const atom of rule.body){
+      const sig=d.relations.get(atom[0]);
+      for(let i=1;i<atom.length;i++)if(atom[i][0]==="?")types.set(atom[i],sig[i-1]);
+    }
+    const vars=[...types.keys()].sort();
+    rules.set(rule.id,{rule,types,vars});
+  }
+  const ground=(atom,env)=>atom.map(t=>t[0]==="?"?env.get(t):t);
+  const enabled=(rule,env)=>rule.body.every(atom=>known.has(ground(atom,env).join(",")));
+  let start=header.length;
+  for(let end=start;end<bytes.length;end++){
+    if(bytes[end]!==10)continue;
+    if(!charge())return exhausted();
+    // 64 body variables, 64-byte names, delimiters, P, rule ID.
+    if(end-start>4226)return invalid();
+    const fields=String.fromCharCode(...bytes.subarray(start,end)).split("|");
+    start=end+1;
+    const info=rules.get(fields[1]);
+    if(fields[0]!=="P"||!info||fields.length!==info.vars.length+2)return invalid();
+    const env=new Map();
+    for(let i=0;i<info.vars.length;i++){
+      if(!charge())return exhausted();
+      const v=info.vars[i],value=fields[i+2];
+      if(d.constants.get(value)!==info.types.get(v))return invalid();
+      env.set(v,value);
+    }
+    if(!enabled(info.rule,env))return invalid();
+    const fact=ground(info.rule.head,env),key=fact.join(",");
+    if(known.has(key))return invalid();
+    if(known.size>=maxFacts)return exhausted();
+    known.set(key,fact);
+  }
+  // Independent saturation oracle: enumerate typed Cartesian substitutions,
+  // not evaluator joins. Resource exhaustion can never certify a closure.
+  for(const info of rules.values()){
+    if(!charge())return exhausted();
+    const env=new Map();
+    function visit(depth){
+      if(!charge())return "INDETERMINATE";
+      if(depth===info.vars.length){
+        return enabled(info.rule,env)&&!known.has(ground(info.rule.head,env).join(","))?"INVALID":"COMPLETE";
+      }
+      const v=info.vars[depth];
+      for(const c of domains.get(info.types.get(v))||[]){
+        env.set(v,c);
+        const status=visit(depth+1);
+        if(status!=="COMPLETE")return status;
+      }
+      env.delete(v);
+      return "COMPLETE";
+    }
+    const status=visit(0);
+    if(status!=="COMPLETE")return {status};
+  }
+  const facts=[];
+  for(const fact of known.values()){
+    if(!charge())return exhausted();
+    facts.push(fact.slice());
+  }
+  facts.sort((a,b)=>{const x=JSON.stringify(a),y=JSON.stringify(b);return x<y?-1:x>y?1:0;});
   return {status:"COMPLETE",facts,work};
 }
 
-export { checkFiniteOntology, evaluateFiniteOntology };
+export { checkFiniteOntology, evaluateFiniteOntology, certifyFiniteOntology, verifyFiniteOntologyCertificate };
