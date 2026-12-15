@@ -1697,14 +1697,37 @@ function emitValidated(input,prior,metered=false,relocatable=false) {
   });
   return {code:out.join('\n')+'\n',next,emitted,reused};
 }
-/** One previous validated scalar module. No persisted cache or skipped type checking. */
+/** One previous validated scalar module. No persisted cache or skipped type checking.
+ * Budget covers UTF-8 key/template payload, not JS heap or temporary output. */
 export class IncrementalSession {
   #memo=new Map();
+  #budget;
+  #retainedBytes=0;
+  constructor(byteBudget=4*1024*1024){
+    if(!Number.isSafeInteger(byteBudget)||byteBudget<0||byteBudget>4*1024*1024)
+      throw new CompileError('invalid incremental byte budget');
+    this.#budget=byteBudget;
+  }
+  get retainedBytes(){return this.#retainedBytes;}
   build(source,{cold=false,relocatable=false}={}){
     if(typeof cold!=='boolean')throw new CompileError('invalid cold build mode');
     if(typeof relocatable!=='boolean')throw new CompileError('invalid relocation mode');
     const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,false,relocatable);
+    const encoder=new TextEncoder();
+    let retained=0;
+    for(const [key,template] of result.next){
+      const k=encoder.encode(key).length, v=encoder.encode(template).length;
+      if(k>this.#budget-retained||v>this.#budget-retained-k){
+        // A successful over-budget build may return its output, but no
+        // partial next generation is eligible for reuse.
+        this.#memo=new Map();
+        this.#retainedBytes=0;
+        return {code:result.code,emitted:result.emitted,reused:result.reused};
+      }
+      retained+=k+v;
+    }
     this.#memo=result.next;
+    this.#retainedBytes=retained;
     return {code:result.code,emitted:result.emitted,reused:result.reused};
   }
 }
