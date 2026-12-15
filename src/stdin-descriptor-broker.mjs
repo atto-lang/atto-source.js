@@ -98,12 +98,27 @@ export class StdinStreamContinuation {
   // Explicit non-consuming select admission. JS next already holds readiness.
   reserveNext(stream){return this.#admit(stream,true);}
   next(stream){return this.#admit(stream,false);}
+  // Single descriptor broker for both modes. One-shot lease is private to demand.
+  beginRead(){return this.#admitRead(false);}
+  reserveRead(){return this.#admitRead(true);}
+  #admitRead(selected){
+    if(this.#revoked)return this.#error("REVOKED");
+    if(this.#wait)return this.#error("READ_BUSY");
+    if(this.#stream!==null)return this.#error("CONSUMER_BUSY");
+    const claim=this.#broker.claim("read");if(!claim.ok)return claim;
+    const result=this.#hold(claim.token,selected,true);
+    if(!result.ok)this.#broker.cancel(claim.token);
+    return result;
+  }
   #admit(stream,selected){
     if(this.#stream===null||this.#stream!==stream)return this.#error("STALE_LEASE");
     if(this.#wait)return this.#error("READ_BUSY");
+    return this.#hold(stream,selected,false);
+  }
+  #hold(stream,selected,oneShot){
     const held=this.#broker.reserve(stream);if(!held.ok)return held;
     let notify;const wake=new Promise(r=>notify=r),op=Object.freeze(Object.create(null));
-    const w={op,stream,result:held.result,notify,ready:false,retired:false,abandoned:false,dispatched:false,selected};
+    const w={op,stream,result:held.result,notify,ready:false,retired:false,abandoned:false,dispatched:false,selected,oneShot};
     this.#wait=w;
     held.ready.then(ready=>{if(this.#wait===w&&!w.abandoned){w.ready=ready;this.#signal(w);}});
     return Object.freeze({ok:true,token:op,wake});
@@ -121,6 +136,7 @@ export class StdinStreamContinuation {
     const w=this.#wait;
     if(!this.#broker.release(w.stream))throw Error("held stream invariant");
     w.dispatched=true;
+    if(w.oneShot){this.#clear();return Object.freeze({state:"ready",result:w.result});}
     // release settles the held result synchronously. Keep the slot until its
     // microtask classifies terminal outcome; close/revoke may clear it first.
     const result=w.result.then(value=>{
@@ -146,8 +162,10 @@ export class StdinStreamContinuation {
   }
   // Abandon a losing select arm, not the stream lease.
   abandon(op){
-    if(!this.#owns(op)||this.#wait.abandoned||!this.#broker.cancelPending(this.#wait.stream))return false;
-    const w=this.#wait;w.abandoned=true;w.notify(false);if(w.retired)this.#clear();return true;
+    if(!this.#owns(op)||this.#wait.abandoned)return false;
+    const w=this.#wait;
+    if(!(w.oneShot?this.#broker.cancel(w.stream):this.#broker.cancelPending(w.stream)))return false;
+    w.abandoned=true;w.notify(false);if(w.retired)this.#clear();return true;
   }
   close(stream){
     if(this.#stream===null||this.#stream!==stream)return false;
