@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {compileProgramV2,compileToProgramIRV2,compileProgramIRV2} from '../src/program-v2.mjs';
 const dir=new URL('./fixtures/time-index-tree-coordinates-v1/',import.meta.url);
 const parts=['kernels.atto','main-suffix.atto'].map(p=>readFileSync(new URL(p,dir)));
-const pins=["9e6221b8b4aa15b53881f65fa440d46d5bfe7ac5","eef7a99e12880b5b882ec51e1fbdbd41928cf859"];
+const pins=["f48da3b9a16c1bfbc413a2281ca4d95c14c569df","eef7a99e12880b5b882ec51e1fbdbd41928cf859"];
 test('compiled canonical 50-case tree coordinates and independent differential',async()=>{
  for(let i=0;i<2;i++)assert.equal(createHash('sha1').update('blob '+parts[i].length+'\0').update(parts[i]).digest('hex'),pins[i]);
  const src=Buffer.concat(parts).toString('utf8'),code=compileProgramIRV2(compileToProgramIRV2(src));
