@@ -65,12 +65,11 @@ class Parser {
         if(grouped)this.need(')');
         return expr('int','(()=>'+value+')()');
       }
-      const legacy=this.eat('nb');
+      if(this.eat('nb'))this.fail('retired nb select; use select or await select');
       if(this.eat('select')){
         if(this.activeBatch)this.fail('await outstanding counted batch first');
         return this.selectResult(true);
       }
-      if(legacy)this.fail('nb requires select');
       const name=this.name(),s=this.slots.get(name);
       if(s?.type==='futureArray'&&!s.moved&&this.activeBatch===s.slot){
         s.moved=true;this.activeBatch=null;return expr('array','(await '+s.slot+')');
@@ -153,7 +152,7 @@ class Parser {
     if(type==='channel'){if(this.activeBatch)this.fail('await outstanding counted batch first');this.need('Channel');this.need('.');this.need('new');this.need('<');this.need('int');this.need('>');this.need('(');
       const cap=this.small(64);if(cap===0)this.fail('zero channel capacity');this.need(')');code='new _Channel('+cap+')';}
     else if(type==='future'||type==='futureArray'||type==='inferFuture'){
-      this.eat('nb');this.need('select');const selected=this.selectResult(false);
+      if(this.eat('nb'))this.fail('retired nb select; use select or await select');this.need('select');const selected=this.selectResult(false);
       if(type==='inferFuture')type=selected.type;
       code=this.check(selected,type);
     }
