@@ -1713,18 +1713,21 @@ export function compile(source) {
   // comments, before imposing the canonical E_SYNTAX diagnostic.
   const possibleLegacyHead = typeof source === 'string' &&
     (/\bfnc\s*\(/.test(source) ||
-      /=\s*\(\s*(?:int|bool)\s+[A-Za-z_]\w*\s*\)\s*->/.test(source));
+      /\bfnc\s+[A-Za-z_]\w*\s*=/.test(source) ||
+      /=\s*\(\s*(?:int|bool)\s+[A-Za-z_]\w*\s*\)\s*(?:->|:)/.test(source));
   if (typeof source === 'string' &&
       (source.includes('|') || source.includes('•') || /\bconst\s+fnc\b/.test(source) || possibleLegacyHead)) {
     const tokens = checkedSourceTokens(source, true);
     const hasConstFnc = tokens.some((t, i) =>
       t.value === 'const' && tokens[i + 1]?.value === 'fnc');
+    const hasMarkedFnc = tokens.some((t, i) =>
+      t.kind === 'id' && t.value === 'fnc' && tokens[i+1]?.kind === 'id' && tokens[i+2]?.value === '=');
     const hasUnpipedAnonymous = tokens.some((t, i) =>
       t.value === '=' && (
         (tokens[i + 1]?.value === 'fnc' && tokens[i + 2]?.value === '(') ||
         (tokens[i + 1]?.value === '(' && tokens[i + 2]?.kind === 'id' &&
           tokens[i + 3]?.kind === 'id' && tokens[i + 4]?.value === ')' &&
-          tokens[i + 5]?.value === '->')
+          ['->', ':'].includes(tokens[i + 5]?.value))
       ));
     // A bare bar is not evidence of a callable binding: actor state leases,
     // conditions and unrelated pipe syntax must retain ordinary admission and
@@ -1787,13 +1790,13 @@ export function compile(source) {
       ((tokens[i + 3]?.value === '<' && tokens[i + 4]?.kind === 'id' &&
         tokens[i + 5]?.value === '>' && tokens[i + 6]?.value === '|') ||
        (tokens[i + 3]?.kind === 'id' && tokens[i + 4]?.value === '•')));
-    if (hasVoidLambda || hasConstFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasLeadingResult) {
+    if (hasVoidLambda || hasConstFnc || hasMarkedFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasLeadingResult) {
       // This trusted closed profile has no untrusted, IR, incremental, raw
       // pointer or effect lowering. Refuse these inputs before direct emission.
       rejectSuspension(tokens);
       if(tokens.some(t=>t.kind==='id'&&t.value==='RawPointer'))
         throw new CompileError('raw pointer lowering unavailable in direct lambda profile');
-      return hasConstFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasPlainIntLambda || hasLeadingResult
+      return hasConstFnc || hasMarkedFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasPlainIntLambda || hasLeadingResult
         ? compileIntConstLambdaDirect(tokens)
         : compileVoidLambdaDirect(tokens);
     }
