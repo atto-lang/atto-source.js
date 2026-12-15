@@ -17,8 +17,8 @@ for(const syntax of ['nb! (b << a);','nb! (a >> b);','nb! b << a;','nb! a >> b;'
 test('destination closure faults without successful return',async()=>{
   await assert.rejects(run('b.close(); nb! a >> b; return 42;'),/E_PUMP_DESTINATION_CLOSED/);
 });
-test('pump rejects alias and unsupported completion capture',()=>{
-  for(const body of ['nb! a >> a; return 0;','nb! (a << a); return 0;','const Future<void> f = nb! (a >> b); return 0;','await (nb! (a >> b)); return 0;','nb! (a >> 3); return 0;','nb! (a < < b); return 0;','a.close(1); nb! a >> b; return 0;'])assert.throws(()=>compile(tokens(source(body))),/E_NB_PROFILE/);
+test('pump rejects alias and non-void value capture',()=>{
+  for(const body of ['nb! a >> a; return 0;','nb! (a << a); return 0;','const Future<int> f = nb! (a >> b); return 0;','const int v = await (nb! (a >> b)); return 0;','nb! (a >> 3); return 0;','nb! (a < < b); return 0;','a.close(1); nb! a >> b; return 0;'])assert.throws(()=>compile(tokens(source(body))),/E_NB_PROFILE/);
 });
 test('required open pump keeps child alive until explicit cancellation',async()=>{
   await withModule('nb! a >> b; return 42;',async file=>{
