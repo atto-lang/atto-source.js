@@ -84,3 +84,36 @@ function verifyCertificates({evaluateFiniteOntology:evaluate,certifyFiniteOntolo
 }
 
 test("typed proof production, independent saturation and negative controls",()=>{ console.log(JSON.stringify(verifyCertificates({evaluateFiniteOntology,certifyFiniteOntology,verifyFiniteOntologyCertificate}))); });
+
+test("independent typed-domain cardinality, body-only witnesses and reversed relation arguments",()=>{
+  const H="ATTO-ONTOLOGY-FINITE/1\n",T="ATTO-ONTOLOGY-TRACE/1\n",b=s=>Uint8Array.from(s,c=>c.charCodeAt(0));
+  const require=(condition,message)=>{if(!condition)throw Error(message);};
+  let cases=0,cuts=0,mutants=0,steps=0,maxWork=0;
+  for(let nx=0;nx<=3;nx++)for(let ny=0;ny<=3;ny++)for(let m=0;m<(1<<(nx*ny));m++){
+    const xs="abc".slice(0,nx).split(""),ys="def".slice(0,ny).split("");
+    let p=H+xs.map(x=>"C|"+x+"|X\n").join("")+ys.map(y=>"C|"+y+"|Y\n").join("")+"R|e|X|Y\nR|g|X\nR|h\nR|rev|Y|X\n";
+    const facts=[],g=new Set();let h=false;
+    for(let i=0;i<nx;i++)for(let j=0;j<ny;j++)if(m&(1<<(i*ny+j))){facts.push(["e",xs[i],ys[j]]);g.add(xs[i]);h=true;}
+    p+=facts.map(f=>"F|"+f.join("|")+"\n").join("");
+    p+="Q|a|g,?x|e,?x,?y\nQ|b|h|e,?x,?y\nQ|c|rev,?y,?x|e,?x,?y\n";
+    const expected=facts.concat([...g].map(x=>["g",x]),h?[["h"]]:[],facts.map(f=>["rev",f[2],f[1]])).sort((a,c)=>JSON.stringify(a)<JSON.stringify(c)?-1:JSON.stringify(a)>JSON.stringify(c)?1:0);
+    const producer=certifyFiniteOntology(b(p));
+    require(producer.status==="COMPLETE"&&JSON.stringify(producer.facts)===JSON.stringify(expected),"producer");
+    const t=String.fromCharCode(...producer.certificate),n=g.size+Number(h)+facts.length;
+    const work=nx+ny+facts.length+6+n*3+3*(1+nx+nx*ny)+expected.length;
+    const v=verifyFiniteOntologyCertificate(b(p),producer.certificate,4096,work);
+    require(v.status==="COMPLETE"&&v.work===work&&JSON.stringify(v.facts)===JSON.stringify(expected),"exact work/closure");
+    cuts++;
+    if(work){const low=verifyFiniteOntologyCertificate(b(p),producer.certificate,4096,work-1);require(low.status==="INDETERMINATE"&&!Object.hasOwn(low,"facts"),"budget");cuts++;}
+    if(expected.length){const low=verifyFiniteOntologyCertificate(b(p),producer.certificate,expected.length-1,1000000);require(low.status==="INDETERMINATE"&&!Object.hasOwn(low,"facts"),"fact cap");cuts++;}
+    const controls=[t+"P|unknown\n"];
+    if(n){
+      controls.push(t.substring(0,t.lastIndexOf("\n",t.length-2)+1),t+t.slice(T.length));
+      controls.push(t.replace(/^(P\|[abc])\|([abc])\|([def])$/m,"$1|$3|$2"));
+    }
+    for(const bad of controls){require(verifyFiniteOntologyCertificate(b(p),b(bad)).status==="INVALID","mutant");mutants++;}
+    cases++;steps+=n;maxWork=Math.max(maxWork,work);
+  }
+  require(cases===689&&cuts===2051&&mutants===2708&&steps===5077&&maxWork===121,"case counts");
+  console.log(JSON.stringify({cases,cuts,mutants,steps,maxWork}));
+});
