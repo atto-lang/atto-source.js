@@ -10,6 +10,8 @@ export function createRequiredOperationScope(maxPending=64,failFast=false){
   const drain=new Promise(resolve=>{resolveDrain=resolve;});
   let drained=false,cancelled=false,dispatchDepth=0;
   const live=new Set();
+  // Brand live or retired receipts without retaining them after callers drop them.
+  const issuedLeases=new WeakSet();
   function fault(error){if(failures===0)firstFailure=error;if(failures<Number.MAX_SAFE_INTEGER)failures++;}
   function checkDrain(){
     if(!open&&active===0&&dispatchDepth===0&&!drained){
@@ -53,6 +55,7 @@ export function createRequiredOperationScope(maxPending=64,failFast=false){
         phase=2;live.delete(entry);active--;checkDrain();return true;
       }
     });
+    issuedLeases.add(lease);
     return lease;
   }
   function requestCancel(){
@@ -62,7 +65,11 @@ export function createRequiredOperationScope(maxPending=64,failFast=false){
     return true;
   }
   return Object.freeze({
-    admit(){return admit(open);},
+    admit(parent){
+      if(parent===undefined)return admit(open);
+      if(!issuedLeases.has(parent))throw Error("E_SCOPE_PARENT");
+      return parent.admitChild();
+    },
     seal(){open=false;checkDrain();return drain;},
     requestCancel,
     get pending(){return active;},
