@@ -4,6 +4,8 @@ import {constants} from 'node:fs';
 import {basename, dirname, join, resolve, isAbsolute} from 'node:path';
 import {randomBytes,createHash} from 'node:crypto';
 import {TextDecoder} from 'node:util';
+import {fileURLToPath} from 'node:url';
+import {ProgramIRError} from '../src/program-ir-v2.mjs';
 import {compile, check, compileUntrusted, checkPortableUnresolvedName} from '../src/compiler.mjs';
 import {compileCountedReadyV1} from '../src/counted-select-ready-compiler.mjs';
 import {staticFactsV0} from '../src/static-facts-v0.node.mjs';
@@ -12,7 +14,7 @@ import {compileReadonlyReferenceV1} from '../src/readonly-reference-v1.mjs';
 import {compileClassMethodsV1,checkClassMethodsV1} from '../src/class-methods-v1.mjs';
 import {compileFreestandingCore,checkFreestandingCore} from '../src/freestanding-core.mjs';
 import {compileLinkedFreestandingCore,checkLinkedFreestandingCore} from '../src/freestanding-core-link.mjs';
-import {compileCoreLinkedProgram,checkCoreLinkedProgram} from '../src/core-static-link.mjs';
+import {compileCoreLinkedProgram,checkCoreLinkedProgram,coreLinkedModuleName} from '../src/core-static-link.mjs';
 
 // CLI writes must observe backpressure and surface pipe errors. Node may
 // invoke the write callback AND emit an 'error' event (notably EPIPE); handling
@@ -32,6 +34,8 @@ async function writeStdout(data) {
 }
 
 const MAX_SOURCE_BYTES=262144;
+const BUNDLED_CMP=fileURLToPath(new URL('../stdlib/core/cmp.atto',import.meta.url));
+const BUNDLED_CMP_SHA256='b77cdfd25db31dd697a3961093c9767b8c64645b7089b1f2c99e63669970d379';
 async function readSource(path, {rejectBom = false} = {}) {
   // The pre-open check rejects symlinks on platforms lacking O_NOFOLLOW.
   // O_NOFOLLOW protects against final-component replacement on supporting hosts.
@@ -66,7 +70,29 @@ async function readSource(path, {rejectBom = false} = {}) {
 let temp=null;
 try {
   const rawArgs=process.argv.slice(2);
-  if(rawArgs[0]==='--diagnostic-format=jsonl') {
+  if(rawArgs[0]==='--permission-check=runtime') {
+    // Exact check-only transport into the already admitted canonical scalar profile.
+    // No guest execution, output files, or scope/mode overrides.
+    process.exitCode=2;
+    if(rawArgs.length!==3||rawArgs[1]!=='--check'||rawArgs[2].startsWith('-')||!rawArgs[2].endsWith('.atto')){
+      console.error('E_ARGS: runtime-policy transport requires exactly one .atto check input');
+    } else {
+      try {
+        const source=await readSource(resolve(rawArgs[2]),{rejectBom:true});
+        checkAttoScalarV1(source);
+        await writeStdout('OK\n');
+        process.exitCode=0;
+      } catch(error) {
+        // The legacy IR validator has no typed code for this observed diagnostic.
+        // Classify only this exact existing semantic failure; other errors are
+        // no-verdict until a structured diagnostic mapping is available.
+        if(error instanceof ProgramIRError&&error.message==='error: program IR: boolean value cannot be used as non-bool'){
+          process.exitCode=1;
+        }
+        console.error(error instanceof Error?error.message:'E_CHECK: no verdict');
+      }
+    }
+  } else if(rawArgs[0]==='--diagnostic-format=jsonl') {
     const failure=(code,phase,message)=>({exitCode:2,record:{schemaVersion:1,code,severity:'error',phase,message,subject:null,primary:null,related:[],fixes:[]}});
     let result;
     if(rawArgs.length!==3||rawArgs[1]!=='--check'||rawArgs[2].startsWith('-'))
@@ -130,16 +156,25 @@ try {
   let extras=args.slice(checkOnly||factOnly?2:1);
   if(coreLinked){
     const opts=extras.filter(x=>x.startsWith('--core-source='));
-    if(opts.length!==1)throw Error('--core-linked requires exactly one --core-source=/absolute/core.ores');
-    coreInput=opts[0].slice('--core-source='.length);
-    if(!isAbsolute(coreInput))throw Error('--core-source requires an absolute path');
-    extras=extras.filter(x=>x!==opts[0]);
+    if(opts.length>1)throw Error('--core-linked accepts at most one --core-source=/absolute/core.ores');
+    if(opts.length===1){
+      coreInput=opts[0].slice('--core-source='.length);
+      if(!isAbsolute(coreInput))throw Error('--core-source requires an absolute path');
+      extras=extras.filter(x=>x!==opts[0]);
+    }
   }
   if (!input || input.startsWith('--') || extras.length>1 ||
       (extras.length && !extras[0].startsWith('--out=')))
     throw Error('usage: oreslang-jsc [--entry-metered-scalar|--counted-ready-v1|--readonly-reference-v1|--program-v2|--atto-scalar-v1|--class-methods-v1|--freestanding-core|--linked-core --core=/absolute/core.ores [--core-sha256=HEX]|--core-linked] [--check] input.ores [--core-source=/absolute/core.ores] [--out=/absolute/output.mjs]');
   if ((checkOnly||factOnly) && extras.length) throw Error('check/facts modes do not accept --out');
   const source=await readSource(resolve(input), {rejectBom:factOnly});
+  if(coreLinked && coreLinkedModuleName(source)==='cmp'){
+    if(coreInput!==null)throw Error('atto.core/cmp uses compiler-owned source');
+    coreInput=BUNDLED_CMP;
+    coreSha256=BUNDLED_CMP_SHA256;
+  }
+  if(coreLinked && coreInput===null)
+    throw Error('--core-linked requires exactly one --core-source=/absolute/core.ores for numeric core');
   const coreSource=(linkedCore||coreLinked)?await readSource(resolve(coreInput),{rejectBom:coreLinked}):null;
   if(coreSha256!==null &&
      createHash('sha256').update(coreSource,'utf8').digest('hex')!==coreSha256)

@@ -706,7 +706,7 @@ function transpile_nominal_enum_actor_tokens(tokens) {
     const n=tokens[i++];
     if(!/^[A-Za-z_][A-Za-z_0-9]{0,63}$/.test(n??'') ||
        DURABLE_COUNTER_RESERVED_NAMES.has(n) ||
-       ['enum','receives','sends','never','on','bool','string','ActorMail','Option','Result','Symbol','Any','main','stdio'].includes(n))fail();
+       ['enum','receives','sends','never','on','bool','string','ActorMail','ActorRef','Option','Result','Symbol','Any','main','stdio','String','Object','Error','Future','Task','Channel','Array'].includes(n))fail();
     return n;
   };
   const integer=()=>{

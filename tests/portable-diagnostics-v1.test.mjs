@@ -79,3 +79,18 @@ test('shared fixture pair, exact source bytes and native CLI projection',t=>{
   }
   assert.deepEqual(readdirSync(dir).sort(),['unresolved.atto','valid.atto']);
 });
+
+test('malformed transport stays distinct from semantic rejection in API and actual CLI',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'atto-js-transport-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const path=join(dir,'main.atto');
+  const cli=fileURLToPath(new URL('../bin/oreslang-jsc.mjs',import.meta.url));
+  for(const source of ['\uFEFF'+valid,'// \0 comment\n'+valid,'// \0 comment\n'+invalid]){
+    const result=check(source,'main.atto');
+    assert.equal(result.exitCode,2);assert.equal(result.record.code,'ATTO-E-IO');
+    writeFileSync(path,source);
+    const r=spawnSync(process.execPath,[cli,'--diagnostic-format=jsonl','--check',path],{encoding:'utf8'});
+    assert.equal(r.status,2);assert.equal(r.stdout,'');assert.equal(JSON.parse(r.stderr).code,'ATTO-E-IO');
+    assert.equal(readFileSync(path,'utf8'),source);
+    assert.deepEqual(readdirSync(dir),['main.atto']);
+  }
+});
