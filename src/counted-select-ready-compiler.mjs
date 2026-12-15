@@ -154,6 +154,23 @@ class Parser {
     this.need(over?'end':'}');
     return value;
   }
+  // A closed directly awaited void default has no externally visible
+  // Future, registration or result slot. Keep checked effects in order.
+  readyVoidStatement(){
+    if(this.activeBatch)this.fail('await outstanding counted batch first');
+    this.need('await');this.need('select');this.need('<');this.need('void');this.need('>');
+    const over=this.eat('over');if(!over)this.need('{');
+    this.need('default');this.need(':');this.need('->');this.need('{');
+    const effects=[];
+    while(!this.eat('}')){
+      if(effects.length>=64)this.fail('void selection effect quota exceeded');
+      const value=this.expression(0,'$no_binding');
+      effects.push(this.check(value,'int')+';');
+      this.need(';');
+    }
+    this.need(over?'end':'}');this.need(';');this.scalarSelections++;
+    return '{'+effects.join('')+'}';
+  }
   binding(mutable=false){
     let type=this.type();const n=this.name();if(this.slots.has(n)||this.next>=128)this.fail('duplicate or excessive lexical binding');
     if(mutable&&type!=='int')this.fail('only scalar int mutation is admitted');
@@ -178,6 +195,9 @@ class Parser {
       // Canonical immutable const and compatibility val share the same typed slot.
       if(this.eat('const')||this.eat('val'))stmts.push(this.binding());
       else if(this.eat('let'))stmts.push(this.binding(true));
+      else if(this.peek().value==='await'&&this.ts[this.i+1]?.value==='select'&&this.ts[this.i+2]?.value==='<'&&this.ts[this.i+3]?.value==='void'){
+        stmts.push(this.readyVoidStatement());
+      }
       else if(this.peek().value==='await'&&this.ts[this.i+1]?.value==='select'){
         const value=this.check(this.expression(),'int');this.need(';');stmts.push(value+';');
       }
