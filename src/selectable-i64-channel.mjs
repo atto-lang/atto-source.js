@@ -477,9 +477,16 @@ export class SelectableI64Channel {
 
   #capture(waiters,kind,notifications) {
     notifications._requireOwner(this);
+    // Slot reuse must not promote a younger waiter ahead of an older one.
+    // Capture is advisory; FIFO notification order is not a commit grant.
+    const indices=[];
     for(let index=0;index<waiters.length;index++) {
       const waiter=waiters[index];
-      if(!waiter.active||waiter.notify===null)continue;
+      if(waiter.active&&waiter.notify!==null)indices.push(index);
+    }
+    indices.sort((a,b)=>waiters[a].id-waiters[b].id);
+    for(const index of indices) {
+      const waiter=waiters[index];
       notifications._add(
         waiter.notify,
         new ChannelSubscription(this,kind,index,waiter.id)
