@@ -709,21 +709,57 @@ class Parser {
     }
     return {factory,fields};
   }
-  argumentsAfterOpen() {
+  // Only standalone roots and explicit groups may acquire bare call commas.
+  // Program-v2 does not admit ordinary numeric module/member properties in
+  // this expression path; never grant a nominal/module receiver bare dispatch.
+  bareRootExpression() {
+    const [receiver,dot,member,first]=this.tokens.slice(this.i,this.i+4);
+    if(receiver?.kind!=='id'||dot?.value!=='.'||!['call','apply'].includes(member?.value)||
+       !first||first.line!==member.line||first.col<=member.col+member.value.length||
+       first.value==='(')return this.expression();
+    const starts=['int','float','localString','symbol','pipeString'].includes(first.kind)||
+      ['-','+','!','¬',':','true','false','not','copy!','copy!!'].includes(first.value)||
+      first.kind==='id'&&!GENERATOR_RESERVED.has(first.value)&&
+        !['eq','neq','is','as','matches','and','or','ashr','then','else','end','fi'].includes(first.value);
+    if(!starts)return this.expression();
+    this.i+=3;
+    let args;
+    if(member.value==='call')args=this.argumentsAfterOpen(member.line);
+    else{
+      const start=this.i,expr=this.expression();
+      this.bareRegion(start,this.i,member.line);
+      if(this.peek().value===',')fail('E_BARE_INTRINSIC: apply takes exactly one Product',this.peek());
+      args=[{name:null,expr}];
+    }
+    return {kind:'call',qualifier:receiver.value,name:member.value,args,bareIntrinsic:true};
+  }
+  bareRegion(start,end,line){
+    let depth=0;
+    for(const token of this.tokens.slice(start,end)){
+      if(token.kind==='sym'&&['(','[','{'].includes(token.value))depth++;
+      else if(token.kind==='sym'&&[')',']','}'].includes(token.value))depth--;
+      else if(depth===0&&(token.line!==line||['|>','<|'].includes(token.value)))
+        fail('E_BARE_INTRINSIC: group pipeline or multiline argument',token);
+    }
+  }
+  argumentsAfterOpen(bareLine=null) {
     const args=[];let namedSeen=false;
-    if(!this.eat(')')) {
+    if(bareLine!==null||!this.eat(')')) {
       do {
         if(args.length>=128)fail('argument limit',this.peek());
+        if(bareLine!==null&&this.peek().line!==bareLine)fail('E_BARE_INTRINSIC: same-line argument required',this.peek());
+        const start=this.i;
         let name=null;
         // A leading colon at an immediate argument boundary is a name pun.
         // Parse the ordinary lexical read, not a Record or an extra ABI slot.
         if(this.peek().kind==='sym'&&this.eat(':')){
           const token=this.peek(),next=this.tokens[this.i+1];
-          if(token.kind!=='id'||next?.kind!=='sym'||![',',')'].includes(next.value))
+          if(token.kind!=='id'||next?.kind!=='sym'||!(bareLine===null?[',',')']:[',',')',';']).includes(next.value))
             fail('named argument shorthand requires a single identifier',token);
           const expr=this.expression();
           if(expr.kind!=='variable'||expr.name!==token.value)
             fail('named argument shorthand requires a lexical variable',token);
+          if(bareLine!==null)this.bareRegion(start,this.i,bareLine);
           args.push({name:expr.name,expr,pun:true});namedSeen=true;
           continue;
         }
@@ -735,8 +771,9 @@ class Parser {
           name=this.name();this.i++;namedSeen=true;
         }else if(namedSeen)fail('positional argument cannot follow a named argument',this.peek());
         args.push({name,expr:this.expression()});
+        if(bareLine!==null)this.bareRegion(start,this.i,bareLine);
       } while(this.eat(','));
-      this.expect(')');
+      if(bareLine===null)this.expect(')');
     }
     return args;
   }
@@ -1178,7 +1215,7 @@ class Parser {
       } else if((this.eat('return')||this.eat('^'))) {
         if(this.peek().value===';')
           fail('RETURN_VALUE_REQUIRED: nonvoid return requires a value',this.peek());
-        const body=this.expression();
+        const body=this.bareRootExpression();
         this.expect(';');
         statements.push({kind:'return',body});
       } else if(['throw','throw!','raise','raise!','panic','panic!'].includes(this.peek().value)){
@@ -1410,8 +1447,8 @@ class Parser {
         let init;
         if(localType==='inferredTrap'&&!directional&&!isConst){
           if(this.eat('trap!')||this.eat('trap'))init={kind:'trap',inner:this.expression()};
-          else {localType='inferredInt';init=this.expression();}
-        }else init=this.expression();
+          else {localType='inferredInt';init=this.bareRootExpression();}
+        }else init=this.bareRootExpression();
         this.expect(';');
         if(transfer&&!['int','variable'].includes(init.kind))
           fail('E_OWNERSHIP: scalar transfer requires int literal or named source',this.peek());
@@ -2416,7 +2453,7 @@ class Parser {
     }
     if(this.eat('+')) return this.expression(30);
     if(this.eat('(')) {
-      const e=this.expression();this.expect(')'); return e;
+      const e=this.bareRootExpression();this.expect(')'); return e;
     }
     if(this.eat('switch')) return this.typedSwitchExpression();
     if(this.eat('match')) return this.matchExpression();
@@ -3864,6 +3901,7 @@ function resolveProgram(parsed, indexLocals) {
           }
         }
         if(expr.applyProduct)fail('E_CALLABLE_APPLY_PROFILE: unresolved static fnc');
+        if(expr.bareIntrinsic)fail('E_BARE_INTRINSIC: requires an unshadowed static fnc');
         if(expr.standaloneTaskUnwrap&&(!owner.inlineTask||!local||!['option<int>','result<int,int>'].includes(local.type)||expr.args.length!==0))
           fail('E_SYNC_TASK_PROFILE: checked unwrap requires a typed lexical Option<int> or Result<int,int>');
         if(local){
