@@ -231,5 +231,30 @@ for(const path of process.argv.slice(2)){
   assert(b.close(s.token));await Promise.all([a.revoke(),b.revoke()]);
  }
  console.log("PASS shared descriptor gate: one-shot/stream handoff, physical replay and selection",path);
+
+ for(let winner=0;winner<3;winner++){
+  const gates=[0,1,2].map(i=>new G({async *[Symbol.asyncIterator](){yield Buffer.from(String.fromCharCode(97+i)+"\n");}},8,8));
+  const stream=gates[1].open().token;
+  const ops=[gates[0].reserveRead(),gates[1].reserveNext(stream),gates[2].reserveRead()];
+  const arms=gates.map((gate,i)=>Object.freeze({gate,token:ops[i].token}));
+  await turn();assert.equal(G.commitMany(arms,winner).state,"waiting");
+  assert(gates[winner].retire(ops[winner].token)&&await ops[winner].wake);
+  const bad=arms.slice();bad[2]={gate:gates[2],token:ops[0].token};
+  assert.equal(G.commitMany(bad,winner).state,"stale");
+  bad[2]=arms[0];assert.equal(G.commitMany(bad,winner).state,"stale");
+  assert.equal(G.commitMany(arms,3).state,"stale");assert.equal(G.commitMany(Array(65).fill(arms[0]),0).state,"stale");
+  assert.equal(gates[winner].wakeToken,ops[winner].token);
+  const result=G.commitMany(arms,winner);assert.equal(result.state,"ready");
+  for(let i=0;i<3;i++)if(i!==winner)assert.equal(gates[i].dispatch(ops[i].token).state,"stale");
+  assert.deepEqual(await result.result,{ok:true,value:String.fromCharCode(97+winner)});
+  assert.equal(G.commitMany(arms,winner).state,"stale");
+  for(let i=0;i<3;i++)if(i!==winner){
+   assert(gates[i].retire(ops[i].token));const n=i===1?gates[i].reserveNext(stream):gates[i].beginRead();
+   assert(n.ok&&gates[i].retire(n.token)&&await n.wake);
+   assert.deepEqual(await gates[i].dispatch(n.token).result,{ok:true,value:String.fromCharCode(97+i)});
+  }
+  assert(gates[1].close(stream));await Promise.all(gates.map(g=>g.revoke()));
+ }
+ console.log("PASS multi selection commit: mixed arms, all winners, preflight and loser replay",path);
  console.log("PASS stream gate: per-demand tokens, successor replay, dual retirement, dispatch-close microtask",path);
 }
