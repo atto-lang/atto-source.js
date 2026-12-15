@@ -11,5 +11,6 @@ export function compileNbBangV1(source){
     .replace("from './selectable-i64-channel.mjs';", "from '@atto-lang/source-js/selectable-i64-channel';")
     .replace("from './required-operation-scope-v1.mjs';", "from '@atto-lang/source-js/required-operation-scope-v1';")
     .replace("from './required-i64-operation-v1.mjs';", "from '@atto-lang/source-js/required-i64-operation-v1';")
+    .replace("from './required-i64-pump-v1.mjs';", "from '@atto-lang/source-js/required-i64-pump-v1';")
     .replace("from './required-root-shutdown.node.mjs';", "from '@atto-lang/source-js/required-root-shutdown.node';");
 }
