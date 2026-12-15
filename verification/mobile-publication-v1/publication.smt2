@@ -1,0 +1,30 @@
+(set-logic QF_LIA)
+; Abstract one ticket, with aggregate occupancy of other tickets.
+(declare-const phase Int)
+(declare-const state Int) ; 0 absent, 1 pending, 2 staged
+(declare-const others Int)
+(declare-const cap Int)
+(declare-const op Int) ; 0 issue, 1 stage, 2 take, 3 foreground, 4 background, 5 suspended, 6 terminated
+(declare-const identity Bool)
+(declare-const fresh Bool) ; issue selects a never-before-used ticket
+(define-fun occ ((s Int)) Int (ite (= s 0) 0 1))
+(define-fun inv ((p Int) (s Int) (o Int)) Bool (and (<= 0 p) (<= p 3) (<= 0 s) (<= s 2) (<= 0 o) (<= (+ o (occ s)) cap) (=> (not (= p 0)) (= (+ o (occ s)) 0))))
+(assert (and (<= 1 cap) (<= cap 256) (<= 0 op) (<= op 6) (inv phase state others)))
+(define-fun issue () Bool (and (= op 0) (= phase 0) (= state 0) fresh (< others cap)))
+(define-fun stage () Bool (and (= op 1) (= phase 0) (= state 1) identity))
+(define-fun take () Bool (and (= op 2) (= phase 0) (= state 2) identity))
+(define-fun p2 () Int (ite (and (>= op 3) (not (= phase 3))) (- op 3) phase))
+(define-fun s2 () Int (ite (or (not (= p2 0)) take) 0 (ite stage 2 (ite issue 1 state))))
+(define-fun o2 () Int (ite (= p2 0) others 0))
+(push) (assert (not (inv 0 0 0))) (check-sat) (pop)
+(push) (assert (not (inv p2 s2 o2))) (check-sat) (pop)
+(push) (assert (and take (not (= state 2)))) (check-sat) (pop)
+(push) (assert (and take (not identity))) (check-sat) (pop)
+(push) (assert (and take (not (= phase 0)))) (check-sat) (pop)
+(push) (assert (and take (not (= s2 0)))) (check-sat) (pop)
+(push) (assert (and stage (not (= s2 2)))) (check-sat) (pop)
+(push) (assert (and (= phase 3) (not (= p2 3)))) (check-sat) (pop)
+(push) (assert (and (not (= p2 0)) (not (= s2 0)))) (check-sat) (pop)
+; Mutants: taking a pending ticket, ignoring ticket identity.
+(push) (assert (and (= op 2) (= phase 0) (= state 1) identity)) (check-sat) (pop)
+(push) (assert (and (= op 2) (= phase 0) (= state 2) (not identity))) (check-sat) (pop)

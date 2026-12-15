@@ -20,3 +20,15 @@ for(const [s,d,ai,af] of [["m32","i0",true,true],["m00","i0",true,true],[null,"i
  if(typedTransfer("i64",s,d,ai,af)!==null||verifyTypedTransfer("i64",s,d,[],ai,af,0n))throw Error("malformed transfer admitted");
 }
 if(verifyTypedTransfer("i64","i0","i1",[null],true,true,0n))throw Error("malformed instruction admitted");
+
+// Wrong-domain payloads must fail closed, including register-only and identity moves.
+let invalidPayloads=0;
+for(const k of ["bool","i64","f64"])for(const s of ["m0",k==="f64"?"f0":"i0"])for(const d of [s,"m8",k==="f64"?"f1":"i1"]){
+ const ops=typedTransfer(k,s,d,true,true);
+ for(const p of [null,undefined,0,1,"1",-1n,1n<<64n,...(k==="bool"?[2n,255n]:[])]){
+  if(verifyTypedTransfer(k,s,d,ops,true,true,p))throw Error("invalid payload admitted");
+  invalidPayloads++;
+ }
+}
+if(invalidPayloads!==138)throw Error("payload census changed");
+console.log("SSA_TYPED_INVALID_PAYLOAD_PASS",invalidPayloads);
