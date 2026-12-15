@@ -105,10 +105,14 @@ function fresh(rev=0n,table=empty()){
 function facade(buffer){
   const a=new BigUint64Array(buffer),tokens=new WeakMap();
   const load=i=>Atomics.load(a,i),put=(i,v)=>Atomics.store(a,i,v);
-  function read(id){
-    if(!Number.isInteger(id)||id<0||id>=N)return null;
-    const t=load(id);if((t&1n)||t>=MAX-1n||Atomics.compareExchange(a,id,t,t+1n)!==t)return null;
-    try{const i=B+9*Number(load(A));const s=Object.freeze({revision:load(i),table:Object.freeze(Array.from({length:8},(_,k)=>load(i+1+k)))});tokens.set(s,s.revision);return s;}
+  function read(id){return tryReadDetailed(id).snapshot??null;}
+  function tryReadDetailed(id){
+    if(!Number.isInteger(id)||id<0||id>=N)return {status:'invalid_slot'};
+    const t=load(id);
+    if(t&1n)return {status:'busy'};
+    if(t>=MAX-1n)return {status:'exhausted'};
+    if(Atomics.compareExchange(a,id,t,t+1n)!==t)return {status:'busy'};
+    try{const i=B+9*Number(load(A));const s=Object.freeze({revision:load(i),table:Object.freeze(Array.from({length:8},(_,k)=>load(i+1+k)))});tokens.set(s,s.revision);return {status:'read',snapshot:s};}
     finally{put(id,t+2n);}
   }
   function publish(s,table){
@@ -140,7 +144,7 @@ function facade(buffer){
       for(let k=0;k<9;k++)put(i+k,load(j+k));put(P,0n);return 'repaired';
     }finally{put(G,0n);}
   }
-  return Object.freeze({read,publish,step,stepBudgeted});
+  return Object.freeze({read,tryReadDetailed,publish,step,stepBudgeted});
 }
 if(!isMainThread){
   const s=facade(workerData.buffer),id=workerData.id;
@@ -152,6 +156,19 @@ if(!isMainThread){
   await checks(async(r,t)=>facade(fresh(r,t)));
   // Deterministic old reader fixture: only its physical owner retires it.
   const fixture=fresh(),a=new BigUint64Array(fixture),held=facade(fixture);
+  for(const id of [-1,2,1.5,NaN,0n,'0'])assert.deepEqual(held.tryReadDetailed(id),{status:'invalid_slot'});
+  assert.equal(Atomics.load(a,0),0n);
+  Atomics.store(a,0,1n);
+  assert.deepEqual(held.tryReadDetailed(0),{status:'busy'});assert.equal(held.read(0),null);
+  assert.equal(Atomics.load(a,0),1n);
+  Atomics.store(a,0,MAX-3n);
+  const finalTicket=held.tryReadDetailed(0);
+  assert.equal(finalTicket.status,'read');assert.deepEqual(finalTicket.snapshot.table,empty());
+  assert.equal(Atomics.load(a,0),MAX-1n);
+  assert.deepEqual(held.tryReadDetailed(0),{status:'exhausted'});assert.equal(held.read(0),null);
+  assert.equal(Atomics.load(a,0),MAX-1n);
+  Atomics.store(a,0,0n); // isolated test fixture reset, never a production operation
+  console.log('JS_DETAILED_READ_PASS');
   const token=held.read(1);Atomics.store(a,0,1n);
   assert.equal(held.publish(token,initial()),'published');
   assert.equal(held.stepBudgeted(1),'waiting');

@@ -1543,6 +1543,12 @@ function lowerReusableSlot(tokens,source) {
 
 function checkedSourceTokens(source, allowLambdaPairs = false) {
   const {tokens,ownershipBang}=lex(source, allowLambdaPairs);
+  // Removed pseudo-operation: reject the actual token pair, even in dead code.
+  for(let i=0;i+1<tokens.length;i++) {
+    const a=tokens[i],b=tokens[i+1];
+    if(a.kind==='id'&&a.value==='rt'&&b.kind==='id'&&b.value==='fail')
+      throw new CompileError('E_REMOVED_RT_FAIL: use typed throw! or raise!',a);
+  }
   // Reject affine Future violations at the compiler core boundary before IR.
   // Valid Future code still cannot execute in the scalar-only JS backend.
   preflightCoreFutureOwnership(tokens,(code,message,token)=>{throw new CompileError(code+': '+message,token);});
