@@ -25,6 +25,7 @@ for(const key of ['protocol','kind','id','ok','error']) {
     await a.ready;
     const promise=a.request({type:'add',x:40n,y:2n});
     const reject=assert.rejects(promise,/invalid actor frame/);
+    await Promise.resolve();
     const frame=key==='error'?{protocol:PROTOCOL,kind:'fatal'}:getterBomb(key);
     if(key==='error')Object.defineProperty(frame,'error',{get(){throw Error('injected getter exception');}});
     assert.doesNotThrow(()=>w.emit('message',frame));

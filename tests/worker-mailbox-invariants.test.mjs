@@ -63,6 +63,7 @@ test('unexpected response and malformed response revoke all outstanding credit o
     const w=new WorkerStub(),a=spawn(w,5,2000);w.frame('ready');await a.ready;
     const tasks=[a.request({p:'x'.repeat(200)}),a.request({p:'y'.repeat(200)})];
     const rejected=tasks.map(p=>assert.rejects(p,/unexpected actor response id|invalid actor response payload/));
+    await next();
     if(cause==='unknown')w.frame('result',{id:99,ok:true,value:42});
     else w.frame('result',{id:1,ok:true,value:new Error('unsupported')});
     await Promise.all(rejected);

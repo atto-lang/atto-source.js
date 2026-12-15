@@ -20,6 +20,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
+      - name: Verify exact source and publication regression inclusion
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node --input-type=module -e 'import fs from "node:fs"; const s=JSON.parse(fs.readFileSync("package.json","utf8")).scripts["test:workers"].split(/\s+/); for(const f of ["tests/worker-receipt-publication-fence.test.mjs","tests/worker-frame-single-read-regressions.test.mjs","tests/worker-try-admission.test.mjs"]) {if(!s.includes(f)||!fs.existsSync(f)) throw Error("missing regression "+f);}'
       - name: Node worker-thread and Oreslang transpilation tests
         run: npm run test:workers
       - name: Require a real installed browser
