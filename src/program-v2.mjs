@@ -379,6 +379,9 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
         const ch=identifierCharAt(source,pos);word+=ch;for(let j=0;j<ch.length;j++)advance();
       }
       if (word.length > 128) fail('identifier limit',start);
+      // Match adjacent identifier tokens, not comment or literal text.
+      if (word==='fail' && result.at(-1)?.kind==='id' && result.at(-1).value==='rt')
+        fail('E_REMOVED_RT_FAIL: use typed throw! or raise!',result.at(-1));
       if (word==='unsafe') fail('E_UNSAFE_UNSUPPORTED: unsafe effects and native grants are unavailable in JS guest code',start);
       // Never parse a contextual ownership bang as a macro or ordinary call;
       // this ESM compiler lacks typechecked move/borrow/share lowering.
