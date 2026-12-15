@@ -242,7 +242,7 @@ function compile(ast, maxProgram) {
 }
 
 // ---------- Pike VM ----------
-function run(prog, slotCount, input, startPos, anchored) {
+function run(prog, slotCount, input, startPos, anchored, requireEnd = false) {
   const len = input.length;
   let clist = [];
   let matched = null;
@@ -277,7 +277,11 @@ function run(prog, slotCount, input, startPos, anchored) {
     gen++;
     for (const t of clist) {
       const ins = prog[t.pc];
-      if (ins.op === 'match') { matched = t.caps; break; } // cut lower-priority threads
+      if (ins.op === 'match') {
+        // Full acceptance must keep lower-priority paths alive until the end.
+        if (requireEnd && pos !== len) continue;
+        matched = t.caps; break; // cut lower-priority threads only on admissible success
+      }
       if (ins.op === 'char' && cp >= 0 && ins.pred(cp)) add(nlist, t.pc + 1, t.caps, pos + width);
     }
     if (pos >= len) break;
@@ -289,7 +293,7 @@ function run(prog, slotCount, input, startPos, anchored) {
     if (nlist.length === 0) break;
     clist = nlist;
   }
-  if (matched === null) {
+  if (!requireEnd && matched === null) {
     // A trailing match thread may remain in the final list.
     for (const t of clist) if (prog[t.pc].op === 'match') { matched = t.caps; break; }
   }
@@ -324,8 +328,8 @@ export function compilePattern(source, { maxProgram = DEFAULT_MAX_PROGRAM } = {}
     },
     test(input) { return this.match(input) !== null; },
     fullMatch(input) {
-      const m = this.matchAt(input, 0);
-      return m && m.end === input.length ? m : null;
+      if (typeof input !== 'string') throw new TypeError('input must be a string');
+      return toResult(input, run(prog, slots, input, 0, true, true));
     },
     *matchAll(input) {
       let from = 0;
