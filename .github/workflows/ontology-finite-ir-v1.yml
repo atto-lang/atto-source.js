@@ -1,0 +1,24 @@
+name: Finite ontology IR JS host validation
+on:
+  pull_request:
+    paths:
+      - 'src/ontology-finite-ir-v1.mjs'
+      - 'tests/ontology-finite-ir-v1.test.mjs'
+      - 'verification/ontology/ontology_finite_ir_vectors.py'
+      - '.github/workflows/ontology-finite-ir-v1.yml'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          node --version
+          node --test tests/ontology-finite-ir-v1.test.mjs
