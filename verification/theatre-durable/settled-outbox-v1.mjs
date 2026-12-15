@@ -139,6 +139,29 @@ if(process.argv[2]==='subscriber-crash'){
     const wrongKey=sign(null,publicationMessage(row.evidence),key(1));assert.throws(()=>consume(subscriber,{...row,signature:wrongKey}));
     publisher.exec('BEGIN IMMEDIATE');try{assert.throws(()=>delivery(publisher))}finally{publisher.exec('ROLLBACK')}
     const emptyS=()=>{assert.equal(subscriber.prepare('SELECT count FROM effect').get().count,0);assert.equal(subscriber.prepare('SELECT count(*) c FROM dedup').get().c,0)};
+    assert.equal(hash(Buffer.concat([row.evidence,row.signature])).toString('hex'),'cb846483173fb41f6477f93d9555a0776927dd60a21460c5ccdc6ec70c4447cb');
+    const publisherKey=key(9);
+    for(let bit=0;bit<512;bit++){
+      const bad=Buffer.from(row.signature);bad[bit>>3]^=1<<(bit&7);
+      assert.throws(()=>consume(subscriber,{...row,signature:bad}));
+      for(let part=0;part<3;part++){
+        const proof=Buffer.from(row.evidence);proof[part*64+(bit>>3)]^=1<<(bit&7);
+        assert.throws(()=>consume(subscriber,{...row,evidence:proof,signature:sign(null,publicationMessage(proof),publisherKey)}));
+      }
+    }
+    // All three scope fields are covered even when the altered evidence
+    // has a genuine publisher signature for the original subscriber scope.
+    for(const field of [plan,event,digest]){
+      const foreign=Buffer.from(field);foreign[0]^=1;
+      const scoped=[plan,event,digest].map(v=>v===field?foreign:v);
+      const proof=Buffer.concat(ids.map(i=>sign(null,Buffer.concat([Buffer.from('atto-fixture-settled-v1\0'),...scoped,Buffer.alloc(16,i),epoch]),key(i))));
+      assert.throws(()=>consume(subscriber,{...row,evidence:proof,signature:sign(null,publicationMessage(proof),publisherKey)}));
+    }
+    const dup=Buffer.from(row.evidence);dup.copy(dup,64,0,64);
+    assert.throws(()=>consume(subscriber,{...row,evidence:dup,signature:sign(null,publicationMessage(dup),publisherKey)}));
+    assert.throws(()=>consume(subscriber,{...row,evidence:row.evidence.subarray(0,128)}));
+    emptyS();
+    console.log('JS_SETTLED_PUBLICATION_PARITY_PASS golden=1 bitflips=2048 scope=3 duplicate=1 missing=1 guest_atto=0');
     fault(subscriber,"CREATE TRIGGER fault BEFORE INSERT ON dedup BEGIN SELECT RAISE(IGNORE); END",()=>consume(subscriber,row),emptyS);
     fault(subscriber,"CREATE TRIGGER fault AFTER INSERT ON dedup BEGIN UPDATE dedup SET digest=zeroblob(32); END",()=>consume(subscriber,row),emptyS);
     const child=spawnSync(process.execPath,[...process.execArgv,fileURLToPath(import.meta.url),'subscriber-crash',subpath,JSON.stringify(Object.fromEntries(Object.entries(row).map(([k,v])=>[k,v.toString('hex')])))],{encoding:'utf8',timeout:10000});
