@@ -113,7 +113,7 @@ export class SelectableFutureI64 {
 
     const identity = ISSUED.get(subscription);
     if (!identity ||
-        !this._matches(subscription, identity.index, identity.id) ||
+        !this.#matches(subscription, identity.index, identity.id) ||
         !this.#settled)
       return false;
 
@@ -143,6 +143,10 @@ export class SelectableFutureI64 {
   }
 
   _matches(subscription, index, id) {
+    return this.#matches(subscription,index,id);
+  }
+
+  #matches(subscription, index, id) {
     const identity = ISSUED.get(subscription);
     if (!identity || !Number.isSafeInteger(index) ||
         index < 0 || index >= this.#waiters.length)
@@ -158,7 +162,7 @@ export class SelectableFutureI64 {
 
   _close(subscription, index, id) {
     if (this.#publishing) return false;
-    if (!this._matches(subscription, index, id)) return false;
+    if (!this.#matches(subscription, index, id)) return false;
     this.#closeSlot(this.#waiters[index]);
     return true;
   }
