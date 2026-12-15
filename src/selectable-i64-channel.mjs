@@ -357,6 +357,49 @@ export class SelectableI64Channel {
     return receipt;
   }
 
+  // Trusted single-isolate transfer of exactly one signed i64.
+  // No registration, suspension, or guest callback in the commit region.
+  // Source consumption and destination admission share one atomic JS turn.
+  // A caller must publish the receipt after its own operation commit.
+  static tryTransferDeferred(source, destination) {
+    if (!source || !destination ||
+        typeof source !== 'object' || typeof destination !== 'object' ||
+        !(#values in source) || !(#values in destination) || source === destination)
+      throw new TypeError('distinct channel identities required');
+    if (source.#count === 0 && source.#closed)
+      return Object.freeze({kind:'source_eof'});
+    if (destination.#closed)
+      return Object.freeze({kind:'destination_closed'});
+    if (source.#count === 0)
+      return Object.freeze({kind:'source_empty'});
+    if (destination.#count === destination.#values.length)
+      return Object.freeze({kind:'destination_full'});
+
+    // Allocate and capture both notification batches before mutating either ring.
+    const sourceBatch = new NotificationBatch(source,source.#readers.length);
+    const destinationBatch = new NotificationBatch(destination,destination.#readers.length);
+    if (source.#closed && source.#count === 1)
+      source.#capture(source.#readers,'read',sourceBatch);
+    else
+      source.#capture(source.#writers,'write',sourceBatch);
+    destination.#capture(destination.#readers,'read',destinationBatch);
+    let published = false;
+    const receipt = Object.freeze({kind:'transferred',publish(){
+      if (published) return false;
+      published = true;
+      sourceBatch.dispatch();
+      destinationBatch.dispatch();
+      return true;
+    }});
+
+    destination.#values[destination.#tail] = source.#values[source.#head];
+    destination.#tail = (destination.#tail+1)%destination.#values.length;
+    destination.#count++;
+    source.#head = (source.#head+1)%source.#values.length;
+    source.#count--;
+    return receipt;
+  }
+
   tryRead() {
     if (this.#count===0)
       return {ok:false,eof:this.#closed,value:0n};
