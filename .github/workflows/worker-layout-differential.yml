@@ -1,0 +1,41 @@
+name: Worker layout differential (host runtime only)
+on:
+  pull_request:
+    paths:
+      - 'src/worker-layout-f64.mjs'
+      - 'src/mixed-layout-geometry.mjs'
+      - 'src/worker-mixed-layout.mjs'
+      - 'tests/worker-layout-differential.test.mjs'
+      - '.github/workflows/worker-layout-differential.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/worker-layout-f64.mjs'
+      - 'src/mixed-layout-geometry.mjs'
+      - 'src/worker-mixed-layout.mjs'
+      - 'tests/worker-layout-differential.test.mjs'
+      - '.github/workflows/worker-layout-differential.yml'
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Execute exact source differential
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git hash-object src/worker-layout-f64.mjs src/mixed-layout-geometry.mjs src/worker-mixed-layout.mjs tests/worker-layout-differential.test.mjs
+          node --test tests/worker-layout-differential.test.mjs | tee "$RUNNER_TEMP/layout-differential.log"
+          grep -Fx '# LAYOUT_DIFFERENTIAL_PASS layouts=439 cells=205304' "$RUNNER_TEMP/layout-differential.log"

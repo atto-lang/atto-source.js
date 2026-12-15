@@ -1,0 +1,32 @@
+name: Attached state topology induction and mutation gate
+on:
+  pull_request:
+    paths: ['formal/AttachedStateTopologyInduction.smt2', 'verification/check-topology.sh', '.github/workflows/attached-state-topology-induction.yml']
+  push:
+    branches: [main]
+    paths: ['formal/AttachedStateTopologyInduction.smt2', 'verification/check-topology.sh', '.github/workflows/attached-state-topology-induction.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay exact induction and seven independent mutations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/AttachedStateTopologyInduction.smt2)" = dca3eff1c8fc1544e0d66e3819273890f1fe53aa
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          bash verification/check-topology.sh formal/AttachedStateTopologyInduction.smt2 "$RUNNER_TEMP"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'

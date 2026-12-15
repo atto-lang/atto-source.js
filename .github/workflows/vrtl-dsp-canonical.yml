@@ -1,0 +1,28 @@
+name: Exact canonical Atto DSP ESM guest
+on:
+  pull_request:
+    paths:
+      - 'tests/vrtl-dsp-canonical/**'
+      - 'tests/vrtl-dsp-canonical.test.mjs'
+      - '.github/workflows/vrtl-dsp-canonical.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and canonical source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/vrtl-dsp-canonical/moving_average.atto)" = "82383c52ee509a95df805c33d498d3dc2f4b6a7c"
+          node --version
+      - name: Execute actual generated ESM and independent oracle
+        run: node --test tests/vrtl-dsp-canonical.test.mjs
