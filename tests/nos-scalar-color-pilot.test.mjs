@@ -37,3 +37,14 @@ test('ordinary identifier spellings remain valid and positive suspension is stil
   for(const marker of ['susp','suspends','⧖','∂'])
     assert.throws(()=>compile('pub '+marker+' fnc main(): int { return 42; }'),/E_SUSPENDS_UNSUPPORTED/);
 });
+
+test('all positive duplicate aliases and negative pipeline/dead-branch controls',()=>{
+  for(const a of ['susp','suspends','⧖','∂'])
+    for(const b of ['susp','suspends','⧖','∂'])
+      for(const compiler of [compile,compileToIR])
+        assert.throws(()=>compiler('pub '+a+' '+b+' fnc main(): int { return 42; }'),/E_DUPLICATE_EFFECT/);
+  for(const marker of ['nos','nosusp'])
+    for(const body of ['return 42 |> await;','if false { return await 42; } return 42;'])
+      for(const compiler of [compile,compileToIR])
+        assert.throws(()=>compiler('pub '+marker+' fnc main(): int { '+body+' }'));
+});
