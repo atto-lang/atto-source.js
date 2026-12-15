@@ -5,9 +5,9 @@ const scope=createHash('sha256').update('atto-theatre-raft-settlement-test-fixtu
 const keys=Array.from({length:5},(_,j)=>createPrivateKey({key:Buffer.concat([Buffer.from('302e020100300506032b657004220420','hex'),Buffer.alloc(32,j+1)]),type:'pkcs8',format:'der'}));
 const pubs=keys.map(k=>createPublicKey(k));
 const deltaFor=r=>r===1?-7n:r===2?7n:0n;
-function msg(resource,epoch,delta,id){
+function msg(resource,epoch,delta,id,decision=1){
  const b=Buffer.alloc(16);b.writeBigUInt64BE(epoch);b.writeBigInt64BE(delta,8);
- return Buffer.concat([Buffer.from('atto-committed-effect-fixture-v1\0'),Buffer.alloc(16,7),scope,Buffer.alloc(16,resource),b,Buffer.of(1,id)]);
+ return Buffer.concat([Buffer.from('atto-committed-effect-fixture-v1\0'),Buffer.alloc(16,7),scope,Buffer.alloc(16,resource),b,Buffer.of(decision,id)]);
 }
 export function verifyEffect(resource,epoch,delta,proof){
  if(!Number.isInteger(resource)||resource<1||resource>3||epoch!==1n||delta!==deltaFor(resource)||!Array.isArray(proof)||proof.length<3||proof.length>5)return false;
@@ -33,6 +33,7 @@ for(let resource=1;resource<=3;resource++){
   assert(!verifyEffect(resource,1n,delta,[p[0],{id:2,sig},p[2]]));
  }
  for(const bad of [null,[],[null,...p.slice(1)],[{id:0,sig:p[0].sig},...p.slice(1)],[{id:6,sig:p[0].sig},...p.slice(1)],[{id:1,sig:Buffer.alloc(63)},...p.slice(1)],[{id:1,sig:Buffer.alloc(65)},...p.slice(1)],[...all,p[0]]])assert(!verifyEffect(resource,1n,delta,bad));
+ assert(!verifyEffect(resource,1n,delta,[p[0],{id:2,sig:sign(null,msg(resource,1n,delta,2,2),keys[1])},p[2]]));
  assert(!verifyEffect(resource,1,delta,p));assert(!verifyEffect(resource,1n,Number(delta),p));
 }
 console.log('JS_COMMITTED_EFFECT_PROOF_PASS resources=3 subsets=96 bitflips=1536 malformed=24 golden=1 guest_atto=0');
