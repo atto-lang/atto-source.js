@@ -1,28 +1,39 @@
-// Fixed public fixture keys; not production Raft evidence or guest execution.
+// Fixed public test enrollment, not a production Raft certificate issuer.
 import assert from 'node:assert/strict';
 import {createHash,createPrivateKey,createPublicKey,sign,verify} from 'node:crypto';
-const key=i=>createPrivateKey({key:Buffer.concat([Buffer.from('302e020100300506032b657004220420','hex'),Buffer.alloc(32,i)]),format:'der',type:'pkcs8'});
-const keys=[1,2,3,4,5].map(i=>createPublicKey(key(i)));
 const scope=createHash('sha256').update('atto-theatre-raft-settlement-test-fixture-v1').digest();
-const u64=v=>{const b=Buffer.alloc(8);b.writeBigUInt64BE(v);return b};
-const message=(r,e,d,k,i)=>Buffer.concat([Buffer.from('atto-committed-effect-fixture-v1\0'),Buffer.alloc(16,7),scope,Buffer.alloc(16,r),u64(e),u64(BigInt.asUintN(64,d)),Buffer.from([k,i])]);
-function admit(r,e,d,p){
- if(!Number.isInteger(r)||r<1||r>3||e!==1n||d!==[-7n,7n,0n][r-1]||!Array.isArray(p)||p.length<3||p.length>5)return false;
- let seen=0;
- for(const v of p){
-  if(!v||!Number.isInteger(v.id)||v.id<1||v.id>5||!Buffer.isBuffer(v.sig)||v.sig.length!==64)return false;
-  const bit=1<<(v.id-1);if(seen&bit)return false;seen|=bit;
-  if(!verify(null,message(r,e,d,1,v.id),keys[v.id-1],v.sig))return false;
- }return true;
+const keys=Array.from({length:5},(_,j)=>createPrivateKey({key:Buffer.concat([Buffer.from('302e020100300506032b657004220420','hex'),Buffer.alloc(32,j+1)]),type:'pkcs8',format:'der'}));
+const pubs=keys.map(k=>createPublicKey(k));
+const deltaFor=r=>r===1?-7n:r===2?7n:0n;
+function msg(resource,epoch,delta,id,decision=1){
+ const b=Buffer.alloc(16);b.writeBigUInt64BE(epoch);b.writeBigInt64BE(delta,8);
+ return Buffer.concat([Buffer.from('atto-committed-effect-fixture-v1\0'),Buffer.alloc(16,7),scope,Buffer.alloc(16,resource),b,Buffer.of(decision,id)]);
 }
-const all=keys.map((_,i)=>({id:i+1,sig:sign(null,message(1,1n,-7n,1,i+1),key(i+1))}));
-assert.equal(message(1,1n,-7n,1,1).length,115);
-assert.equal(all[0].sig.toString('hex'),'68006438130ef21b608ea4d859988705f497e47520a09e9ba811063d490cfb1f90d1bb2e39d4d6b40416b3d47504fe008bdff254a89b021f5effafd5c2481006');
-for(let m=0;m<32;m++){const p=all.filter((_,i)=>m&(1<<i));assert.equal(admit(1,1n,-7n,p),p.length>=3)}
-const p=all.slice(0,3);
-assert(!admit(2,1n,7n,p));assert(!admit(1,2n,-7n,p));assert(!admit(1,1n,-8n,p));
-assert(!admit(1,1n,-7n,[p[0],p[0],p[2]]));
-for(let bit=0;bit<512;bit++){const sig=Buffer.from(p[1].sig);sig[bit>>3]^=1<<(bit&7);assert(!admit(1,1n,-7n,[p[0],{id:2,sig},p[2]]))}
-for(const bad of [null,{id:0,sig:p[1].sig},{id:6,sig:p[1].sig},{id:2,sig:Buffer.alloc(63)},{id:2,sig:Buffer.alloc(65)},{id:2,sig:sign(null,message(1,1n,-7n,2,2),key(2))}])assert(!admit(1,1n,-7n,[p[0],bad,p[2]]));
-assert(admit(1,1n,-7n,p));
-console.log('JS_COMMITTED_EFFECT_PROOF_PASS subsets=32 bitflips=512 malformed=6 golden=1 guest_atto=0');
+export function verifyEffect(resource,epoch,delta,proof){
+ if(!Number.isInteger(resource)||resource<1||resource>3||epoch!==1n||delta!==deltaFor(resource)||!Array.isArray(proof)||proof.length<3||proof.length>5)return false;
+ let seen=0;
+ for(const p of proof){
+  if(!p||!Number.isInteger(p.id)||p.id<1||p.id>5||!Buffer.isBuffer(p.sig)||p.sig.length!==64)return false;
+  const bit=1<<(p.id-1);if(seen&bit)return false;seen|=bit;
+  if(!verify(null,msg(resource,epoch,delta,p.id),pubs[p.id-1],p.sig))return false;
+ }
+ return true;
+}
+for(let resource=1;resource<=3;resource++){
+ const delta=deltaFor(resource),all=keys.map((k,j)=>({id:j+1,sig:sign(null,msg(resource,1n,delta,j+1),k)}));
+ assert.equal(msg(resource,1n,delta,1).length,115);
+ if(resource===1)assert.equal(all[0].sig.toString('hex'),'68006438130ef21b608ea4d859988705f497e47520a09e9ba811063d490cfb1f90d1bb2e39d4d6b40416b3d47504fe008bdff254a89b021f5effafd5c2481006');
+ for(let mask=0;mask<32;mask++){const p=all.filter((_,i)=>mask&(1<<i));assert.equal(verifyEffect(resource,1n,delta,p),p.length>=3)}
+ const p=all.slice(0,3);assert(verifyEffect(resource,1n,delta,p.slice().reverse()));
+ assert(!verifyEffect(resource,2n,delta,p));assert(!verifyEffect(resource,1n,delta+1n,p));
+ const other=resource===1?2:1;assert(!verifyEffect(other,1n,deltaFor(other),p));
+ assert(!verifyEffect(resource,1n,delta,[p[0],p[0],p[2]]));
+ for(let bit=0;bit<512;bit++){
+  const sig=Buffer.from(p[1].sig);sig[bit>>3]^=1<<(bit&7);
+  assert(!verifyEffect(resource,1n,delta,[p[0],{id:2,sig},p[2]]));
+ }
+ for(const bad of [null,[],[null,...p.slice(1)],[{id:0,sig:p[0].sig},...p.slice(1)],[{id:6,sig:p[0].sig},...p.slice(1)],[{id:1,sig:Buffer.alloc(63)},...p.slice(1)],[{id:1,sig:Buffer.alloc(65)},...p.slice(1)],[...all,p[0]]])assert(!verifyEffect(resource,1n,delta,bad));
+ assert(!verifyEffect(resource,1n,delta,[p[0],{id:2,sig:sign(null,msg(resource,1n,delta,2,2),keys[1])},p[2]]));
+ assert(!verifyEffect(resource,1,delta,p));assert(!verifyEffect(resource,1n,Number(delta),p));
+}
+console.log('JS_COMMITTED_EFFECT_PROOF_PASS resources=3 subsets=96 bitflips=1536 malformed=24 golden=1 guest_atto=0');

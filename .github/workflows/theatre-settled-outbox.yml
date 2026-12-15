@@ -1,7 +1,7 @@
 name: Theatre settled outbox (HOST ONLY)
 on:
   pull_request:
-    paths: ['verification/theatre-durable/settled-outbox-v1.mjs','.github/workflows/theatre-settled-outbox.yml']
+    paths: ['verification/theatre-durable/settled-outbox-v1.mjs','verification/theatre-durable/committed-effect-proof.mjs','.github/workflows/theatre-settled-outbox.yml']
 permissions:
   contents: read
 jobs:
@@ -21,3 +21,5 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           node verification/theatre-durable/settled-outbox-v1.mjs
           node --jitless verification/theatre-durable/settled-outbox-v1.mjs
+          node verification/theatre-durable/committed-effect-proof.mjs
+          node --jitless verification/theatre-durable/committed-effect-proof.mjs
