@@ -53,8 +53,9 @@ function start(scope,channel,mode,isRead,value){
     finally{running=false;retire();}
   }
   try{
-    subscription=isRead?channel.subscribeReadable(request):channel.subscribeWritable(request);
-    if(terminal){subscription.close();subscription=null;}
+    lease.onCancel(()=>finish('cancelled'));
+    if(!terminal)subscription=isRead?channel.subscribeReadable(request):channel.subscribeWritable(request);
+    if(terminal&&subscription!==null){subscription.close();subscription=null;}
   }catch(error){finish('fault',error);}
   return Object.freeze({cancel:()=>finish('cancelled'),get outcome(){return outcome;},
     get retired(){return retired;},...(completion?{completion}:{})});
