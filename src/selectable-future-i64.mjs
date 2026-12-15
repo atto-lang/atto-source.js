@@ -1,6 +1,9 @@
+import {normalizeSelectFailure} from './select-failure.mjs';
+
 const I64_MIN = -(1n << 63n);
 const I64_MAX = (1n << 63n) - 1n;
 const MAX_WAITER_LIMIT = 4096;
+const ISSUED = new WeakMap();
 
 function requireI64(value) {
   if (typeof value !== 'bigint' || value < I64_MIN || value > I64_MAX)
@@ -37,6 +40,12 @@ class FutureSubscription {
  * Observation is non-consuming. Readiness subscriptions remain revocable and
  * identity checked so stale notifications cannot win a select.
  */
+function issue(owner,index,id) {
+  const ticket=new FutureSubscription(owner,index,id);
+  ISSUED.set(ticket,{owner,index,id});
+  return Object.freeze(ticket);
+}
+
 export class SelectableFutureI64 {
   #waiters;
   #nextWaiterId = 1;
@@ -78,7 +87,7 @@ export class SelectableFutureI64 {
       throw new Error('future select waiter identity exhausted');
 
     const id = this.#nextWaiterId++;
-    const subscription = new FutureSubscription(this, index, id);
+    const subscription = issue(this, index, id);
     const waiter = this.#waiters[index];
     waiter.id = id;
     waiter.active = true;
@@ -99,7 +108,7 @@ export class SelectableFutureI64 {
     if (outcomeCell === null || typeof outcomeCell !== 'object')
       throw new TypeError('future outcome cell is required');
 
-    const identity = subscription?._identity?.();
+    const identity = ISSUED.get(subscription);
     if (!identity ||
         !this._matches(subscription, identity.index, identity.id) ||
         !this.#settled)
@@ -121,12 +130,10 @@ export class SelectableFutureI64 {
   }
 
   _matches(subscription, index, id) {
-    if (!(subscription instanceof FutureSubscription) ||
-        !Number.isSafeInteger(index) ||
+    const identity = ISSUED.get(subscription);
+    if (!identity || !Number.isSafeInteger(index) ||
         index < 0 || index >= this.#waiters.length)
       return false;
-
-    const identity = subscription._identity();
     if (identity.owner !== this ||
         identity.index !== index ||
         identity.id !== id)
@@ -158,7 +165,7 @@ export class SelectableFutureI64 {
       if (!waiter.active || waiter.notify === null) continue;
       callbacks.push([
         waiter.notify,
-        new FutureSubscription(this, index, waiter.id)
+        issue(this, index, waiter.id)
       ]);
     }
 
@@ -171,7 +178,7 @@ export class SelectableFutureI64 {
         callback(subscription);
       } catch (error) {
         firstFailure ??=
-          error instanceof Error ? error : new Error(String(error));
+          normalizeSelectFailure(error);
       }
     }
     this.#notificationFailure ??= firstFailure;
