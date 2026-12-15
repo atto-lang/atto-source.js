@@ -67,3 +67,14 @@ test('canonical semantic negatives report specific reasons and emit no artifact 
   }
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test('typed boolean literals are valid pure conditions, but invalid scalar select results',async()=>{
+ const dir=await mkdtemp(join(process.cwd(),'.ready-bool-'));
+ try{
+  const out=join(dir,'guest.mjs');
+  await writeFile(out,compileCountedReadyV1('pub susp fnc main(): int { if true and (1 == 1) then return 42; fi return await select<int> { default: -> 7 }; }'));
+  assert.equal(await (await import(pathToFileURL(out))).main(),42n);
+  for(const body of ['await select<int> { default: -> true }; return 42;', 'const Future<int> f = select<int> { default: -> false }; return await f;', 'await select<int> { default: -> (1 == 1) }; return 42;'])
+   assert.throws(()=>compileCountedReadyV1('pub susp fnc main(): int { '+body+' }'),/incompatible-arm-result: expected int expression/);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});

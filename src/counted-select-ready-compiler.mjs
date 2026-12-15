@@ -50,7 +50,8 @@ class Parser {
       const fold=projector==='@count'&&operand.fold!==null?{nodes,value:operand.fold.bad?0n:-operand.fold.value,bad:operand.fold.bad||nodes>64||operand.fold.value===MIN}:null;
       return expr('int','_i(-('+this.check(operand,'int')+'))',fold,nodes);}
     if(this.peek().kind==='int'){const n=this.literal();return expr('int',n+'n',{nodes:1,value:n,bad:false});}
-    if(projector==='$no_binding'&&(this.peek().value==='true'||this.peek().value==='false')&&this.peek().kind==='id')this.fail('incompatible-arm-result: closed scalar body requires int, not bool');
+    if(this.eat('true'))return expr('bool','true');
+    if(this.eat('false'))return expr('bool','false');
     if(projector!==null){const n=this.name();if(projector==='@count')return expr('int',this.get(n,'int').slot);if(n!==projector)this.fail('projection may reference only its binding');return expr('int','_x');}
     if(this.peek().kind==='id'&&this.peek().value==='select')this.fail('Future-to-value: select produces a Future; use await select for an int value');
     if(this.eat('await')){
@@ -146,7 +147,9 @@ class Parser {
     this.need('default');this.need(':');this.need('->');
     const block=this.eat('{');if(block)this.need('return');
     // Closed scalar only: no user calls, capture, ownership, or suspension.
-    const value=this.check(this.expression(0,'$no_binding'),'int');
+    const result=this.expression(0,'$no_binding');
+    if(result.type!=='int')this.fail('incompatible-arm-result: expected int expression');
+    const value=result.code;
     if(block){this.need(';');this.need('}');}
     this.need(over?'end':'}');
     return value;
