@@ -104,3 +104,31 @@ test('many() stops on zero-width progress instead of looping forever', () => {
   const r = parse(P.seq(P.many(P.re('x*')), P.eof), '');
   assert.equal(r.ok, true);
 });
+
+test('full acceptance considers alternatives and lazy repetition until end', () => {
+  const patterns = ['a|ab', 'ab|a', 'a+?', '(a|ab)', '(?:|a)', 'a*?',
+    '(a+?)(a*)', '(a|b)*', '(a?)*', 'a{0,3}?', '(a)|(b)', '(ab|a)b?',
+    '(a*)b', '[ab]+?', '(?:a|ab)+?', '^a$', '(?:)', '😀|😀a'];
+  const inputs = ['', 'a', 'b', 'ab', 'aaa', 'aba', 'abb', 'ba', 'aaaa', '😀', '😀a', '😀b'];
+  for (const source of patterns) {
+    const p = compilePattern(source);
+    // Bounded test oracle only; do not use host regex in the engine.
+    const full = new RegExp('^(?:' + source + ')(?![\\s\\S])', 'u');
+    const search = new RegExp(source, 'u');
+    for (const input of inputs) {
+      const h = full.exec(input), m = p.fullMatch(input);
+      assert.equal(m !== null, h !== null, source + ' / ' + input);
+      if (h) {
+        assert.equal(m.start, 0);
+        assert.equal(m.end, input.length);
+        assert.equal(m.text, input);
+        assert.deepEqual(m.groups, h.slice(1));
+      }
+      const s = search.exec(input), r = p.match(input);
+      assert.equal(r !== null, s !== null);
+      if (s) assert.equal(r.text, s[0]);
+    }
+  }
+  assert.equal(compilePattern('a|ab').matchAt('ab', 0).text, 'a');
+  assert.throws(() => compilePattern('a').fullMatch(1), TypeError);
+});
