@@ -134,3 +134,15 @@ test('direct closed callable await invokes integer lambda without allocating a F
     ])assert.throws(()=>compileCountedReadyV1(prefix+body),/E_COUNTED_READY_PROFILE/,body);
   }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test('retired nb modes cannot produce ESM even when source is otherwise executable',()=>{
+  const prefix='suspends fnc main(): int { const Channel<int> a = Channel.new<int>(1); writech a, 42; ';
+  const batch='select<int>(1) { when readch a: int n -> { return n; } }';
+  const scalar='select<int> { default: -> { return 42; } }';
+  for(const source of [
+    prefix+'const Future<Array<int>> f = nb '+batch+'; const Array[int] b = await f; return b[0]; }',
+    prefix+'const Array[int] b = await nb '+batch+'; return b[0]; }',
+    prefix+'const Future<int> f = nb '+scalar+'; const Array[int] b = await '+batch+'; return await f; }',
+    prefix+'const Array[int] b = await '+batch+'; return await nb '+scalar+'; }',
+  ])assert.throws(()=>compileCountedReadyV1(source),/retired nb select/);
+});
