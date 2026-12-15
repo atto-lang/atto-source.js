@@ -32,11 +32,7 @@ jobs:
             flags=()
             if [[ "$mode" == jitless ]]; then flags+=(--jitless); fi
             node "${flags[@]}" --test tests/net-native-tuple-shared.test.mjs | tee "$RUNNER_TEMP/tuple-$mode.log"
-            test "$(grep -Ec '^# SHARED_TUPLE_PASS (positive|negative|overflow) [a-z0-9-]+ [a-f0-9]{64} [a-f0-9]{64}
-            grep -Fx '# fail 0' "$RUNNER_TEMP/tuple-$mode.log"
-            grep -Fx '# skipped 0' "$RUNNER_TEMP/tuple-$mode.log"
-          done
- "$RUNNER_TEMP/tuple-$mode.log")" -eq 23
+            test "$(grep -Ec '^# SHARED_TUPLE_PASS (positive|negative|overflow) [a-z0-9-]+ [a-f0-9]{64} [a-f0-9]{64}$' "$RUNNER_TEMP/tuple-$mode.log")" -eq 23
             grep -Fx '# pass 23' "$RUNNER_TEMP/tuple-$mode.log"
             grep -Fx '# fail 0' "$RUNNER_TEMP/tuple-$mode.log"
             grep -Fx '# skipped 0' "$RUNNER_TEMP/tuple-$mode.log"
