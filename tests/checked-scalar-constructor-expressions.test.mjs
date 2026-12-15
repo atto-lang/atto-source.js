@@ -155,3 +155,14 @@ test('exhaustive scalar constructor write order and dependency oracle',async()=>
   await seq([]);
   assert.deepEqual({admitted,rejected},{admitted:42,rejected:463});
 });
+
+test('unused field initialization still executes checked arithmetic',async()=>{
+  const source='define struct Pair { int a; int b; } with { constructor(int x) { self.a=x; self.b=self.a+9223372036854775807; } mtd int • first(){return self.a;} } pub fnc main():int {let p=Pair(42);return p.first();}';
+  const run=async text=>{
+    const code=compileAttachedStruct(text);
+    const guest=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+    return guest.main();
+  };
+  await assert.rejects(run(source),/E_OVERFLOW/);
+  assert.equal(await run(source.replace('9223372036854775807','1')),42n);
+});
