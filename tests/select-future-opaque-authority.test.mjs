@@ -37,3 +37,27 @@ test('current result cell is authenticated and cannot invoke a setter or forged 
  assert(!f.tryCommit(ticket,real));assert.equal(real.status,'pending');
  assert.equal(calls,0);
 });
+
+test('legacy result publication cannot recursively consume or replace a ticket',()=>{
+ const f=new Legacy({maxWaiters:1}),s=f.subscribeReady(()=>{});
+ assert(f.resolve(42n));
+ let checks=0;
+ const cell={set kind(k){
+   assert.equal(k,'value');
+   assert.equal(f.tryCommit(s,{}),false);
+   assert.equal(s.close(),false);
+   assert.throws(()=>f.subscribeReady(()=>{}),/publication in progress/);
+   assert.equal(s.active,true);checks++;
+ },set value(v){assert.equal(v,42n);checks++;}};
+ assert(f.tryCommit(s,cell));assert.equal(checks,2);assert.equal(f.pendingWaiters,0);
+ assert.equal(f.tryCommit(s,{}),false);
+});
+test('throwing legacy result publication leaves receipt available for retry',()=>{
+ const f=new Legacy({maxWaiters:1}),s=f.subscribeReady(()=>{});
+ assert(f.resolve(42n));
+ const bad={set kind(k){assert.equal(k,'value');},set value(v){throw Error('projection fault');}};
+ assert.throws(()=>f.tryCommit(s,bad),/projection fault/);
+ assert.equal(s.active,true);assert.equal(f.pendingWaiters,1);
+ const good={};assert(f.tryCommit(s,good));assert.deepEqual(good,{kind:'value',value:42n});
+ assert.equal(f.pendingWaiters,0);
+});

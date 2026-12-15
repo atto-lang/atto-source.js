@@ -52,6 +52,7 @@ export class SelectableFutureI64 {
   #settled = false;
   #outcome = null;
   #notificationFailure = null;
+  #publishing = false;
 
   constructor({maxWaiters = 64} = {}) {
     if (!Number.isSafeInteger(maxWaiters) ||
@@ -75,6 +76,7 @@ export class SelectableFutureI64 {
   }
 
   subscribeReady(notify) {
+    if (this.#publishing) throw new Error('future outcome publication in progress');
     if (typeof notify !== 'function')
       throw new TypeError(
         'future readiness callback must be a function');
@@ -105,6 +107,7 @@ export class SelectableFutureI64 {
   }
 
   tryCommit(subscription, outcomeCell) {
+    if (this.#publishing) return false;
     if (outcomeCell === null || typeof outcomeCell !== 'object')
       throw new TypeError('future outcome cell is required');
 
@@ -114,10 +117,20 @@ export class SelectableFutureI64 {
         !this.#settled)
       return false;
 
-    outcomeCell.kind = this.#outcome.kind;
-    outcomeCell.value = this.#outcome.value;
-    this.#closeSlot(this.#waiters[identity.index]);
-    return true;
+    // Compatibility API: a caller-owned plain cell is trusted storage.
+    // Setters/proxies can execute code; reserve publication authority so
+    // recursive commit/close cannot consume or replace the live ticket.
+    // A throwing setter may have changed the caller's object, but must
+    // never consume the runtime ticket. Release the guard on every exit.
+    this.#publishing = true;
+    try {
+      outcomeCell.kind = this.#outcome.kind;
+      outcomeCell.value = this.#outcome.value;
+      this.#closeSlot(this.#waiters[identity.index]);
+      return true;
+    } finally {
+      this.#publishing = false;
+    }
   }
 
   resolve(value) {
@@ -144,6 +157,7 @@ export class SelectableFutureI64 {
   }
 
   _close(subscription, index, id) {
+    if (this.#publishing) return false;
     if (!this._matches(subscription, index, id)) return false;
     this.#closeSlot(this.#waiters[index]);
     return true;
