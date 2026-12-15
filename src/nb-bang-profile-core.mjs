@@ -33,7 +33,7 @@ class Parser {
     if(wrapped)this.need(')');return op;
   }
   pump(source,sink){if(source===sink)this.fail('distinct pump endpoints required');return {type:'void',fn:'_pump',args:source+','+sink};}
-  start(op,mode){if(op.fn==='_pump'){if(mode!=='discard')this.fail('pump completion capture not admitted');return '_pump(_s,'+op.args+')';}return op.fn+'(_s,'+op.args+','+JSON.stringify(mode)+')';}
+  start(op,mode){if(op.fn==='_pump'){if(mode==='value')this.fail('pump has void completion');return '_pump(_s,'+op.args+(mode==='join'?',16,"join"':'')+')';}return op.fn+'(_s,'+op.args+','+JSON.stringify(mode)+')';}
   awaited(type){if(this.eat('(')){const op=this.operation();this.need(')');if(type!=='void'&&op.type!==type)this.fail('await payload mismatch');return 'await _join('+this.start(op,type==='void'?'join':'value')+')';}
     const s=this.slots.get(this.name());if(!s||s.used||!s.type.startsWith('future-')||(type!=='void'&&s.type!=='future-'+type))this.fail('expected matching live Future');s.used=true;return 'await _join('+s.id+')';}
   binding(){const type=this.type(),name=this.name();if(this.slots.has(name)||this.slots.size>=128)this.fail('duplicate or excessive binding');this.need('=');let expr;
