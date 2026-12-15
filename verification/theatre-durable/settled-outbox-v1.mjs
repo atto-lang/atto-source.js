@@ -61,7 +61,7 @@ function consume(db,id,body){
     assert.equal(db.prepare('UPDATE effect SET count=count+1 WHERE slot=1').run().changes,1);
     assert.equal(db.prepare('INSERT INTO dedup VALUES(?,?)').run(id,digest).changes,1);
     assert.equal(db.prepare('SELECT count FROM effect WHERE slot=1').get().count,old+1);
-    assert(eq(db.prepare('SELECT digest FROM dedup WHERE id=?').get()?.digest,digest));
+    assert(eq(db.prepare('SELECT digest FROM dedup WHERE id=?').get(id)?.digest,digest));
     return true;
   });
 }
@@ -97,7 +97,7 @@ if(process.argv[2]==='subscriber-crash'){
     fault(subscriber,"CREATE TRIGGER fault BEFORE INSERT ON dedup BEGIN SELECT RAISE(IGNORE); END",()=>consume(subscriber,event,payload),emptyS);
     fault(subscriber,"CREATE TRIGGER fault AFTER INSERT ON dedup BEGIN UPDATE dedup SET digest=zeroblob(32); END",()=>consume(subscriber,event,payload),emptyS);
     const child=spawnSync(process.execPath,[...process.execArgv,fileURLToPath(import.meta.url),'subscriber-crash',subpath],{encoding:'utf8',timeout:10000});
-    assert.ifError(child.error);assert.equal(child.signal,'SIGKILL');
+    assert.ifError(child.error);assert.equal(child.signal,'SIGKILL',child.stderr);
     assert(!consume(subscriber,Buffer.from(row.id),Buffer.from(row.payload)));
     assert.equal(subscriber.prepare('SELECT count FROM effect').get().count,1);
     assert.equal(subscriber.prepare('SELECT count(*) c FROM dedup').get().c,1);
