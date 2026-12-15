@@ -1,0 +1,58 @@
+; Abstract ABI publication contract; the quotient value is supplied by a correct arithmetic oracle.
+(set-logic QF_BV)
+(declare-const a (_ BitVec 64))
+(declare-const b (_ BitVec 64))
+(declare-const old (_ BitVec 64))
+(declare-const quotient (_ BitVec 64))
+(define-fun zero () Bool (= b #x0000000000000000))
+(define-fun overflow () Bool (and (= a #x8000000000000000) (= b #xffffffffffffffff)))
+(define-fun status () (_ BitVec 2) (ite zero #b10 (ite overflow #b01 #b00)))
+(define-fun output () (_ BitVec 64) (ite (= status #b00) quotient old))
+; Division by zero and overflow are mutually exclusive.
+(push)
+(assert (and zero overflow))
+(check-sat)
+(pop)
+; No successful status for either arithmetic fault.
+(push)
+(assert (and (or zero overflow) (= status #b00)))
+(check-sat)
+(pop)
+; A valid operand pair must succeed.
+(push)
+(assert (and (not zero) (not overflow) (distinct status #b00)))
+(check-sat)
+(pop)
+; Fault classification is exact.
+(push)
+(assert (or (distinct zero (= status #b10)) (distinct overflow (= status #b01))))
+(check-sat)
+(pop)
+; Failed calls never publish a result.
+(push)
+(assert (and (distinct status #b00) (distinct output old)))
+(check-sat)
+(pop)
+; Successful calls publish the arithmetic oracle value.
+(push)
+(assert (and (= status #b00) (distinct output quotient)))
+(check-sat)
+(pop)
+; Defective control: omit zero guard.
+(push)
+(assert zero)
+(assert (= (ite overflow #b01 #b00) #b00))
+(check-sat)
+(pop)
+; Defective control: omit signed overflow guard.
+(push)
+(assert overflow)
+(assert (= (ite zero #b10 #b00) #b00))
+(check-sat)
+(pop)
+; Defective control: unconditional publication on failure.
+(push)
+(assert (distinct status #b00))
+(assert (distinct quotient old))
+(check-sat)
+(pop)

@@ -24,7 +24,7 @@ test('canonical ternary selects typed Option/Result branches lazily',async()=>{
   assert.equal(compileProgramIRV2(JSON.parse(JSON.stringify(ir))),compileProgramV2(source));
 });
 
-test('canonical statement-only if composes with exhaustive ADT expression matching',async()=>{
+test('canonical statement and prefix if compose with exhaustive ADT expression matching',async()=>{
   const src=[
     'pub fnc classify(bool enabled,int x): int {',
     '  if enabled then',
@@ -37,9 +37,18 @@ test('canonical statement-only if composes with exhaustive ADT expression matchi
   const mod=await evaluate(src);
   assert.equal(mod.classify(true,42n),42n);
   assert.equal(mod.classify(false,42n),0n);
-  assert.throws(()=>compileProgramV2(
-    'pub fnc invalid(bool b): int {return if b then 1 else 2 fi;}'),
-    /error: program v2:/);
+  const prefix='pub fnc classify(bool enabled,int x): int {return if enabled then (match Some(x) over on Some(n) {n;} on None {0;} end) else 0 fi;}';
+  const alternative='pub fnc classify(bool enabled,int x): int {return enabled ? (match Some(x) over on Some(n) {n;} on None {0;} end) : 0;}';
+  const expression=await evaluate(prefix);
+  assert.equal(compileProgramV2(prefix),compileProgramV2(alternative));
+  assert.equal(expression.classify(true,42n),42n);
+  assert.equal(expression.classify(false,42n),0n);
+  assert.throws(()=>expression.classify(1n,42n),/bool required/);
+  for(const invalid of [
+    'pub fnc invalid(bool b): int {return if b then 1 fi;}',
+    'pub fnc invalid(bool b): int {return if b then Some(1) else 2 fi;}',
+    'pub fnc invalid(bool b): int {return if b then 1 else missing fi;}'
+  ]) assert.throws(()=>compileProgramV2(invalid),/error: program (v2|IR):/,invalid);
 });
 
 test('nested ternary preserves right associativity and selected-arm-only overflow',async()=>{
