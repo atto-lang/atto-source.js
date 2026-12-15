@@ -7,14 +7,18 @@ export function createRequiredOperationScope(maxPending=64){
   if(!Number.isSafeInteger(maxPending)||maxPending<1||maxPending>65536)throw new RangeError("invalid operation limit");
   let open=true,active=0,failures=0,firstFailure,resolveDrain;
   const drain=new Promise(resolve=>{resolveDrain=resolve;});
-  let drained=false,cancelled=false,cancelling=false;
+  let drained=false,cancelled=false,dispatchDepth=0;
   const live=new Set();
   function fault(error){if(failures===0)firstFailure=error;if(failures<Number.MAX_SAFE_INTEGER)failures++;}
   function checkDrain(){
-    if(!open&&active===0&&!cancelling&&!drained){
+    if(!open&&active===0&&dispatchDepth===0&&!drained){
       drained=true;
       resolveDrain(Object.freeze({failures,firstFailure}));
     }
+  }
+  function dispatch(f){
+    dispatchDepth++;
+    try{f();}finally{dispatchDepth--;checkDrain();}
   }
   function admit(parentActive){
     if(!parentActive||cancelled)throw Error("E_SCOPE_CLOSED");
@@ -24,7 +28,7 @@ export function createRequiredOperationScope(maxPending=64){
     function notify(){
       if(phase!==0||issued||hook===null)return;
       issued=true;const f=hook;hook=null;
-      try{f();}catch(error){fault(error);}
+      dispatch(()=>{try{f();}catch(error){fault(error);}});
     }
     const entry={notify};
     live.add(entry);
@@ -54,9 +58,8 @@ export function createRequiredOperationScope(maxPending=64){
     seal(){open=false;checkDrain();return drain;},
     requestCancel(){
       if(cancelled||drained)return false;
-      open=false;cancelled=true;cancelling=true;
-      try{for(const entry of [...live])entry.notify();}
-      finally{cancelling=false;checkDrain();}
+      open=false;cancelled=true;
+      dispatch(()=>{for(const entry of [...live])entry.notify();});
       return true;
     },
     get pending(){return active;},
