@@ -73,7 +73,7 @@ export class SelectableI64Future {
       throw new Error('future waiter identity exhausted');
     const sub=issueSubscription(this,index,this.#nextId++);
     const waiter=this.#waiters[index];
-    waiter.id=sub.id;waiter.active=true;waiter.notify=notify;
+    waiter.id=sub.id;waiter.active=true;waiter.notify=this.#status==='pending'?notify:null;
     if(this.#status!=='pending'){
       try{notify(sub);}catch(e){sub.close();throw e;}
     }
@@ -127,6 +127,8 @@ export class SelectableI64Future {
       if(w.active&&w.notify!==null)
         notices.push([w.notify,issueSubscription(this,i,w.id)]);
     }
+    // Finish the snapshot before dropping stored callback ownership.
+    for(const w of this.#waiters)w.notify=null;
     this.#status=status;this.#value=value;this.#error=error;
     let first=null;
     for(const [notify,sub] of notices){
