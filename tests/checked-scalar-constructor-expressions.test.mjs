@@ -1,0 +1,119 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {compileAttachedStruct} from '../src/attached-struct-v1.mjs';
+const cases = [
+  [
+    "computed earlier field",
+    "define struct Pair { int x; int y; } with { constructor(int x){self.x=x;self.y=self.x+2;} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=Pair(20); return p.sum(); }",
+    "42",
+    {}
+  ],
+  [
+    "zero-arg explicit literal",
+    "define struct Pair { int x; int y; } with { constructor(){self.x=20;self.y=22;} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=Pair(); return p.sum(); }",
+    "42",
+    {}
+  ],
+  [
+    "mixed overload 0",
+    "define struct Pair { int x; int y; } with { constructor(){self.x=20;self.y=22;} constructor(int x,int y){self.x=x;self.y=y;} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=Pair(); return p.sum(); }",
+    "42",
+    {}
+  ],
+  [
+    "mixed overload 2",
+    "define struct Pair { int x; int y; } with { constructor(){self.x=20;self.y=22;} constructor(int x,int y){self.x=x;self.y=y;} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=Pair(19,23); return p.sum(); }",
+    "42",
+    {}
+  ],
+  [
+    "checked branch",
+    "define struct Pair { int x; int y; } with { constructor(int x){if x==20 {self.x=x;self.y=22;} else {self.x=40;self.y=2;}} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=Pair(20); return p.sum(); }",
+    "42",
+    {}
+  ],
+  [
+    "computed delegated terminal",
+    "define struct Pair { int x; int y; } with { constructor(){constructor(20);} constructor(int x){self.x=x;self.y=self.x+2;} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=Pair(); return p.sum(); }",
+    "42",
+    {
+      "constructorDelegation": true
+    }
+  ],
+  [
+    "fieldwise legacy",
+    "define struct Pair { int x; int y; } with { constructor(int x,int y){self.x=x;self.y=y;} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=Pair(40,2); return p.sum(); }",
+    "42",
+    {}
+  ],
+  [
+    "contextual fieldwise",
+    "define struct Pair { int x; int y; } with { constructor(int x,int y){self.x=x;self.y=y;} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=make Pair {y:2,x:40}; return p.sum(); }",
+    "42",
+    {}
+  ],
+  [
+    "wrong type",
+    "define struct Pair { int x; int y; } with { constructor(int x){self.x=x;self.y=true;} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=Pair(20); return p.sum(); }",
+    "reject",
+    {}
+  ],
+  [
+    "read before init",
+    "define struct Pair { int x; int y; } with { constructor(int x){self.y=self.x+2;self.x=x;} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=Pair(20); return p.sum(); }",
+    "reject",
+    {}
+  ],
+  [
+    "duplicate",
+    "define struct Pair { int x; int y; } with { constructor(int x){self.x=x;self.x=x+1;self.y=2;} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=Pair(20); return p.sum(); }",
+    "reject",
+    {}
+  ],
+  [
+    "missing",
+    "define struct Pair { int x; int y; } with { constructor(int x){self.x=x+1;} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=Pair(20); return p.sum(); }",
+    "reject",
+    {}
+  ],
+  [
+    "missing in branch",
+    "define struct Pair { int x; int y; } with { constructor(int x){self.x=x;if x==20 {self.y=22;}} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=Pair(20); return p.sum(); }",
+    "reject",
+    {}
+  ],
+  [
+    "bad delegation",
+    "define struct Pair { int x; int y; } with { constructor(){self.x=20;constructor(20);self.y=22;} constructor(int x){self.x=x;self.y=22;} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=Pair(); return p.sum(); }",
+    "reject",
+    {
+      "constructorDelegation": true
+    }
+  ],
+  [
+    "no contextual bypass",
+    "define struct Pair { int x; int y; } with { constructor(int x,int y){self.x=x;self.y=y+1;} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=make Pair {x:20,y:21}; return p.sum(); }",
+    "reject",
+    {}
+  ],
+  [
+    "overflow",
+    "define struct Pair { int x; int y; } with { constructor(int x){self.x=x;self.y=9223372036854775807+1;} mtd int • sum(){return self.x+self.y;} } pub fnc main():int { let p=Pair(20); return p.sum(); }",
+    "overflow",
+    {}
+  ],
+  [
+    "bool literal",
+    "define struct Flag { bool ready; int value; } with { constructor(){self.ready=true;self.value=42;} mtd int • get(){return self.value;} } pub fnc main():int {let f=Flag();return f.get();}",
+    "42",
+    {}
+  ]
+];
+for(const [label,source,expected,options] of cases) test(label, async()=>{
+  if(expected==='reject') {assert.throws(()=>compileAttachedStruct(source,options),/E_ATTACHED_STRUCT/);return;}
+  const code=compileAttachedStruct(source,options);
+  assert.equal(code,compileAttachedStruct(source,options));
+  const guest=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+  if(expected==='overflow') assert.throws(()=>guest.main(),/E_OVERFLOW/);
+  else assert.equal(guest.main(),BigInt(expected));
+});
