@@ -1,0 +1,39 @@
+name: JS bounded finally cleanup
+on:
+  pull_request:
+    paths: ['src/**','tests/bounded-finally-stdout.test.mjs','formal/bounded-finally-stdout.smt2','.github/workflows/bounded-finally-stdout.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Replay abstract cleanup ordering model
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -smt2 formal/bounded-finally-stdout.smt2 > "$RUNNER_TEMP/finally.actual"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/finally.expected"
+          diff -u "$RUNNER_TEMP/finally.expected" "$RUNNER_TEMP/finally.actual"
+          echo 'JS_FINALLY_MODEL_PASS unsat=6 sat=3'
+      - name: Execute actual generated ESM cleanup and regression tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node --test tests/bounded-finally-stdout.test.mjs tests/caught-arithmetic-type.test.mjs tests/typed-stdout-capability.test.mjs tests/closed-match-literal-defer.test.mjs tests/pending-return-cleanup.test.mjs tests/java-ordinary-catch-parity.test.mjs
+          node --jitless --test tests/bounded-finally-stdout.test.mjs
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
