@@ -150,7 +150,7 @@ test('retired nb modes cannot produce ESM even when source is otherwise executab
 test('historical exact counted-alias fixture is now a no-artifact rejection',async()=>{
   const input=new URL('./fixtures/select-source-v2/counted-alias.atto',import.meta.url);
   const raw=await readFile(input);
-  assert.equal(createHash('sha1').update('blob '+raw.length+'\\0'.replace('\\0','\0')).update(raw).digest('hex'),'324837078af3e7eeb9b619d0fb07142f0a0d6291');
+  assert.equal(createHash('sha1').update('blob '+raw.length+'\0').update(raw).digest('hex'),'324837078af3e7eeb9b619d0fb07142f0a0d6291');
   const dir=await mkdtemp(join(process.cwd(),'.counted-retired-'));
   try{
     const path=join(dir,'retired.mjs');
