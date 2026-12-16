@@ -1,9 +1,13 @@
+import {architectureDeclarationsFromTokens} from "./architecture-declarations-v1.mjs";
+import {schemaBodyFromTokens,canonicalBodyIR} from "./schema-body-v1.mjs";
+import {schemaHeaderFromTokens} from "./schema-header-resolution-v1.mjs";
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
-import {createScalarIR, validateScalarIR} from './scalar-ir.mjs';
+import {createScalarIR, validateScalarIR, UnresolvedScalarName} from './scalar-ir.mjs';
 import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
 import {scanStringLiteral} from './string-literal-syntax.mjs';
+import {hasPipeTemplateOpener,scanPipeTemplate} from './pipe-template-v1.mjs';
 import {preflightCoreFutureOwnership} from './core-future-ownership.mjs';
 import {ENTRY_METERING_PRELUDE} from './entry-metering-v1.mjs';
 import {compileVoidLambdaDirect} from './void-lambda-v1.mjs';
@@ -45,6 +49,32 @@ function validateSourceText(src) {
   }
   if (new TextEncoder().encode(src).byteLength > MAX_BYTES)
     throw new CompileError('invalid or oversized source');
+}
+/** Bounded metadata-only header inspection; does not compile a schema program. */
+export function inspectSchemaHeader(source) {
+  if(typeof source!=="string"||!source.length||source.length>4096||!/^[A-Za-z0-9_, \t\r\n]+$/.test(source))
+    throw new CompileError("E_SCHEMA_HEADER: unsupported header source");
+  return schemaHeaderFromTokens(lex(source).tokens);
+}
+/** Proposed restricted native schema metadata export, not ordinary guest compilation. */
+export function inspectSchemaBody(source, identity) {
+  if(typeof source!=="string"||source.length>32768||!/^[A-Za-z0-9_,; \t\r\n]+$/.test(source))
+    throw new CompileError("E_SCHEMA_BODY: unsupported body source");
+  const tokens=lex(source).tokens;
+  // This preview preserves wire names exactly; do not admit lexer-normalized aliases.
+  for(const t of tokens)if(t.kind==="id"&&source.slice(t.offset,t.offset+t.value.length)!==t.value)
+    throw new CompileError("E_SCHEMA_BODY: normalized identifier not representable");
+  const ir=schemaBodyFromTokens(tokens,identity);
+  return {ir,canonical:canonicalBodyIR(ir)};
+}
+/** Restricted architecture metadata preview, not executable deployment admission. */
+export function inspectArchitectureDeclarations(source) {
+  if(typeof source!=="string"||!source.length||source.length>32768||/[^\x20-\x7e\t\r\n]/.test(source)||/\r(?!\n)/.test(source))
+    throw new CompileError("E_ARCH_METADATA: unsupported preview source");
+  const tokens=lex(source).tokens;
+  for(const t of tokens)if(t.kind==="id"&&source.slice(t.offset,t.offset+t.value.length)!==t.value)
+    throw new CompileError("E_ARCH_METADATA: normalized identifier not representable");
+  return architectureDeclarationsFromTokens(tokens);
 }
 function lex(src, allowLambdaPairs = false) {
   validateSourceText(src);
@@ -102,6 +132,8 @@ function lex(src, allowLambdaPairs = false) {
           'Topic.try_publish requires checked actor/group, share! and Result lowering; JS scalar backend unsupported',loc);
       if (missingBangKeywordSeparator(s, src.slice(i)))
         throw new CompileError('E_BANG_KEYWORD_WHITESPACE: ASCII whitespace required after '+s+'!',loc);
+      if(s==='mut' && src[i]==='!' && src[i+1]!=='=' &&
+         !(src.startsWith('!eq',i)&&!isIdentifierPart(identifierCharAt(src,i+3)))) advance();
       // Record the first contextual ownership bang so the typed Future
       // preflight can still diagnose its legacy and canonical spellings.
       if(['copy','take','move','borrow','share'].includes(s) && src[i]==='!' &&
@@ -119,6 +151,13 @@ function lex(src, allowLambdaPairs = false) {
       if(!/^[0-9]+(?:_[0-9]+)*$/.test(s))throw new CompileError('invalid integer literal',loc);
       if (s.length > 64) throw new CompileError('integer literal length limit',loc);
       add('int',s,loc);
+    }else if(hasPipeTemplateOpener(src,i)){
+      try { scanPipeTemplate(src,i,{collect:false}); }
+      catch(error) {
+        if(error instanceof SyntaxError)throw new CompileError(error.message,loc);
+        throw error;
+      }
+      throw new CompileError('E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED: typed String and checked-provider lowering required',loc);
     }else if(src[i]==="'" || src[i]==='"' || src[i]==='\x60'){
       // Keep a quoted literal or entire balanced backtick template opaque:
       // keywords, braces and comments inside it are not outer-source tokens.
@@ -1257,6 +1296,10 @@ class Parser {
         else { if(visibility!==null)throw new CompileError('conflicting visibility modifier',this.peek());visibility=this.peek().value;this.pos++; }
       }
       const pub=visibility==='pub', writtenPrivate=visibility==='private';
+      // Contextual negative suspension marker: only the named scalar callable
+      // header admits it. Do not reserve or rewrite ordinary identifiers.
+      if (['nos','nosusp'].includes(this.peek().value) &&
+          ['fnc','routine'].includes(this.ts[this.pos+1]?.value)) this.pos++;
       const at=this.peek();
       const abbreviated=(at.value==='int' && ['<-','•'].includes(this.ts[this.pos+1]?.value)) || at.value==='<';
       if(markers.size && at.value!=='fnc' && !abbreviated)
@@ -1426,7 +1469,20 @@ class Parser {
       this.pos++;
       if(this.match('(')){
         const args=[];
-        if(!this.match(')')){do{if(args.length>=128)throw new CompileError('argument limit');args.push(this.expr());}while(this.match(','));this.expect(')');}
+        if(!this.match(')')){
+          do{
+            if(args.length>=128)throw new CompileError('argument limit');
+            const label=this.peek(), sep=this.ts[this.pos+1];
+            // The scalar lexer emits == as separate tokens; never admit
+            // the first half as a label. Pair := is a separate token.
+            if(label.kind==='id' && sep?.kind==='sym' && [':','='].includes(sep.value)
+              && !(sep.value==='=' && this.ts[this.pos+2]?.value==='=')){
+              this.pos+=2;
+              args.push({kind:'namedArg',name:label.value,value:this.expr()});
+            }else args.push(this.expr());
+          }while(this.match(','));
+          this.expect(')');
+        }
         return {kind:'call',name:t.value,args};
       }
       return {kind:'var',name:t.value};
@@ -1487,6 +1543,12 @@ function lowerReusableSlot(tokens,source) {
 
 function checkedSourceTokens(source, allowLambdaPairs = false) {
   const {tokens,ownershipBang}=lex(source, allowLambdaPairs);
+  // Removed pseudo-operation: reject the actual token pair, even in dead code.
+  for(let i=0;i+1<tokens.length;i++) {
+    const a=tokens[i],b=tokens[i+1];
+    if(a.kind==='id'&&a.value==='rt'&&b.kind==='id'&&b.value==='fail')
+      throw new CompileError('E_REMOVED_RT_FAIL: use typed throw! or raise!',a);
+  }
   // Reject affine Future violations at the compiler core boundary before IR.
   // Valid Future code still cannot execute in the scalar-only JS backend.
   preflightCoreFutureOwnership(tokens,(code,message,token)=>{throw new CompileError(code+': '+message,token);});
@@ -1502,6 +1564,18 @@ function checkedSourceTokens(source, allowLambdaPairs = false) {
   return tokens;
 }
 function rejectSuspension(tokens) {
+  // Diagnose repeated or conflicting color tokens before the existing
+  // scalar-only positive-effect rejection. Require a named callable
+  // introducer immediately after the marker run; do not rewrite tokens.
+  const colors=new Set(['nos','nosusp','suspends']);
+  for(let i=0;i<tokens.length;i++){
+    if(tokens[i].kind!=='id'||!colors.has(tokens[i].value))continue;
+    let j=i;
+    while(tokens[j]?.kind==='id'&&colors.has(tokens[j].value))j++;
+    if(j-i>1&&['fnc','routine'].includes(tokens[j]?.value))
+      throw new CompileError('E_DUPLICATE_EFFECT: conflicting or duplicate suspension markers',tokens[i+1]);
+    i=j-1;
+  }
   // Preserve the existing scalar effect-admission decision.
   const suspension=tokens.find(t=>t.kind==='id'&&t.value==='suspends');
   if(suspension)throw new CompileError('E_SUSPENDS_UNSUPPORTED: scalar-v1 has no callable continuation lowering',suspension);
@@ -1534,7 +1608,9 @@ export function compileToIR(source) {
     // strict "scalar IR" diagnostics for direct compileIR callers.
     if(error?.name==='ScalarIRError' && typeof error.message==='string' &&
        error.message.startsWith('error: scalar IR: ')) {
-      throw new CompileError(error.message.slice('error: scalar IR: '.length));
+      const mapped = new CompileError(error.message.slice('error: scalar IR: '.length));
+      if(error instanceof UnresolvedScalarName) mapped.unresolvedName=error.fact;
+      throw mapped;
     }
     throw error;
   }
@@ -1621,13 +1697,37 @@ function emitValidated(input,prior,metered=false,relocatable=false) {
   });
   return {code:out.join('\n')+'\n',next,emitted,reused};
 }
-/** One previous validated scalar module. No persisted cache or skipped type checking. */
+/** One previous validated scalar module. No persisted cache or skipped type checking.
+ * Budget covers UTF-8 key/template payload, not JS heap or temporary output. */
 export class IncrementalSession {
   #memo=new Map();
+  #budget;
+  #retainedBytes=0;
+  constructor(byteBudget=4*1024*1024){
+    if(!Number.isSafeInteger(byteBudget)||byteBudget<0||byteBudget>4*1024*1024)
+      throw new CompileError('invalid incremental byte budget');
+    this.#budget=byteBudget;
+  }
+  get retainedBytes(){return this.#retainedBytes;}
   build(source,{cold=false,relocatable=false}={}){
+    if(typeof cold!=='boolean')throw new CompileError('invalid cold build mode');
     if(typeof relocatable!=='boolean')throw new CompileError('invalid relocation mode');
     const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,false,relocatable);
+    const encoder=new TextEncoder();
+    let retained=0;
+    for(const [key,template] of result.next){
+      const k=encoder.encode(key).length, v=encoder.encode(template).length;
+      if(k>this.#budget-retained||v>this.#budget-retained-k){
+        // A successful over-budget build may return its output, but no
+        // partial next generation is eligible for reuse.
+        this.#memo=new Map();
+        this.#retainedBytes=0;
+        return {code:result.code,emitted:result.emitted,reused:result.reused};
+      }
+      retained+=k+v;
+    }
     this.#memo=result.next;
+    this.#retainedBytes=retained;
     return {code:result.code,emitted:result.emitted,reused:result.reused};
   }
 }
@@ -1642,18 +1742,21 @@ export function compile(source) {
   // comments, before imposing the canonical E_SYNTAX diagnostic.
   const possibleLegacyHead = typeof source === 'string' &&
     (/\bfnc\s*\(/.test(source) ||
-      /=\s*\(\s*(?:int|bool)\s+[A-Za-z_]\w*\s*\)\s*->/.test(source));
+      /\bfnc\s+[A-Za-z_]\w*\s*=/.test(source) ||
+      /=\s*\(\s*(?:int|bool)\s+[A-Za-z_]\w*\s*\)\s*(?:->|:)/.test(source));
   if (typeof source === 'string' &&
       (source.includes('|') || source.includes('•') || /\bconst\s+fnc\b/.test(source) || possibleLegacyHead)) {
     const tokens = checkedSourceTokens(source, true);
     const hasConstFnc = tokens.some((t, i) =>
       t.value === 'const' && tokens[i + 1]?.value === 'fnc');
+    const hasMarkedFnc = tokens.some((t, i) =>
+      t.kind === 'id' && t.value === 'fnc' && tokens[i+1]?.kind === 'id' && tokens[i+2]?.value === '=');
     const hasUnpipedAnonymous = tokens.some((t, i) =>
       t.value === '=' && (
         (tokens[i + 1]?.value === 'fnc' && tokens[i + 2]?.value === '(') ||
         (tokens[i + 1]?.value === '(' && tokens[i + 2]?.kind === 'id' &&
           tokens[i + 3]?.kind === 'id' && tokens[i + 4]?.value === ')' &&
-          tokens[i + 5]?.value === '->')
+          ['->', ':'].includes(tokens[i + 5]?.value))
       ));
     // A bare bar is not evidence of a callable binding: actor state leases,
     // conditions and unrelated pipe syntax must retain ordinary admission and
@@ -1716,13 +1819,13 @@ export function compile(source) {
       ((tokens[i + 3]?.value === '<' && tokens[i + 4]?.kind === 'id' &&
         tokens[i + 5]?.value === '>' && tokens[i + 6]?.value === '|') ||
        (tokens[i + 3]?.kind === 'id' && tokens[i + 4]?.value === '•')));
-    if (hasVoidLambda || hasConstFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasLeadingResult) {
+    if (hasVoidLambda || hasConstFnc || hasMarkedFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasLeadingResult) {
       // This trusted closed profile has no untrusted, IR, incremental, raw
       // pointer or effect lowering. Refuse these inputs before direct emission.
       rejectSuspension(tokens);
       if(tokens.some(t=>t.kind==='id'&&t.value==='RawPointer'))
         throw new CompileError('raw pointer lowering unavailable in direct lambda profile');
-      return hasConstFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasPlainIntLambda || hasLeadingResult
+      return hasConstFnc || hasMarkedFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasPlainIntLambda || hasLeadingResult
         ? compileIntConstLambdaDirect(tokens)
         : compileVoidLambdaDirect(tokens);
     }
@@ -1735,4 +1838,33 @@ export function compileUntrusted(source) {
 export function check(source) {
   compile(source);
   return true;
+}
+
+// Closed check-only portable v1 pilot. Never infer identity from prose.
+// File identity is a logical leaf supplied by the caller; no host paths.
+export function checkPortableUnresolvedName(source,file) {
+  const failure=(code,phase,message)=>({exitCode:2,record:{schemaVersion:1,code,severity:'error',phase,message,subject:null,primary:null,related:[],fixes:[]}});
+  const unsupported=()=>failure('ATTO-E-CAPABILITY-UNSUPPORTED','capability','Portable diagnostic mapping unavailable in this closed scalar profile.');
+  const ascii=s=>typeof s==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(s);
+  if(typeof file!=='string'||!file.endsWith('.atto')||!ascii(file.slice(0,-5)))return failure('ATTO-E-IO','io','Source input unavailable.');
+  if(typeof source!=='string'||source.startsWith('\uFEFF')||source.includes('\0'))
+    return failure('ATTO-E-IO','io','Source input unavailable.');
+  let t;
+  try {t=checkedSourceTokens(source);} catch {return unsupported();}
+  const fixed=['pub','fnc','main','(',')',':','int','{','return',null,';','}','<eof>'];
+  if(t.length!==fixed.length||fixed.some((v,j)=>v!==null&&t[j].value!==v)||
+    !['id','int'].includes(t[9].kind))return unsupported();
+  try {check(source);return {exitCode:0,record:null};}
+  catch(error) {
+    const tok=t[9],name=tok.value;
+    if(!(error instanceof CompileError)||error.unresolvedName?.kind!=='value'||
+      error.unresolvedName.subject!==name||tok.kind!=='id'||!ascii(name)||
+      !Number.isSafeInteger(tok.offset)||tok.offset<0||
+      source.slice(tok.offset,tok.offset+name.length)!==name)return unsupported();
+    const encoder=new TextEncoder();
+    const startByte=encoder.encode(source.slice(0,tok.offset)).length;
+    return {exitCode:1,record:{schemaVersion:1,code:'ATTO-E-NAME-UNRESOLVED',severity:'error',
+      phase:'resolve',message:"Cannot resolve name '"+name+"'.",subject:name,
+      primary:{file,startByte,endByte:startByte+name.length},related:[],fixes:[]}};
+  }
 }

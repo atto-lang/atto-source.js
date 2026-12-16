@@ -23,7 +23,11 @@ export class ActorGenerationFence {
   capture() {
     if (this.#closed) throw new Error('actor generation fence is closed');
     const lease = new ActorGenerationLease(LEASE_FACTORY_KEY);
-    issuedSet(ISSUED_LEASES, lease, {owner:this, generation:this.#generation});
+    issuedSet(ISSUED_LEASES, lease, {
+      owner:this, generation:this.#generation,
+      current: () => this.#current(lease),
+      tryRun: commit => this.#tryRun(lease, commit)
+    });
     return freeze(lease);
   }
 
@@ -46,15 +50,19 @@ export class ActorGenerationFence {
     return true;
   }
 
-  _current(lease) {
+  _current(lease) { return this.#current(lease); }
+
+  #current(lease) {
     const identity = issuedGet(ISSUED_LEASES, lease);
     return !this.#closed && identity?.owner === this && this.#generation === identity.generation;
   }
 
-  _tryRun(lease, commit) {
+  _tryRun(lease, commit) { return this.#tryRun(lease, commit); }
+
+  #tryRun(lease, commit) {
     if (typeof commit !== 'function')
       throw new TypeError('generation commit must be a function');
-    if (!this._current(lease)) return false;
+    if (!this.#current(lease)) return false;
     if (this.#commitInProgress)
       throw new Error('generation commit must not re-enter its fence');
 
@@ -78,9 +86,12 @@ class ActorGenerationLease {
   }
 
   get generation() { return issuedGet(ISSUED_LEASES, this).generation; }
-  get current() { return issuedGet(ISSUED_LEASES, this).owner._current(this); }
+  get current() { return issuedGet(ISSUED_LEASES, this).current(); }
 
   tryRun(commit) {
-    return issuedGet(ISSUED_LEASES, this).owner._tryRun(this, commit);
+    return issuedGet(ISSUED_LEASES, this).tryRun(commit);
   }
 }
+
+// Genuine frozen leases must not inherit replaceable commit/accessor methods.
+freeze(ActorGenerationLease.prototype);

@@ -3,10 +3,18 @@
 // No user source text or identifiers are interpolated into ESM.
 import {tokenizeCountedProfileSource} from './program-v2.mjs';
 const MAX=(1n<<63n)-1n, MIN=-(1n<<63n);
-const reserved=new Set('pub suspends fnc main int bool val let const Channel Future Array new writech readch select nb await when fair first random default over end return if then fi true false and or'.split(' '));
-const expr=(type,code)=>({type,code});
+const reserved=new Set('pub susp suspends fnc main int bool val let const Channel Future Array new writech readch select nb await when fair first random default over end return if then fi true false and or'.split(' '));
+const expr=(type,code,fold=null,nodes=1)=>({type,code,fold,nodes});
+// Fold only name-free count expressions; preserve intermediate checked overflow.
+function countFold(op,a,b){
+  if(a===null||b===null)return null;
+  const nodes=a.nodes+b.nodes+1;
+  if(a.bad||b.bad||nodes>64)return {nodes,bad:true};
+  const value=op==='+'?a.value+b.value:op==='-'?a.value-b.value:a.value*b.value;
+  return {nodes,value,bad:value<MIN||value>MAX};
+}
 class Parser {
-  constructor(source){this.ts=tokenizeCountedProfileSource(source);this.i=0;this.slots=new Map();this.next=0;this.budget=4096;this.depth=0;this.counted=0;this.activeBatch=null;this.pureCondition=false;}
+  constructor(source){this.ts=tokenizeCountedProfileSource(source);this.i=0;this.slots=new Map();this.next=0;this.budget=4096;this.depth=0;this.depthLimit=64;this.counted=0;this.scalarSelections=0;this.unconsumedScalarExit=false;this.activeBatch=null;this.pureCondition=false;}
   peek(){return this.ts[this.i];}
   fail(msg){const t=this.peek();throw new Error('E_COUNTED_READY_PROFILE: '+msg+' at '+t.line+':'+t.col);}
   eat(v){if(['id','sym'].includes(this.peek().kind)&&this.peek().value===v){this.i++;return true;}return false;}
@@ -21,14 +29,14 @@ class Parser {
     this.fail('unsupported lexical type');}
   check(v,t){if(v.type!==t)this.fail('expected '+t+' expression');return v.code;}
   expression(min=0,projector=null){
-    if(--this.budget<0||++this.depth>64)this.fail('expression budget exceeded');
+    if(--this.budget<0||++this.depth>this.depthLimit)this.fail('expression budget exceeded');
     try{
       let lhs=this.primary(projector);
       const prec={or:1,and:2,'==':3,'!=':3,'<':4,'>':4,'<=':4,'>=':4,'+':5,'-':5,'*':6};
       while(['id','sym'].includes(this.peek().kind)&&Object.hasOwn(prec,this.peek().value)&&prec[this.peek().value]>=min){
         const op=this.peek().value;this.i++;
         const rhs=this.expression(prec[op]+1,projector);
-        if(['+','-','*'].includes(op))lhs=expr('int','_i(('+this.check(lhs,'int')+')'+op+'('+this.check(rhs,'int')+'))');
+        if(['+','-','*'].includes(op))lhs=expr('int','_i(('+this.check(lhs,'int')+')'+op+'('+this.check(rhs,'int')+'))',projector==='@count'?countFold(op,lhs.fold,rhs.fold):null,lhs.nodes+rhs.nodes+1);
         else if(op==='and'||op==='or')lhs=expr('bool','(('+this.check(lhs,'bool')+')'+(op==='and'?'&&':'||')+'('+this.check(rhs,'bool')+'))');
         else lhs=expr('bool','(('+this.check(lhs,'int')+')'+(op==='=='?'===':op==='!='?'!==':op)+'('+this.check(rhs,'int')+'))');
       }
@@ -37,10 +45,15 @@ class Parser {
   }
   primary(projector){
     if(this.eat('(')){const e=this.expression(0,projector);this.need(')');return e;}
-    if(this.eat('-')){if(this.peek().kind==='int'){const raw=this.peek().value;this.i++;const n=-BigInt(raw.replaceAll('_',''));if(n<MIN)this.fail('literal out of range');return expr('int',n+'n');}
-      return expr('int','_i(-('+this.check(this.expression(7,projector),'int')+'))');}
-    if(this.peek().kind==='int')return expr('int',this.literal()+'n');
+    if(this.eat('-')){if(this.peek().kind==='int'){const raw=this.peek().value;this.i++;const n=-BigInt(raw.replaceAll('_',''));if(n<MIN)this.fail('literal out of range');const nodes=n===MIN?1:2;return expr('int',n+'n',{nodes,value:n,bad:false},nodes);}
+      const operand=this.expression(7,projector),nodes=operand.nodes+1;
+      const fold=projector==='@count'&&operand.fold!==null?{nodes,value:operand.fold.bad?0n:-operand.fold.value,bad:operand.fold.bad||nodes>64||operand.fold.value===MIN}:null;
+      return expr('int','_i(-('+this.check(operand,'int')+'))',fold,nodes);}
+    if(this.peek().kind==='int'){const n=this.literal();return expr('int',n+'n',{nodes:1,value:n,bad:false});}
+    if(this.eat('true'))return expr('bool','true');
+    if(this.eat('false'))return expr('bool','false');
     if(projector!==null){const n=this.name();if(projector==='@count')return expr('int',this.get(n,'int').slot);if(n!==projector)this.fail('projection may reference only its binding');return expr('int','_x');}
+    if(this.peek().kind==='id'&&this.peek().value==='select')this.fail('Future-to-value: select produces a Future; use await select for an int value');
     if(this.eat('await')){
       if(this.pureCondition)this.fail('effect in condition');
       // A closed zero-arg scalar lambda may be invoked directly, without
@@ -55,12 +68,11 @@ class Parser {
         if(grouped)this.need(')');
         return expr('int','(()=>'+value+')()');
       }
-      const legacy=this.eat('nb');
+      if(this.eat('nb'))this.fail('retired nb select; use select or await select');
       if(this.eat('select')){
         if(this.activeBatch)this.fail('await outstanding counted batch first');
         return this.selectResult(true);
       }
-      if(legacy)this.fail('nb requires select');
       const name=this.name(),s=this.slots.get(name);
       if(s?.type==='futureArray'&&!s.moved&&this.activeBatch===s.slot){
         s.moved=true;this.activeBatch=null;return expr('array','(await '+s.slot+')');
@@ -83,10 +95,17 @@ class Parser {
   }
   // Bounded caller-snapshotted scalar count; one outstanding tracked batch.
   // No external producer, arbitrary effect, or handle escape.
+  // Scalar grammar cannot recurse into select: one bounded inner scope.
+  countedScalar(binding){
+    const limit=this.depthLimit;
+    this.depthLimit=Math.min(128,this.depth+64);
+    try{return this.expression(0,binding);}finally{this.depthLimit=limit;}
+  }
   countedSelect(direct){
     if(this.activeBatch)this.fail('await outstanding counted batch first');
-    this.need('(');const count=this.check(this.expression(0,'@count'),'int');this.need(')');
-    const literal=/^-?[0-9]+n$/.test(count)?BigInt(count.slice(0,-1)):null;
+    this.need('(');const countExpr=this.countedScalar('@count'),count=this.check(countExpr,'int');this.need(')');
+    if(countExpr.nodes>64||countExpr.fold?.bad)this.fail('SelectCountInvalid: count expression budget or overflow');
+    const literal=countExpr.fold?.value??null;
     if(literal!==null&&(literal<0n||literal>16n))this.fail('SelectCountInvalid');
     const policy=this.eat('fair')?'fair':(this.eat('first'),'first');
     const over=this.eat('over');if(!over)this.need('{');
@@ -98,7 +117,8 @@ class Parser {
       if(kind==='future')futures.add(s);
       this.need(':');this.need('int');const binding=this.name();
       this.need('->');this.need('{');this.need('return');
-      projects.push('(_x)=>'+this.check(this.expression(0,binding),'int'));
+      const projection=this.countedScalar(binding);if(projection.nodes>64)this.fail('counted projection budget');
+      projects.push('(_x)=>'+this.check(projection,'int'));
       this.need(';');this.need('}');cases.push(s.slot);
     }
     if(!cases.length)this.fail('counted select requires at least one arm');
@@ -108,7 +128,7 @@ class Parser {
     // Dynamic counts are conservatively affine; runtime validates the count
     // before materializing the source plan.
     if(literal!==0n)for(const s of futures)s.moved=true;
-    const args=literal===0n?'0n,()=>[[],[]]':count+',()=>[['+cases.join(',')+'],['+projects.join(',')+']]';
+    const args=literal===0n?'0n,()=>[[],[]]':'_count(()=>'+count+'),()=>[['+cases.join(',')+'],['+projects.join(',')+']]';
     const code='_startBatch('+args+','+JSON.stringify(policy)+',_owned,_fence)';
     return direct?expr('array','(await '+code+')'):expr('futureArray',code);
   }
@@ -117,16 +137,39 @@ class Parser {
     if(this.activeBatch)this.fail('await outstanding counted batch first');
     if(this.eat('<')){this.need('int');this.need('>');}
     if(this.peek().value==='(')return this.countedSelect(direct);
-    const code=this.defaultFuture();
-    return direct?expr('int','_awaitReady('+code+')'):expr('future',code);
+    const value=this.defaultValue();
+    this.scalarSelections++;
+    // Direct ready selection has no escaping Future or externally visible registration.
+    return direct?expr('int','_i('+value+')'):expr('future','_ready(()=>'+value+')');
   }
-  defaultFuture(){
+  defaultValue(){
     const over=this.eat('over');if(!over)this.need('{');
-    this.need('default');this.need(':');this.need('->');this.need('{');this.need('return');
-    // Constant-only: no user calls or capture, no actor/scheduling claim.
-    const value=this.check(this.expression(0,'$no_binding'),'int');
-    this.need(';');this.need('}');this.need(over?'end':'}');
-    return '_ready(()=>'+value+')';
+    this.need('default');this.need(':');this.need('->');
+    const block=this.eat('{');if(block)this.need('return');
+    // Closed scalar only: no user calls, capture, ownership, or suspension.
+    const result=this.expression(0,'$no_binding');
+    if(result.type!=='int')this.fail('incompatible-arm-result: expected int expression');
+    const value=result.code;
+    if(block){this.need(';');this.need('}');}
+    this.need(over?'end':'}');
+    return value;
+  }
+  // A closed directly awaited void default has no externally visible
+  // Future, registration or result slot. Keep checked effects in order.
+  readyVoidStatement(){
+    if(this.activeBatch)this.fail('await outstanding counted batch first');
+    this.need('await');this.need('select');this.need('<');this.need('void');this.need('>');
+    const over=this.eat('over');if(!over)this.need('{');
+    this.need('default');this.need(':');this.need('->');this.need('{');
+    const effects=[];
+    while(!this.eat('}')){
+      if(effects.length>=64)this.fail('void selection effect quota exceeded');
+      const value=this.expression(0,'$no_binding');
+      effects.push(this.check(value,'int')+';');
+      this.need(';');
+    }
+    this.need(over?'end':'}');this.need(';');this.scalarSelections++;
+    return '{'+effects.join('')+'}';
   }
   binding(mutable=false){
     let type=this.type();const n=this.name();if(this.slots.has(n)||this.next>=128)this.fail('duplicate or excessive lexical binding');
@@ -135,7 +178,7 @@ class Parser {
     if(type==='channel'){if(this.activeBatch)this.fail('await outstanding counted batch first');this.need('Channel');this.need('.');this.need('new');this.need('<');this.need('int');this.need('>');this.need('(');
       const cap=this.small(64);if(cap===0)this.fail('zero channel capacity');this.need(')');code='new _Channel('+cap+')';}
     else if(type==='future'||type==='futureArray'||type==='inferFuture'){
-      this.eat('nb');this.need('select');const selected=this.selectResult(false);
+      if(this.eat('nb'))this.fail('retired nb select; use select or await select');this.need('select');const selected=this.selectResult(false);
       if(type==='inferFuture')type=selected.type;
       code=this.check(selected,type);
     }
@@ -145,13 +188,19 @@ class Parser {
     return (mutable?'let ':'const ')+slot+'='+code+';';
   }
   parse(){
-    this.eat('pub');this.need('suspends');this.need('fnc');this.need('main');this.need('(');this.need(')');this.need(':');this.need('int');this.need('{');
+    this.eat('pub');if(!this.eat('susp'))this.need('suspends');this.need('fnc');this.need('main');this.need('(');this.need(')');this.need(':');this.need('int');this.need('{');
     const stmts=[];
     while(this.peek().value!=='return'){
       if(stmts.length>=256)this.fail('statement quota exceeded');
       // Canonical immutable const and compatibility val share the same typed slot.
       if(this.eat('const')||this.eat('val'))stmts.push(this.binding());
       else if(this.eat('let'))stmts.push(this.binding(true));
+      else if(this.peek().value==='await'&&this.ts[this.i+1]?.value==='select'&&this.ts[this.i+2]?.value==='<'&&this.ts[this.i+3]?.value==='void'){
+        stmts.push(this.readyVoidStatement());
+      }
+      else if(this.peek().value==='await'&&this.ts[this.i+1]?.value==='select'){
+        const value=this.check(this.expression(),'int');this.need(';');stmts.push(value+';');
+      }
       else if(this.eat('writech')){
         if(this.activeBatch)this.fail('await outstanding counted batch before channel access');
         const s=this.get(this.name(),'channel');this.need(',');const v=this.check(this.expression(),'int');this.need(';');stmts.push('_write('+s.slot+','+v+');');
@@ -162,16 +211,21 @@ class Parser {
         // Conditional return cannot consume a Future on only one exit and
         // then reuse it on the fallthrough. The return path is terminal.
         const saved=new Map([...this.slots].map(([n,s])=>[n,{...s}]));
-        const value=this.check(this.expression(),'int');this.need(';');this.need('fi');this.slots=saved;
+        const value=this.check(this.expression(),'int');this.need(';');this.need('fi');
+        if([...this.slots.values()].some(s=>s.type==='future'&&!s.moved))this.unconsumedScalarExit=true;
+        this.slots=saved;
         stmts.push('if('+condition+')return '+value+';');
       }else if(this.peek().kind==='id'&&this.ts[this.i+1]?.value==='='){
         const s=this.get(this.name(),'int');if(!s.mutable)this.fail('cannot assign immutable binding');
         this.need('=');const value=this.check(this.expression(),'int');this.need(';');stmts.push(s.slot+'='+value+';');
-      }else this.fail('unsupported statement in ready-only profile');
+      }else if(this.peek().kind==='id'&&this.peek().value==='select')this.fail('unused-select-future: await or store the select Future');
+      else this.fail('unsupported statement in ready-only profile');
     }
     this.need('return');stmts.push('return '+this.check(this.expression(),'int')+';');this.need(';');this.need('}');
     if(this.activeBatch)this.fail('outstanding counted batch must be awaited');
-    if(this.peek().kind!=='eof'||this.counted===0)this.fail('requires one closed-world counted guest main');
+    if(this.peek().kind!=='eof'||this.counted+this.scalarSelections===0)this.fail('requires one closed-world ready select guest main');
+    if(this.counted===0&&(this.unconsumedScalarExit||[...this.slots.values()].some(s=>s.type==='future'&&!s.moved)))
+      this.fail('scalar selection Future must be consumed on every successful exit');
     return stmts.join('\n');
   }
 }
@@ -185,6 +239,7 @@ function _read(c){const r=c.tryRead();if(!r.ok)throw new Error('E_READY_ONLY: ch
 function _at(a,i){if(i<0||i>=a.length)throw new RangeError('E_ARRAY_BOUNDS');return _i(a[i]);}
 function _ready(project){const f=new _Future();try{f.resolve(_i(project()));}catch(e){f.fail(e);}return f;}
 function _awaitReady(f){const s=f.subscribeReady(()=>{});try{const c=f.createResultCell();if(!f.tryCommit(s,c))throw new Error('E_READY_ONLY: Future would suspend');if(c.status!=='value')throw c.error??new Error('Future failed');return _i(c.value);}finally{s.close();}}
+function _count(evaluate){try{return evaluate();}catch(e){if(e instanceof RangeError&&e.message==='E_I64_OVERFLOW')throw new RangeError('SelectCountInvalid',{cause:e});throw e;}}
 function _startBatch(count,plan,policy,owned,fence){
   if(typeof count!=='bigint'||count<0n||count>16n)throw new RangeError('SelectCountInvalid');
   const n=Number(count),[s,p]=n===0?[[],[]]:plan();
