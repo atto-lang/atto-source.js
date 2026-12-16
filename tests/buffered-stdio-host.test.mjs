@@ -128,3 +128,65 @@ test('retired generation cannot consume a recycled quota slot or commit a new wr
  assert.equal((await q.quiescence).ok,true);
  assert.deepEqual(out,['OK']);
 });
+
+test('sealed stdout drain does not gate stderr and abort never becomes successful', {timeout:5000}, async()=>{
+ const modules=[await import('../src/buffered-stdio-host.mjs')];
+ for(const {BufferedStdioHost:Host} of modules) for(const abort of [false,true]){
+  const entered=gate(), release=gate(), stdout=[], stderr=[];
+  const out=new Host(async value=>{entered.open();await release.promise;stdout.push(value);},1,4,1,4);
+  const err=new Host(async value=>{stderr.push(value);},1,4,1,4);
+  try {
+   const record=out.admit('😀');
+   assert.equal((await record.admitted).ok,true);await entered.promise;
+   const pending=out.admit('x');
+   const closed=out.seal();
+   assert.equal((await pending.admitted).code,'CLOSED');
+   let settled=false;closed.then(()=>{settled=true;});
+   const peer=err.admit('ok\n');
+   assert.equal((await peer.delivered).ok,true);
+   assert.equal((await err.seal()).ok,true);
+   assert.deepEqual(stderr,['ok\n']);assert.equal(settled,false);
+   assert.equal(out.accounting.acceptedBytes,4);
+   if(abort){assert.equal(out.abort(),true);assert.equal((await closed).code,'ABORTED');assert.equal((await record.delivered).code,'ABORTED');}
+   release.open();await (out.quiescence??out.physicallyDrained);
+   assert.equal((await closed).ok,!abort);assert.equal((await record.delivered).ok,!abort);
+   assert.deepEqual(stdout,['😀']);assert.equal(out.accounting.acceptedBytes,0);
+   assert.equal(out.abort(),false);
+  } finally {release.open();out.abort();err.abort();}
+ }
+});
+
+test('three independent output hosts: stalled metadata cannot gate peers or falsify drain', {timeout:5000}, async()=>{
+ for(const modulePath of ["../src/buffered-stdio-host.mjs"]){
+  const {BufferedStdioHost:Host}=await import(modulePath);
+  for(const abort of [false,true]){
+   const entered=gate(),release=gate(),stdout=[],stderr=[],metadata=[];
+   const out=new Host(async s=>stdout.push(s),2,16,2,16);
+   const err=new Host(async s=>stderr.push(s),2,16,2,16);
+   const meta=new Host(async s=>{entered.open();await release.promise;metadata.push(s);},1,4,2,8);
+   try {
+    const a=meta.admit('😀');assert.deepEqual(await a.admitted,{ok:true});await entered.promise;
+    const dropped=meta.admit('X'),b=meta.admit('é');
+    assert.equal(dropped.cancel(),true);assert.equal((await dropped.admitted).code,'CANCELLED');
+    assert.equal(a.cancel(),false);
+    assert.deepEqual(meta.accounting,{acceptedRecords:1,acceptedBytes:4,pendingRecords:1,pendingBytes:2});
+    const peer=[out.admit('o1'),err.admit('e1'),out.admit('o2'),err.admit('e2')];
+    for(const p of peer)assert.deepEqual(await p.delivered,{ok:true});
+    assert.deepEqual(await out.seal(),{ok:true});assert.deepEqual(await err.seal(),{ok:true});
+    assert.deepEqual(stdout,['o1','o2']);assert.deepEqual(stderr,['e1','e2']);assert.deepEqual(metadata,[]);
+    if(abort){
+     const closed=meta.seal();assert.equal((await b.admitted).code,'CLOSED');
+     assert.equal(meta.abort(),true);assert.equal((await closed).code,'ABORTED');
+     assert.equal((await a.delivered).code,'ABORTED');assert.equal(meta.accounting.acceptedBytes,4);
+     release.open();await meta.quiescence;
+     assert.equal((await meta.seal()).code,'ABORTED');assert.deepEqual(metadata,['😀']);
+    }else{
+     release.open();assert.deepEqual(await a.delivered,{ok:true});assert.deepEqual(await b.delivered,{ok:true});
+     assert.deepEqual(await meta.seal(),{ok:true});await meta.quiescence;assert.deepEqual(metadata,['😀','é']);
+    }
+    assert.deepEqual(meta.accounting,{acceptedRecords:0,acceptedBytes:0,pendingRecords:0,pendingBytes:0});
+    assert.deepEqual(stdout,['o1','o2']);assert.deepEqual(stderr,['e1','e2']);
+   } finally {release.open();out.abort();err.abort();meta.abort();}
+  }
+ }
+});
