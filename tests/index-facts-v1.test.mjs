@@ -189,7 +189,7 @@ test('retained immutable source locals: exact binding, read/write and return lin
   assert.equal(compileAttoScalarV1(code),ordinary);
   assert.deepEqual(JSON.parse(indexCallGraphV1(code,'logical')).direct_calls,[]);
 });
-test('unsupported mutable or nested local initializer does not publish prefix',()=>{
+test('unsupported nested local initializer does not publish prefix',()=>{
   const code='fnc f(int x):int{return x;} fnc main():int{val int x=1;val int y=f(f(x));return y;}';
   const rows=indexFactsV1(code,'logical').trim().split('\n').map(JSON.parse);
   assert.ok(rows.find(r=>r.kind==='function'&&r.id==='main/0').gaps.includes('body-not-exported'));
@@ -202,10 +202,10 @@ test('independent bounded lexical-slot model is mandatory',()=>{
   assert.equal(run.status,0,run.stderr);
   assert.deepEqual(JSON.parse(run.stdout),{worlds:140608,accepted:21840,denied:118768,metadataDenials:7,duplicateReads:10488});
 });
-test('inferred immutable locals, call results, and unsupported mutable profile',()=>{
+test('inferred immutable locals, call results, and checked mutable declarations',()=>{
   const cases=[
     ['fnc main():int { val x = 3; return x; }',true],
-    ['fnc main():int { let int x = 3; return x; }',false],
+    ['fnc main():int { let int x = 3; return x; }',true],
     ['fnc helper(int z):int{return z+1;} fnc main():int{val int x=3;val int y=helper(x);return y;}',true]
   ];
   for(const [code,accepted] of cases){
@@ -230,4 +230,55 @@ test('body sidecar refuses unproven argument ordering metadata atomically',async
     const body={kind:'call',target:0,args,...metadata};
     assert.equal(projectBody({...functions[1],body},functions),null);
   }
+});
+
+test('checked scalar mutable local versions retain source binding identity',()=>{
+  const fixtures=[
+    ['fnc main(): int { let int x = 10; set x = x + x; return x; }',
+     [['x',true]], [['x','write'],['x','read'],['x','read'],['x','write'],['x','read']],
+     [['x','x','DERIVED_FROM'],['return','x','COPIED_FROM']]],
+    ['fnc main(): int { let int x = 10; val int y = x; set x = y; return x; }',
+     [['x',true],['y',false]], [['x','write'],['x','read'],['y','write'],['y','read'],['x','write'],['x','read']],
+     [['y','x','COPIED_FROM'],['x','y','COPIED_FROM'],['return','x','COPIED_FROM']]],
+    ['fnc main(): int { let int x = 10; set x = x + 1; set x = x + x; return x; }',
+     [['x',true]], [['x','write'],['x','read'],['x','write'],['x','read'],['x','read'],['x','write'],['x','read']],
+     [['x','x','DERIVED_FROM'],['x','x','DERIVED_FROM'],['return','x','COPIED_FROM']]]
+  ];
+  const key=n=>n==='return'?'main/0#return':'main/0#'+n+'@0';
+  for(const [source,bindings,refs,flows] of fixtures){
+    const before=compileAttoScalarV1(source);
+    const rows=indexFactsV1(source,'src/mutable.atto').trim().split('\n').map(JSON.parse);
+    assert.equal(rows[0].source_sha256,createHash('sha256').update(source).digest('hex'));
+    const body=rows.filter(r=>r.fn==='main/0');
+    assert.deepEqual(body.filter(r=>r.kind==='binding').map(r=>[r.id,r.name,r.mutable,r.role,r.param_index]),bindings.map(([n,m])=>[key(n),n,m,'local',null]));
+    assert.deepEqual(body.filter(r=>r.kind==='ref').map(r=>[r.binding,r.access]),refs.map(([n,a])=>[key(n),a]));
+    assert.deepEqual(body.filter(r=>r.kind==='flow').map(r=>[r.dst,r.src,r.rel]),flows.map(([d,s,r])=>[key(d),key(s),r]));
+    assert.equal(compileAttoScalarV1(source),before);
+    assert.deepEqual(indexFactsV1(source,'src/mutable.atto').trim().split('\n').map(JSON.parse),rows);
+  }
+});
+test('mutable provenance fails closed for stale slots and unsupported expressions',async()=>{
+  const {projectBody}=await import('../src/index-scalar-body-v1.mjs');
+  const cap=slot=>({kind:'capture',slot});
+  const lit={kind:'int',value:'1'};
+  const local=(slot,init,body)=>({kind:'local',slot,init,body});
+  const fn=body=>({name:'main',params:[],body});
+  const metadata=new Map([[1,{name:'x',mutable:true}],[2,{name:'x',mutable:true,previousSlot:1}],[3,{name:'x',mutable:true,previousSlot:1}]]);
+  const valid=local(1,lit,local(2,cap(1),cap(2)));
+  assert.ok(projectBody(fn(valid),[],metadata));
+  for(const body of [
+    local(1,lit,local(2,cap(1),cap(1))),
+    local(1,lit,local(2,cap(1),local(3,cap(2),cap(3)))),
+    local(1,lit,local(2,cap(2),cap(2))),
+    local(1,lit,local(2,{kind:'if'},cap(2))),
+    local(1,lit,local(2,cap(1),local(1,lit,cap(1))))
+  ])assert.equal(projectBody(fn(body),[],metadata),null);
+  assert.equal(projectBody(fn(valid),[],new Map([[1,{name:'x',mutable:false}],[2,{name:'x',mutable:true,previousSlot:1}]])),null);
+});
+
+test('bounded mutable-local projector correspondence is mandatory',()=>{
+  const path=fileURLToPath(new URL('./index-mutable-body-model.mjs',import.meta.url));
+  const run=spawnSync(process.execPath,[path],{encoding:'utf8',timeout:60000});
+  assert.equal(run.status,0,run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout),{worlds:4681,rows:95796,negative:54168});
 });

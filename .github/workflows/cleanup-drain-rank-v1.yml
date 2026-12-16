@@ -1,0 +1,35 @@
+name: Abstract two-frame cleanup drain rank
+on:
+  push:
+    paths: ['verification/formal/cleanup-drain-rank-v1.smt2', '.github/workflows/cleanup-drain-rank-v1.yml']
+  pull_request:
+    paths: ['verification/formal/cleanup-drain-rank-v1.smt2', '.github/workflows/cleanup-drain-rank-v1.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+      - name: Verify exact abstract proof and positive controls
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git hash-object verification/formal/cleanup-drain-rank-v1.smt2)" = deb24e96c446977562596643df38fc28bc2611b0
+          timeout 60s z3 -smt2 verification/formal/cleanup-drain-rank-v1.smt2 > "$RUNNER_TEMP/cleanup-rank.out" 2> "$RUNNER_TEMP/cleanup-rank.err"
+          test ! -s "$RUNNER_TEMP/cleanup-rank.err"
+          { for i in {1..12}; do echo unsat; done; for i in {1..3}; do echo sat; done; } > "$RUNNER_TEMP/cleanup-rank.expected"
+          diff -u "$RUNNER_TEMP/cleanup-rank.expected" "$RUNNER_TEMP/cleanup-rank.out"
+          cat "$RUNNER_TEMP/cleanup-rank.out"
+          git diff --exit-code HEAD --

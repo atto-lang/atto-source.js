@@ -479,7 +479,7 @@ test('terminal callable arithmetic checks every intermediate and rejects unsuppo
       assert.throws(()=>mod.main(),/E_OVERFLOW/,terminal);
     }
     for(const terminal of ['f(1)+other(2)','f(1)+f(true)','f(1)+f()',
-      'f(1)+f(f(2))','f(1)+f','f(1)+f(2)/f(3)','f(1)+f(2)+outside'])
+      'f(1)+f(other(2))','f(1)+f','f(1)+f(2)/f(3)','f(1)+f(2)+outside'])
       assert.throws(()=>compile(source(head,terminal)), /error:/,terminal);
   }
   assert.throws(()=>compile(source('<int> |x| -> 42','f(1)+f(true)')), {code:'E_TYPE'});
@@ -522,5 +522,51 @@ test('leading scalar body distinguishes binary operators from signed operands', 
     const source = 'pub fnc main(): int { const f = '+prefix+' |int x| -> x * -1; return f(-9223372036854775808); }';
     const mod = await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compile(source)));
     assert.throws(()=>mod.main(), /E_OVERFLOW/);
+  }
+});
+
+test('explicitly typed leading scalar closures admit bounded nested direct calls', async () => {
+  const source = (prefix, head, call) => 'pub fnc main():int { const offset = 2; const f = '+prefix+' '+head+'; return '+call+'; }';
+  for (const prefix of ['<int>', 'int •']) {
+    for (const [head,call,want] of [
+      ['|int x| -> x+offset','f(f(38))',42n],
+      ['|int x| -> x+offset','f(f(18))+f(18)',42n],
+      ['|int x| -> x+offset','f(f(10)+f(26))',42n],
+      ['|int x,int y| -> x-y','f(f(50,3),5)',42n],
+      ['|int x| -> x+offset','f(f(f(36)))',42n],
+      ['|int x| -> x+offset',Array(8).fill('f(f(0))').join('+'),32n]
+    ]) {
+      const input=source(prefix,head,call);
+      assert.equal(await guest(input),want,input);
+      assert.equal(await guest(input),want,input);
+    }
+    for (const call of ['f(f(9223372036854775807))','f(f(9223372036854775805))']) {
+      const code=compile(source(prefix,'|int x| -> x+offset',call));
+      const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(code));
+      assert.throws(()=>mod.main(),/E_OVERFLOW/);
+    }
+    for (const [head,call] of [
+      ['|x| -> x+offset','f(f(38))'],
+      ['|int x| -> x+offset','f(f(true))'],
+      ['|int x| -> x+offset','f(f())'],
+      ['|int x| -> x+offset','f(other(40))']
+    ]) assert.throws(()=>compile(source(prefix,head,call)),/error:/);
+    for (const call of ['f('.repeat(17)+'0'+')'.repeat(17),Array(9).fill('f(f(0))').join('+')])
+      assert.throws(()=>compile(source(prefix,'|int x| -> x+offset',call)),{code:'E_UNSUPPORTED'});
+  }
+});
+
+test('scalar closure helper is module-scoped, not constructed per guest entry', async () => {
+  for (const prefix of ['<int>', 'int •']) {
+    const source='pub fnc main():int { const offset = 2; const f = '+prefix+' |int x| -> x+offset; return f(f(19))+f(17+1); }';
+    const code=compile(source);
+    const entry=code.indexOf('export function main(){');
+    assert.equal(entry>0,true);
+    assert.equal(code.indexOf('function _lambda(')<entry,true);
+    assert.equal(code.indexOf('function _checked(')<entry,true);
+    assert.equal(code.slice(entry).includes('function _lambda('),false);
+    assert.equal(code.slice(entry).includes('function _checked('),false);
+    assert.equal(await guest(source),43n);
+    assert.equal(await guest(source),43n);
   }
 });
