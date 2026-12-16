@@ -1,5 +1,5 @@
 // Lexical separator admission only: no ownership or exceptional lowering.
-const WORDS = new Set(['trap','throw','raise','panic','copy','take','move','borrow','share','pin','drop','pipe','rpipe','stop','expand']);
+const WORDS = new Set(['trap','throw','raise','panic','copy','take','move','borrow','share','mut','pin','drop','pipe','rpipe','stop','expand']);
 export function missingBangKeywordSeparator(word, tail) {
   if (!WORDS.has(word) || tail[0] !== '!' || tail[1] === '=' ||
       /^!eq(?![\p{L}\p{N}_])/u.test(tail)) return false;

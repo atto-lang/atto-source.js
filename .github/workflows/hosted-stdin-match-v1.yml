@@ -1,0 +1,16 @@
+name: Hosted checked stdin match
+on:
+  pull_request:
+    paths: ['src/**','verification/hosted-stdin-match-v1.mjs','.github/workflows/hosted-stdin-match-v1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: timeout 60 node verification/hosted-stdin-match-v1.mjs

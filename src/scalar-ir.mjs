@@ -12,6 +12,13 @@ export class ScalarIRError extends Error {
     this.name = 'ScalarIRError';
   }
 }
+// Typed resolver fact, not an inference from the diagnostic message.
+export class UnresolvedScalarName extends ScalarIRError {
+  constructor(subject, kind) {
+    super('unresolved identifier ' + subject);
+    this.fact = Object.freeze({subject,kind});
+  }
+}
 const fail = message => { throw new ScalarIRError(message); };
 const decimal = /^(?:0|[1-9][0-9]*|-[1-9][0-9]*)$/;
 const MAX_FN = 512;
@@ -81,7 +88,7 @@ export function createScalarIR(parsedFunctions) {
       case 'int': return {kind: 'int', value: String(expr.n)};
       case 'var': {
         const i = params.indexOf(expr.name);
-        if (i < 0) fail('unresolved identifier ' + expr.name);
+        if (i < 0) throw new UnresolvedScalarName(expr.name, 'value');
         return {kind: 'param', index: i};
       }
       case 'neg': return {kind: 'neg', inner: convert(expr.inner, params, depth + 1)};
@@ -96,9 +103,32 @@ export function createScalarIR(parsedFunctions) {
           second:convert(expr.second,params,depth+1)};
       case 'call': {
         const target = slots.get(expr.name);
-        if (target === undefined) fail('unresolved identifier ' + expr.name);
-        if (expr.args.length !== parsedFunctions[target].params.length) fail('arity mismatch for ' + expr.name);
-        return {kind: 'call', target, args: expr.args.map(e => convert(e, params, depth + 1))};
+        if (target === undefined) throw new UnresolvedScalarName(expr.name, 'call');
+        const formals = parsedFunctions[target].params;
+        if (expr.args.length !== formals.length) fail('arity mismatch for ' + expr.name);
+        if (!expr.args.some(e => e.kind === 'namedArg'))
+          return {kind: 'call', target, args: expr.args.map(e => convert(e, params, depth + 1))};
+        const bound = new Array(formals.length), used = new Set(), plan = [];
+        let named = false;
+        for (const [i, actual] of expr.args.entries()) {
+          let slot = i, value = actual;
+          if (actual.kind === 'namedArg') {
+            named = true;
+            slot = formals.indexOf(actual.name);
+            if (slot < 0) fail('E_NAMED_ARG: unknown named argument ' + actual.name);
+            value = actual.value;
+          } else if (named) fail('E_NAMED_ARG: positional argument after named argument');
+          if (used.has(slot)) fail('E_NAMED_ARG: duplicate argument binding');
+          used.add(slot);
+          plan.push({slot, value});
+        }
+        // Until IR has explicit ordered temporaries, only closed i64
+        // literals may be permuted. Reject calls, reads and arithmetic
+        // in reordered plans rather than changing metering or effects.
+        if (plan.some((p,i)=>p.slot!==i) && plan.some(p=>p.value.kind!=='int'))
+          fail('E_EFFECT_ORDER: reordered named arguments require scalar literals');
+        for (const p of plan) bound[p.slot] = convert(p.value, params, depth + 1);
+        return {kind: 'call', target, args: bound};
       }
       default: fail('unsupported expression');
     }
