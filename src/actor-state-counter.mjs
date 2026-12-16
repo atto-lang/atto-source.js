@@ -36,7 +36,13 @@ export function compile_actor_state_counter(tokens, fail) {
     if (binder && name !== binder) fail('E_STATE_BORROW');
     return name;
   };
-  expect('define'); expect('actor'); const actor = ident(); expect('as');
+  expect('define');
+  // This closed synchronous profile already executes exactly one turn at a
+  // time. An explicit serial marker does not widen its runtime capabilities.
+  take('serial');
+  expect('actor'); const actor = ident();
+  if (take('receives')) expect('int');
+  expect('as');
   let field = null;
   let hasInitializer = false;
   let initial = 0n;
@@ -62,6 +68,9 @@ export function compile_actor_state_counter(tokens, fail) {
     expect(')'); expect(';'); expect('}');
   }
 
+  // Both inline spellings denote the same runtime-only ingress. Do not
+  // accept pub/external visibility or expose a callable receiver on the ref.
+  take('mtd');
   expect('receive'); expect('('); expect('ActorMail'); expect('<'); expect('int'); expect('>');
   const mail = ident(); expect(')'); expect(':'); expect('void');
   expect('using'); expect('state'); expect('.'); expect('read'); expect(',');

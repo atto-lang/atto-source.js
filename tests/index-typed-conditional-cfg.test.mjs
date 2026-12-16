@@ -31,3 +31,32 @@ test('nested conditional receipts preserve lazy typed join and actual guest',asy
   assert.equal((await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(lazy)))).main(),42n);
   console.log('JS_TYPED_CFG_BRANCH_PASS cases=16 lazy=1');
 });
+
+test('canonical prefix conditional shares checked lazy ternary semantics',async()=>{
+  for(const flag of [true,false]){
+    const source='fnc pick(bool enabled,int a,int b):int{return if enabled then a else b fi;} pub fnc main():int{return pick('+flag+',42,7);}';
+    const alternate=source.replace('if enabled then a else b fi','enabled ? a : b');
+    const guest=compileProgramV2(source);
+    assert.equal(guest,compileProgramV2(alternate));
+    assert.equal((await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(guest))).main(),flag?42n:7n);
+    const raw=indexCfgV1(source,'src/branch.atto');
+    assert.equal(raw,indexCfgV1(source,'src/branch.atto'));
+    const cfg=JSON.parse(raw),pick=cfg.functions.find(f=>f.name==='pick');
+    assert.ok(pick.blocks.some(b=>b.term.op==='branch'));
+    assert.ok(pick.blocks.some(b=>b.params.length>0));
+  }
+  const nested='pub fnc main():int{return if true then (if false then 1 else 42 fi) else 9 fi;}';
+  assert.equal((await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(nested)))).main(),42n);
+  const lazy='pub fnc main():int{return if true then 42 else 42/0 fi;}';
+  assert.equal((await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(lazy)))).main(),42n);
+  for(const src of [
+    'fnc main():int{return if true then 42 else 7;}',
+    'fnc main():int{return if true then 42 fi;}',
+    'fnc main():int{return if 1 then 42 else 7 fi;}',
+    'fnc main():int{return if true then 42 else false fi;}',
+    'fnc main():int{return if true then 42 else missing fi;}'
+  ]) {
+    assert.throws(()=>compileProgramV2(src),undefined,src);
+    assert.throws(()=>indexCfgV1(src,'src/invalid.atto'),undefined,src);
+  }
+});

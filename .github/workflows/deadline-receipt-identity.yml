@@ -1,0 +1,35 @@
+name: Pointwise receipt identity and slot noninterference
+on:
+  push:
+    paths: ['formal/DeadlineReceiptIdentity.smt2', '.github/workflows/deadline-receipt-identity.yml', 'verification/deadline_lease_proof_mutations.rs']
+  pull_request:
+    paths: ['formal/DeadlineReceiptIdentity.smt2', '.github/workflows/deadline-receipt-identity.yml', 'verification/deadline_lease_proof_mutations.rs']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install Z3
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Check induction and actual mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/DeadlineReceiptIdentity.smt2)" = d2cede94ddab270c828a6a6b58530a7a79c1cf7c
+          z3 --version
+          rustc --edition=2021 -D warnings --test verification/deadline_lease_proof_mutations.rs -o "$RUNNER_TEMP/deadline-proof-tests"
+          "$RUNNER_TEMP/deadline-proof-tests"
+          rustc --edition=2021 -D warnings verification/deadline_lease_proof_mutations.rs -o "$RUNNER_TEMP/deadline-proof"
+          "$RUNNER_TEMP/deadline-proof" identity
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
