@@ -15,7 +15,8 @@ test('conditional receivers compose and execute real ESM guests',async()=>{
     '42 |> if > 10 then 30 else 20 fi',
     '42 |> eq 42 |> ? 30 : 20'
   ]) assert.equal((await load(expr)).main(),30n,expr);
-  assert.equal((await load('42 |> await |> if > 10 then 30 else 20 fi |> increment |> > 30 |> ? 100 : 200')).main(),100n);
+  assert.equal((await load('42 |> if > 10 then 30 else 20 fi |> increment |> > 30 |> ? 100 : 200')).main(),100n);
+  assert.throws(()=>compileProgramV2(program('42 |> await |> if > 10 then 30 else 20 fi |> increment |> > 30 |> ? 100 : 200')),/E_SUSPEND:/);
   assert.equal((await load('true |> ? 30 : 20 |> increment')).main(),31n);
   assert.equal((await load('false |> ? 30 : 20 |> increment')).main(),21n);
 });

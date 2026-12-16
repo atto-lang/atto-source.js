@@ -1,9 +1,9 @@
 name: Inductive exclusive lease safety
 on:
   push:
-    paths: ['formal/ExclusiveLeaseTaskInduction.smt2', '.github/workflows/exclusive-lease-task-induction.yml']
+    paths: ['formal/ExclusiveLeaseTaskInduction.smt2', '.github/workflows/exclusive-lease-task-induction.yml', 'verification/deadline_lease_proof_mutations.rs']
   pull_request:
-    paths: ['formal/ExclusiveLeaseTaskInduction.smt2', '.github/workflows/exclusive-lease-task-induction.yml']
+    paths: ['formal/ExclusiveLeaseTaskInduction.smt2', '.github/workflows/exclusive-lease-task-induction.yml', 'verification/deadline_lease_proof_mutations.rs']
 permissions:
   contents: read
 jobs:
@@ -29,23 +29,8 @@ jobs:
           test "$(git hash-object formal/ExclusiveLeaseTaskInduction.smt2)" = 818dec947dc8eaf9573f938a93345aa46cb55f20
           timeout 60s z3 -smt2 formal/ExclusiveLeaseTaskInduction.smt2 2> "$RUNNER_TEMP/proof.stderr" | tee "$RUNNER_TEMP/proof.out"
           test ! -s "$RUNNER_TEMP/proof.stderr"
-          python3 - <<'PY'
-          from pathlib import Path
-          import os
-          labels = [
-              "init UNSAT", "preservation UNSAT", "epoch monotonic UNSAT",
-              "acquire increments UNSAT", "release before physical exit UNSAT",
-              "stale token release UNSAT", "foreign release UNSAT",
-              "done without settlement UNSAT", "arbitrary scale acquire SAT",
-              "authenticated release SAT", "settled done SAT",
-              "mutant early release SAT", "mutant missing receipt SAT",
-              "mutant stale ticket SAT", "mutant epoch reuse SAT",
-              "mutant done with lease SAT",
-          ]
-          expected = [line for label in labels for line in (label, label.split()[-1].lower())]
-          actual = (Path(os.environ["RUNNER_TEMP"]) / "proof.out").read_text().splitlines()
-          if actual != expected:
-              raise SystemExit("unexpected solver transcript: " + repr(actual))
-          print("EXCLUSIVE_LEASE_INDUCTION_PASS 8 UNSAT 8 SAT")
-          PY
+          rustc --edition=2021 -D warnings --test verification/deadline_lease_proof_mutations.rs -o "$RUNNER_TEMP/deadline-proof-tests"
+          "$RUNNER_TEMP/deadline-proof-tests"
+          rustc --edition=2021 -D warnings verification/deadline_lease_proof_mutations.rs -o "$RUNNER_TEMP/deadline-proof"
+          "$RUNNER_TEMP/deadline-proof" lease "$RUNNER_TEMP/proof.out"
           git diff --exit-code HEAD --

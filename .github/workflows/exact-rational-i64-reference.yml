@@ -1,0 +1,32 @@
+name: Exact rational JS reference (HOST_REFERENCE_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/exact-rational-i64-reference.mjs'
+      - '.github/workflows/exact-rational-i64-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require source-local head
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Replay exact reference and controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/exact-rational-i64-reference.mjs)" = c350eba1d149f46b80f8b2a46f593c6075c9a8c4
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node --version
+          node verification/exact-rational-i64-reference.mjs
+          git diff --exit-code HEAD --
