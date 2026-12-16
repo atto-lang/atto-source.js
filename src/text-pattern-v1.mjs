@@ -249,22 +249,31 @@ function run(prog, slotCount, input, startPos, anchored, requireEnd = false) {
   let gen = 0;
   const mark = new Int32Array(prog.length).fill(-1);
   function add(list, pc, caps, pos) {
-    // Iterative-safe recursion depth is bounded by program size.
-    if (mark[pc] === gen) return;
-    mark[pc] = gen;
-    const ins = prog[pc];
-    switch (ins.op) {
-      case 'jmp': add(list, ins.to, caps, pos); return;
-      case 'split': add(list, ins.x, caps, pos); add(list, ins.y, caps, pos); return;
-      case 'save': {
-        const next = caps.slice();
-        next[ins.slot] = pos;
-        add(list, pc + 1, next, pos);
-        return;
+    // Explicit DFS avoids host recursion while preserving x-before-y priority.
+    const pending = [{ pc, caps }];
+    while (pending.length) {
+      const t = pending.pop();
+      if (mark[t.pc] === gen) continue;
+      mark[t.pc] = gen;
+      const ins = prog[t.pc];
+      switch (ins.op) {
+        case 'jmp': pending.push({ pc: ins.to, caps: t.caps }); break;
+        case 'split':
+          pending.push({ pc: ins.y, caps: t.caps }, { pc: ins.x, caps: t.caps }); break;
+        case 'save': {
+          const next = t.caps.slice();
+          next[ins.slot] = pos;
+          pending.push({ pc: t.pc + 1, caps: next });
+          break;
+        }
+        case 'bol':
+          if (pos === 0) pending.push({ pc: t.pc + 1, caps: t.caps });
+          break;
+        case 'eol':
+          if (pos === len) pending.push({ pc: t.pc + 1, caps: t.caps });
+          break;
+        default: list.push(t);
       }
-      case 'bol': if (pos === 0) add(list, pc + 1, caps, pos); return;
-      case 'eol': if (pos === len) add(list, pc + 1, caps, pos); return;
-      default: list.push({ pc, caps });
     }
   }
   let pos = startPos;
@@ -309,6 +318,16 @@ function toResult(input, caps) {
   return { start: caps[0], end: caps[1], text: input.slice(caps[0], caps[1]), groups };
 }
 
+// Public offsets are UTF-16 code-unit indices at scalar boundaries.
+function checkPosition(input, pos) {
+  if (typeof input !== 'string') throw new TypeError('input must be a string');
+  if (!Number.isSafeInteger(pos) || pos < 0 || pos > input.length ||
+      (pos > 0 && pos < input.length &&
+       input.charCodeAt(pos - 1) >= 0xd800 && input.charCodeAt(pos - 1) <= 0xdbff &&
+       input.charCodeAt(pos) >= 0xdc00 && input.charCodeAt(pos) <= 0xdfff))
+    throw new RangeError('invalid text pattern offset');
+}
+
 export function compilePattern(source, { maxProgram = DEFAULT_MAX_PROGRAM } = {}) {
   const { ast, groups } = parseSource(source);
   const prog = compile(ast, maxProgram);
@@ -319,11 +338,12 @@ export function compilePattern(source, { maxProgram = DEFAULT_MAX_PROGRAM } = {}
     programSize: prog.length,
     /** Leftmost match (leftmost-first priority among alternatives). */
     match(input, from = 0) {
-      if (typeof input !== 'string') throw new TypeError('input must be a string');
+      checkPosition(input, from);
       return toResult(input, run(prog, slots, input, from, false));
     },
     /** Match that must start exactly at `pos` (used by combinators). */
     matchAt(input, pos) {
+      checkPosition(input, pos);
       return toResult(input, run(prog, slots, input, pos, true));
     },
     test(input) { return this.match(input) !== null; },
@@ -332,12 +352,15 @@ export function compilePattern(source, { maxProgram = DEFAULT_MAX_PROGRAM } = {}
       return toResult(input, run(prog, slots, input, 0, true, true));
     },
     *matchAll(input) {
+      checkPosition(input, 0);
       let from = 0;
       while (from <= input.length) {
         const m = this.match(input, from);
         if (!m) return;
         yield m;
-        from = m.end > m.start ? m.end : m.end + 1;
+        if (m.end > m.start) from = m.end;
+        else if (m.end === input.length) return;
+        else from = m.end + (input.codePointAt(m.end) > 0xffff ? 2 : 1);
       }
     },
   });
