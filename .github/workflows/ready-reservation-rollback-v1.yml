@@ -1,0 +1,29 @@
+name: Ready reservation rollback reference
+on:
+  pull_request:
+    paths: ['experiments/ready-reservation-v1/**', '.github/workflows/ready-reservation-rollback-v1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head bounded reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          src=experiments/ready-reservation-v1/ready_reservation_rollback.mjs
+          git hash-object "$src"
+          node --version
+          node "$src"
+          node experiments/ready-reservation-v1/partial_write_cursor.mjs
+          test -z "$(git status --porcelain --untracked-files=all)"

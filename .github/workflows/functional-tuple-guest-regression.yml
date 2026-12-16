@@ -1,0 +1,39 @@
+name: Canonical functional tuple guest regression
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and fixture
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain)"
+          test "$(git hash-object tests/fixtures/net-native-tuple-corpus-v1.json)" = d9c3aa4bdb6df10b0a97d384fc5a0d9e7ab09aec
+          echo "EXACT_TREE=$(git rev-parse HEAD^{tree})"
+      - name: Execute emitted ESM in normal and jitless modes
+        run: |
+          set -euo pipefail
+          node --version
+          for mode in normal jitless; do
+            flags=()
+            if [[ "$mode" == jitless ]]; then flags+=(--jitless); fi
+            node "${flags[@]}" --test tests/net-native-tuple-shared.test.mjs | tee "$RUNNER_TEMP/tuple-$mode.log"
+            test "$(grep -Ec '^# SHARED_TUPLE_PASS (positive|negative|overflow) [a-z0-9-]+ [a-f0-9]{64} [a-f0-9]{64}$' "$RUNNER_TEMP/tuple-$mode.log")" -eq 23
+            grep -Fx '# pass 23' "$RUNNER_TEMP/tuple-$mode.log"
+            grep -Fx '# fail 0' "$RUNNER_TEMP/tuple-$mode.log"
+            grep -Fx '# skipped 0' "$RUNNER_TEMP/tuple-$mode.log"
+          done
