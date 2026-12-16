@@ -80,6 +80,43 @@ sandbox arbitrary JavaScript within the same origin. Do not run untrusted
 tenants through this JS backend. Use `npm test` with Node 22+ for its focused
 host tests, and report separate browser/compiler/guest validation evidence.
 
+## Several JS actors in one worker
+
+Use `transpile_actor_group(source, {capacity: 64})` from
+`src/transpile-worker.mjs` for the checked i64, boolean or attached counter
+profiles. Save the returned `module_source` as trusted ESM or create a
+same-origin browser Blob URL. Each start runs another copy of the same
+single-actor program. The default `transpile_to_worker` remains unchanged.
+
+```js
+// Use spawnBrowserActor({moduleUrl}) in the browser.
+const group = spawnNodeActor({moduleUrl});
+try {
+  await group.request({op:'start', id:1});
+  await group.request({op:'start', id:2});
+  const buffer = new ArrayBuffer(8);
+  new DataView(buffer).setBigInt64(0, 42n, true);
+  const result = await group.request({op:'route', id:1, wire_type:'i64', buffer});
+  console.log(result.stdout);
+  await group.request({op:'stop', id:1});
+} finally {
+  await group.close();
+}
+```
+
+Use request/reply for all operations. For attached counters, request
+`{op:'drain', id:1}` after start to process the initial send before routing.
+Boolean routes use one byte (0 or 1) and `wire_type:'bool'`. IDs start at 1
+and run through capacity (default 64, maximum 1024). Stop or panic permanently
+retires the ID. Closing the worker ends the entire group.
+
+One shared, bounded FIFO serializes turns. Each started actor stores its scalar
+field in a separate fixed 64 KiB non-shared `WebAssembly.Memory` via DataView.
+The host must provide that API. No Wasm module is loaded. Lifecycle flags,
+messages and execution remain in JS. Copying the page alone cannot restore a
+running actor. Actors share the worker's JS realm and failure domain. Use
+trusted code only.
+
 ## Narrow inline `sync task` preview (trusted JS only)
 
 The checked-i64 browser-worker subset admits pure, nonsuspending
