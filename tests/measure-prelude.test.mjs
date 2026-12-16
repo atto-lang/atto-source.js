@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {MEASURE_SOURCE} from '../src/measure-prelude.mjs';
 import {compileProgramV2,compileToProgramIRV2} from '../src/program-v2.mjs';
 test('exact canonical source and actual implicit ESM guest',async()=>{
+ assert.deepEqual(Buffer.from(MEASURE_SOURCE,'utf8'),readFileSync(new URL('../stdlib/core/measure.atto',import.meta.url)));
  assert.equal(Buffer.byteLength(MEASURE_SOURCE),3072);
  assert.equal(createHash('sha256').update(MEASURE_SOURCE).digest('hex'),'a411966eb3188104cd13cc2201b4d1d0de1e12404378aba313b396ae726a3376');
  const source='pub fnc main() -> int { val a=4200<Centimeter>.to_unit<Meter>(); val PositiveInt b=a/1<Meter>; return b; }';
