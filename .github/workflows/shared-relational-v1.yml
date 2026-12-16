@@ -28,4 +28,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git rev-parse 'HEAD^{tree}'
           node --version
-          node --test tests/shared-relational-v1.test.mjs
+          node --test --test-reporter=tap tests/shared-relational-v1.test.mjs | tee "$RUNNER_TEMP/rel.tap"
+          grep -Fx '# tests 6' "$RUNNER_TEMP/rel.tap"
+          grep -Fx '# pass 6' "$RUNNER_TEMP/rel.tap"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/rel.tap"

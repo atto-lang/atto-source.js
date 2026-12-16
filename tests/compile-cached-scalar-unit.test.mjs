@@ -32,3 +32,32 @@ test('actual compiler cold/warm persistent source-unit API and process restart',
   assert.throws(()=>compileCachedScalarUnit({...opts,source:source+'\ud800'}),/E_CACHE_INPUT/);
  }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+// Independent inventory walk for the currently reviewed single-line static imports.
+// New syntax/dynamic dependencies require updating the audit and production inventory.
+test('complete compiler closure and old fingerprint rejection',()=>{
+ const hash=b=>createHash('sha256').update(b).digest('hex');
+ const read=name=>readFileSync(new URL('../src/'+name,import.meta.url));
+ const seen=new Set(),pending=['compile-cached-scalar-unit.node.mjs'];
+ while(pending.length){const n=pending.pop();if(seen.has(n))continue;seen.add(n);
+   for(const m of read(n).toString('utf8').matchAll(/^\s*(?:import|export)\s+.*?from\s+['"]\.\/([^'"]+)['"]/gm))pending.push(m[1]);}
+ const entries=[...seen].sort().map(n=>[n,hash(read(n))]);
+ assert.equal(entries.length,19);
+ const expected=hash(JSON.stringify(['atto-js-scalar-install-v3',entries]));
+ assert.equal(scalarCompilerClosureSha256(),expected);
+ for(let i=0;i<entries.length;i++){
+   const changed=entries.map(([n,h],j)=>[n,i===j?hash(Buffer.concat([read(n),Buffer.from('\\n// mutation')])):h]);
+   assert.notEqual(hash(JSON.stringify(['atto-js-scalar-install-v3',changed])),expected);
+ }
+ const omitted=new Set(["architecture-declarations-v1.mjs","schema-body-v1.mjs","schema-header-resolution-v1.mjs","portable-unicode-identifier-v1.mjs","ir-data-snapshot.mjs","entry-metering-v1.mjs","pipe-template-v1.mjs","void-lambda-v1.mjs","int-const-lambda-v1.mjs"]);
+ const old=hash(JSON.stringify(['atto-js-scalar-install-v1',entries.filter(([n])=>!omitted.has(n))]));
+ assert.notEqual(old,expected);
+ const root=mkdtempSync(join(tmpdir(),'atto-cache-input-'));
+ try{
+   assert.throws(()=>compileCachedScalarUnit({...config,root,expectedCompilerSha256:old}),/E_CACHE_COMPILER/);
+   for(const cold of ['false',0,null,{}])assert.throws(()=>compileCachedScalarUnit({...config,root,cold}),/E_CACHE_INPUT/);
+   assert.throws(()=>compileCachedScalarUnit({...config,root:''}),/E_CACHE_PATH/);
+   const a=compileCachedScalarUnit({...config,root});assert.equal(a.emitted,1);
+   assert.equal(compileCachedScalarUnit({...config,root}).reused,1);
+ }finally{rmSync(root,{recursive:true,force:true});}
+});
