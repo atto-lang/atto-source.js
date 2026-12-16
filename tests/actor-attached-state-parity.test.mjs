@@ -197,3 +197,45 @@ test('bounded state-transition model matches generated actor for every four-oper
     }
   }
 });
+
+test('explicit mtd receive, serial and matching receives int preserve the sealed-state guest',async()=>{
+  for(const fixture of ['inline_counter','attached_counter','attached_initialized']){
+    const original=read('pass',fixture);
+    const canonical=transpile_to_worker(original).module_source;
+    for(const serial of ['', 'serial ']) for(const receives of ['', ' receives int'])
+      for(const marker of ['', 'mtd ']){
+        const source=original.replace('define actor Counter as',
+          `define ${serial}actor Counter${receives} as`)
+          .replace('receive(ActorMail<int>',marker+'receive(ActorMail<int>');
+        const artifact=transpile_to_worker(source);
+        assert.equal(artifact.module_source,canonical,'marker must not change executable meaning');
+        const actor=await build(source);
+        await actor.on_message();
+        assert.equal((await actor.on_drain()).stdout,'1\n');
+        assert.equal((await actor.on_route(message(2))).stdout,'3\n');
+        assert.equal(typeof actor.receive,'undefined','no direct external receiver method');
+        await actor.on_stop();
+        await assert.rejects(actor.on_route(message(1)),/E_ACTOR_RETIRED/);
+      }
+  }
+});
+
+test('sealed state profile refuses forged receiver visibility and wrong inbox declarations',()=>{
+  const source=read('pass','inline_counter')
+    .replace('define actor Counter as','define serial actor Counter receives int as')
+    .replace('receive(ActorMail<int>','mtd receive(ActorMail<int>');
+  const bad=[
+    source.replace('mtd receive','pub mtd receive'),
+    source.replace('mtd receive','external mtd receive'),
+    source.replace('mtd receive','mtd mtd receive'),
+    source.replace('receives int','receives bool'),
+    source.replace('receives int','receives int | bool'),
+    source.replace('receives int','receives int receives int'),
+    source.replace('ActorMail<int>','ActorMail<bool>'),
+    source.replace('counter.send(1);','counter.receive(1);'),
+    source.replace('stdio.println(observed);','self.receive(mail);'),
+    source.replace('stdio.println(observed);','stdio.println(observed); self.handle_state(critical-read |s| -> s.count);')
+  ];
+  for(const invalid of bad) assert.throws(()=>transpile_to_worker(invalid),
+    error=>error instanceof TranspileError);
+});

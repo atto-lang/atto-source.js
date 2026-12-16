@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {inspectArchitectureDeclarations} from '../src/compiler.mjs';
+const long=inspectArchitectureDeclarations("define architecture Empty as\nend\n");
+assert.deepEqual(long,inspectArchitectureDeclarations("/* alias */ define arch Empty as end"));
+assert.notDeepEqual(long,inspectArchitectureDeclarations("define arch Different as end"));
+assert.equal(long.complete,false);
+assert.equal(inspectArchitectureDeclarations("define topic Event as payload: int; end").declarations[0].payload,"int");
+assert.equal(inspectArchitectureDeclarations("define arch Empty as end define deployment Local as architecture: Empty; end").declarations.length,2);
+for(const src of ["define architecture Empty as end define arch Empty as end","define deployment Local as architecture: Missing; end","define architecture Empty as","define topic Event as payload: int; end unexpected","define arch X as component A: T; dependency A -> B: communication; end","define arch susp as end"])assert.throws(()=>inspectArchitectureDeclarations(src));
+for(const word of ["abstract","actor","arr","as","async","await","block","break","catch","cb","class","conforms","const","continue","contract","cpu","def","default","defer","define","do","done","elif","else","elseif","end","eq","export","extends","false","fi","finally","fnc","for","from","generator","gpu","guard","if","ifnot","impl","implements","import","interface","is","isoactor","let","loop","match","matches","module","mut","namespace","nb","neq","new","nlex","null","obj","of","over","panic","private","pub","quantum","raise","readch","recover","return","routine","rt","select","self","shared","spawn","static","stop","struct","super","susp","suspends","switch","then","throw","trait","trap","true","try","type","typeof","types","unless","unsafe","untrusted","val","void","while","writech","yield"])assert.throws(()=>inspectArchitectureDeclarations("define arch "+word+" as end"));
+assert.deepEqual(long,inspectArchitectureDeclarations("define architecture Empty as\r\nend\r\n"));
+for(const source of ["define arch X as end // é","define arch X as\rend","define arch X as end"+" ".repeat(32768)])assert.throws(()=>inspectArchitectureDeclarations(source));
+console.log("Architecture compiler lexer integration controls passed");

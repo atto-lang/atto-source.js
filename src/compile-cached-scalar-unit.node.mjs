@@ -10,15 +10,17 @@ const hash=b=>createHash('sha256').update(b).digest('hex');
 const files=Object.freeze(['compiler.mjs','scalar-ir.mjs','execution-domain-admission.mjs',
  'http-actor-admission.mjs','string-literal-syntax.mjs','core-future-ownership.mjs',
  'bang-keyword-separator.mjs',
+ 'architecture-declarations-v1.mjs','schema-body-v1.mjs','schema-header-resolution-v1.mjs','portable-unicode-identifier-v1.mjs','ir-data-snapshot.mjs','entry-metering-v1.mjs','pipe-template-v1.mjs','void-lambda-v1.mjs','int-const-lambda-v1.mjs',
  'compiler-cache-envelope.node.mjs','compiler-artifact-store.node.mjs','compile-cached-scalar-unit.node.mjs'].sort());
 // The list is deliberately explicit; CI must audit new compiler imports.
 // A mutable installation is outside this API's trust model.
 export function scalarCompilerClosureSha256(){
  const entries=files.map(name=>[name,hash(readFileSync(new URL(name,import.meta.url)))]);
- return hash(JSON.stringify(['atto-js-scalar-install-v1',entries]));
+ return hash(JSON.stringify(['atto-js-scalar-install-v3',entries]));
 }
 export function compileCachedScalarUnit({root,source,owner,unit,expectedCompilerSha256,
  scope,ledgerRecord,ledgerPin,master,cold=false}={}){
+ if(typeof cold!=='boolean')throw Error('E_CACHE_INPUT: invalid cold flag');
  if(typeof source!=='string'||source.length>262144||!source.isWellFormed()||Buffer.byteLength(source)>262144)
    throw Error('E_CACHE_INPUT: invalid source');
  // Admit even on cold or non-retained oversized output.
