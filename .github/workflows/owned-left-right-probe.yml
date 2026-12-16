@@ -1,0 +1,30 @@
+name: Owned left-right JS worker probe (host only)
+on:
+  pull_request:
+    paths:
+      - 'experiments/owned_left_right_workers.mjs'
+      - '.github/workflows/owned-left-right-probe.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'experiments/owned_left_right_workers.mjs'
+      - '.github/workflows/owned-left-right-probe.yml'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head worker probe
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for i in 1 2 3; do timeout 30s node experiments/owned_left_right_workers.mjs; done
+          git log -1 --format='EXECUTED_HEAD_TREE %H %T'

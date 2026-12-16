@@ -159,3 +159,29 @@ test('scalar copy preserves IR and ESM across signed-i64 boundary corpus',()=>{
    assert.equal(compileProgramV2(copied),compileProgramV2(plain));
   }
 });
+
+test('owned move retention fixture cannot publish an unsupported JS artifact',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'atto-js-move-origin-'));
+  const cli=fileURLToPath(new URL('../bin/oreslang-jsc.mjs',import.meta.url));
+  const input=join(dir,'guest.atto'),output=join(dir,'guest.mjs');
+  const prefix='define class Leaf as pub val int n = 42; end define class Parcel as pub let Leaf child = new Leaf(); end ';
+  const moved=prefix+'pub fnc main(): int { let a = new Parcel(); let b = move! a; let c = move! b; c.child = new Leaf(); return c.child.n; }';
+  try{
+    for(const opts of [[],['--program-v2'],['--atto-scalar-v1']]){
+      for(const src of [moved,source('move! 42')]){
+        writeFileSync(input,src);
+        const rejected=spawnSync(process.execPath,[cli,...opts,input,'--out='+output],{encoding:'utf8',timeout:10000});
+        assert.ifError(rejected.error);
+        assert.notEqual(rejected.status,0);
+        assert.ok(rejected.stderr.trim());
+        assert.equal(existsSync(output),false);
+      }
+      writeFileSync(input,source('42 /* move! a */'));
+      const ok=spawnSync(process.execPath,[cli,...opts,input,'--out='+output],{encoding:'utf8',timeout:10000});
+      assert.ifError(ok.error);assert.equal(ok.status,0,ok.stderr);
+      const guest=spawnSync(process.execPath,['--input-type=module','-e','const guest=await import(process.argv[1]);console.log(String(guest.main()));',pathToFileURL(output).href],{encoding:'utf8',timeout:10000});
+      assert.ifError(guest.error);assert.equal(guest.status,0,guest.stderr);assert.equal(guest.stdout.trim(),'42');
+      rmSync(output);
+    }
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});

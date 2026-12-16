@@ -23,11 +23,12 @@ const hasOwn = Object.hasOwn;
 const TYPES = Object.freeze({u32:Object.freeze({bytes:4,alignment:4}),f64:Object.freeze({bytes:8,alignment:8}),bool:Object.freeze({bytes:1,alignment:1}),ref32:Object.freeze({bytes:4,alignment:4})});
 const align = (v,a)=>(v+a-1n)/a*a;
 class MixedLayoutGeometry {
-  #fields; #byName; #segments; #locators; #rows; #layout; #tileWidth; #allocationBytes; #totalBytes;
-  constructor({fields,rows,layout,tileWidth,groups,maxBytes=16*1024*1024}={}) {
+  #fields; #byName; #segments; #locators; #rows; #layout; #tileWidth; #allocationBytes; #totalBytes; #allocationAlignment; #alignedReservationBytes; #quotaProfile; #chargedBytes;
+  constructor({fields,rows,layout,tileWidth,groups,maxBytes=16*1024*1024,quotaProfile='occupied'}={}) {
     if (!isArray(fields)||fields.length===0||fields.length>1024) throw new TypeError("1..1024 field declarations required");
     if (!safeInteger(rows)||rows<0) throw new RangeError("invalid logical row count");
     if (!safeInteger(maxBytes)||maxBytes<0||maxBytes>256*1024*1024) throw new RangeError("invalid physical byte cap");
+    if(quotaProfile!=='occupied'&&quotaProfile!=='aligned-reservation')throw new RangeError("unknown mixed layout quota profile");
     if (!arrayIncludes.call(["aos","soa","aosoa","soaos"],layout)) throw new RangeError("unsupported mixed layout");
     if (layout==="aosoa") {
       if (!safeInteger(tileWidth)||tileWidth<1||tileWidth>1024||(tileWidth&(tileWidth-1))!==0) throw new RangeError("AoSoA tileWidth must be a power of two");
@@ -86,7 +87,7 @@ class MixedLayoutGeometry {
         if(!groupEntry || !hasOwn(groupEntry,"value") || !isArray(groupEntry.value))
           throw new TypeError("SoAoS requires own data group entries");
         const group=groupEntry.value;
-        if(group.length===0)throw new TypeError("SoAoS empty group");
+        if(group.length===0||group.length>fields.length)throw new TypeError("SoAoS invalid group size");
         const members=[];
         for(let j=0;j<group.length;j++){
           const nameEntry=ownDescriptor(group,String(j));
@@ -104,13 +105,16 @@ class MixedLayoutGeometry {
       }
       if(used.size!==fields.length)throw new TypeError("SoAoS groups must partition fields");
     }
-    let physical=0n,total=0n;
+    let physical=0n,total=0n,allocationAlignment=1n;
     for(let si=0;si<segments.length;si++) {
       const seg=segments[si];
+      if(seg.alignment>allocationAlignment)allocationAlignment=seg.alignment;
       physical=align(physical,seg.alignment);
       seg.base=physical;physical+=seg.bytes;total+=seg.bytes;
     }
-    if(physical>NativeBigInt(maxBytes))throw new RangeError("mixed layout exceeds actor physical byte cap");
+    const reservation=align(physical,allocationAlignment);
+    const charged=quotaProfile==='occupied'?physical:reservation;
+    if(charged>NativeBigInt(maxBytes))throw new RangeError("mixed layout exceeds actor physical byte cap");
     this.#fields=nativeFreeze(declarations);this.#byName=map;
     this.#segments=nativeFreeze(arrayMap.call(segments,seg=>nativeFreeze({bytes:NativeNumber(seg.bytes),alignment:NativeNumber(seg.alignment),stride:NativeNumber(seg.stride),base:NativeNumber(seg.base)})));
     // Quota admission above proves numeric coordinates fit in 256 MiB.
@@ -118,10 +122,19 @@ class MixedLayoutGeometry {
       segment:loc.segment,offset:NativeNumber(loc.offset),stride:NativeNumber(loc.stride)
     })));
     this.#rows=rows;this.#layout=layout;this.#tileWidth=tileWidth??1;this.#allocationBytes=NativeNumber(physical);this.#totalBytes=NativeNumber(total);
+    this.#allocationAlignment=NativeNumber(allocationAlignment);
+    this.#alignedReservationBytes=NativeNumber(reservation);
+    this.#quotaProfile=quotaProfile;this.#chargedBytes=NativeNumber(charged);
   }
   get rows(){return this.#rows;} get layout(){return this.#layout;}
   get fields(){return this.#fields;} get segments(){return this.#segments;}
   get byteLength(){return this.#allocationBytes;} get payloadBytes(){return this.#totalBytes;}
+  // Actual backing length remains byteLength. Aligned-reservation is an
+  // explicit conservative accounting profile, not extra allocated storage.
+  get allocationAlignment(){return this.#allocationAlignment;}
+  get alignedReservationBytes(){return this.#alignedReservationBytes;}
+  get quotaProfile(){return this.#quotaProfile;}
+  get chargedBytes(){return this.#chargedBytes;}
   typeOf(name){
     if(typeof name!=="string" || !mapHas.call(this.#byName,name))
       throw new RangeError("unknown mixed field");
