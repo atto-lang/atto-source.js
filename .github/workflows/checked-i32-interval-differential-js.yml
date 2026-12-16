@@ -1,0 +1,36 @@
+name: Actual JS checked i32 interval differential
+on:
+  pull_request:
+    paths:
+      - 'src/checked-i32-interval-v1.mjs'
+      - 'src/checked-i32-guarded-v1.mjs'
+      - 'tests/checked-i32-interval-v1.test.mjs'
+      - '.github/workflows/checked-i32-interval-differential-js.yml'
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Execute actual interval helper and compiler corpus
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object src/checked-i32-interval-v1.mjs)" = 4c156349c5c8456dead456143e6c0cc478fde77f
+          test "$(git hash-object tests/checked-i32-interval-v1.test.mjs)" = 37951206444983a21641cbab6ef975b781b20b9d
+          node --test tests/checked-i32-interval-v1.test.mjs | tee "$RUNNER_TEMP/interval.log"
+          grep -Fx '# JS_I32_INTERVAL_COMPOSITION_PASS configurations=196020 points=718740 selected=179685 bottom=121735 conservative=5152' "$RUNNER_TEMP/interval.log"
+          grep -Fx '# JS_I32_CARTESIAN_FEASIBILITY_PASS configurations=24300' "$RUNNER_TEMP/interval.log"
+          node --test tests/checked-i32-guard-boundary-matrix-v1.test.mjs
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

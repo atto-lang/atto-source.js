@@ -379,6 +379,9 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
         const ch=identifierCharAt(source,pos);word+=ch;for(let j=0;j<ch.length;j++)advance();
       }
       if (word.length > 128) fail('identifier limit',start);
+      // Match adjacent identifier tokens, not comment or literal text.
+      if (word==='fail' && result.at(-1)?.kind==='id' && result.at(-1).value==='rt')
+        fail('E_REMOVED_RT_FAIL: use typed throw! or raise!',result.at(-1));
       if (word==='unsafe') fail('E_UNSAFE_UNSUPPORTED: unsafe effects and native grants are unavailable in JS guest code',start);
       // Never parse a contextual ownership bang as a macro or ordinary call;
       // this ESM compiler lacks typechecked move/borrow/share lowering.
@@ -3207,6 +3210,14 @@ class Parser {
       // until the resolver knows the canonical checked scalar ADT type.
       const mixed=option&&result;
       const required=option?['Some','None']:['Ok','Err'];
+      // Preserve diagnostic precedence for single-family matches before coverage.
+      if(!mixed){
+        const complete=new Set();
+        for(const arm of arms){
+          if(complete.has(arm.tag))fail('duplicate match pattern '+arm.tag+' (duplicate or unreachable ADT variant '+arm.tag+')');
+          if(arm.payloadConstraint===undefined)complete.add(arm.tag);
+        }
+      }
       if(!mixed&&required.some(tag=>!arms.some(a=>a.tag===tag&&a.payloadConstraint===undefined)))
         fail('non-exhaustive ADT match; expected unconditional '+required.join('/'));
       return {kind:'adtMatch',adt:mixed?'mixedVariantPatterns':option?'option<int>':'result<int,int>',
@@ -4042,7 +4053,9 @@ function resolveProgram(parsed, indexLocals) {
           const specialized=[];
           for(const group of groups.values()){
             const applicable=group.filter(a=>permitted.includes(a.tag));
-            if(!applicable.length)fail('variant pattern arm cannot match the checked subject family');
+            if(!applicable.length)fail(group.every(a=>a.variantGroup===undefined)
+              ?'cannot mix Option and Result variant patterns: variant pattern arm cannot match the checked subject family'
+              :'variant pattern arm cannot match the checked subject family');
             specialized.push(...applicable);
           }
           if(permitted.some(tag=>!specialized.some(a=>a.tag===tag&&a.payloadConstraint===undefined)))
@@ -4053,7 +4066,7 @@ function resolveProgram(parsed, indexLocals) {
         // ordinary single-family case. Conditional tests never close a tag.
         const fullTags=new Set(),conditionalKeys=new Set();
         for(const arm of expr.arms){
-          if(fullTags.has(arm.tag))fail('duplicate or unreachable ADT variant '+arm.tag);
+          if(fullTags.has(arm.tag))fail('duplicate match pattern '+arm.tag+' (duplicate or unreachable ADT variant '+arm.tag+')');
           if(arm.payloadConstraint===undefined){fullTags.add(arm.tag);continue;}
           const key=arm.tag+':'+(typeof arm.payloadConstraint==='string'?'literal:'+arm.payloadConstraint:'name:'+arm.payloadConstraint.name);
           if(conditionalKeys.has(key))fail('duplicate constrained ADT pattern '+key);

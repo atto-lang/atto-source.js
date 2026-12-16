@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {compile,compileToIR,compileUntrusted,check} from '../src/compiler.mjs';
+import {compileProgramV2,compileToProgramIRV2,checkProgramV2,compileVerifiedStrict,compileAttoScalarV1,compileToAttoScalarIRV1,checkAttoScalarV1,tokenizeCountedProfileSource,tokenizeScheduledUnwindSource,tokenizeClosedMetadataProfileSource} from '../src/program-v2.mjs';
 const cases=[
   [
     "plain",
@@ -65,4 +66,24 @@ test('ordinary names and opaque text do not impersonate the removed operation',a
     const guest=await import('data:text/javascript;base64,'+Buffer.from(compile(source)).toString('base64'));
     assert.equal(guest.main(),42n);
   }
+});
+
+const programEntries=[compileProgramV2,compileToProgramIRV2,checkProgramV2,compileVerifiedStrict,compileAttoScalarV1,compileToAttoScalarIRV1,checkAttoScalarV1,tokenizeCountedProfileSource,tokenizeScheduledUnwindSource,tokenizeClosedMetadataProfileSource];
+for(const [id,sha] of cases) {
+  test('program-v2 '+id,async()=>{
+    const source=read(id,sha);
+    if(!id.endsWith('control')){
+      for(const entry of programEntries)
+        assert.throws(()=>entry(source),/E_REMOVED_RT_FAIL/,entry.name);
+    }else{
+      for(const entry of [compileProgramV2,compileAttoScalarV1]){
+        const guest=await import('data:text/javascript;base64,'+Buffer.from(entry(source)).toString('base64'));
+        assert.equal(guest.main(),42n);
+      }
+    }
+  });
+}
+test('program-v2 keeps identifiers, literals and symbols distinct',()=>{
+  for(const source of ['rt_failure','fail','rt + fail','#"rt fail"','let string s = "rt fail";','rt /* fail */ other'])
+    assert.doesNotThrow(()=>tokenizeCountedProfileSource(source),source);
 });
