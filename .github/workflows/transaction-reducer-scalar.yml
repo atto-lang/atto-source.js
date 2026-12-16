@@ -1,0 +1,33 @@
+name: Canonical scalar transaction reducer JS guest
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/transaction-reducer-scalar.test.mjs'
+      - 'tests/fixtures/transaction-reducer-scalar-v1.json'
+      - '.github/workflows/transaction-reducer-scalar.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Execute real JS compiler and generated guests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          node --test tests/transaction-reducer-scalar.test.mjs | tee "$RUNNER_TEMP/reducer.txt"
+          grep -Fq 'PASS SCALAR_REDUCER_JS executed=64' "$RUNNER_TEMP/reducer.txt"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

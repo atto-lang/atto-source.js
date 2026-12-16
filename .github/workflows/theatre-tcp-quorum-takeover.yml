@@ -1,0 +1,24 @@
+name: Theatre TCP quorum takeover (HOST ONLY)
+on:
+  pull_request:
+    paths: ['verification/theatre-durable/**','.github/workflows/theatre-tcp-quorum-takeover.yml']
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact head and real loopback fault witness
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse 'HEAD^{tree}'
+          node verification/theatre-durable/loopback-quorum-takeover-v1.mjs
+          node --jitless verification/theatre-durable/loopback-quorum-takeover-v1.mjs

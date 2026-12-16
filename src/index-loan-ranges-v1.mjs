@@ -18,6 +18,14 @@ export function indexLoanLayoutV1(base,count,stride,offset,width) {
     rangesDisjoint(lo,hi,otherLo,otherHi){
       range(lo,hi);range(otherLo,otherHi);
       return hi<=otherLo||otherHi<=lo;
+    },
+    // Same validated allocation, origin, count and stride ONLY. The caller
+    // must prove identity, nominal layout, lifetime and index coverage.
+    fieldRangesDisjoint(lo,hi,otherOffset,otherWidth,otherLo,otherHi){
+      range(lo,hi);range(otherLo,otherHi);
+      if(!u64(otherOffset)||!u64(otherWidth)||otherWidth===0n||otherOffset+otherWidth>stride)
+        throw new RangeError("E_INDEX_LAYOUT");
+      return hi<=otherLo||otherHi<=lo||offset+width<=otherOffset||otherOffset+otherWidth<=offset;
     }
   });
 }
