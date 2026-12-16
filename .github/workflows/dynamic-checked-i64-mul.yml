@@ -1,0 +1,50 @@
+name: JavaScript dynamic checked multiplication (exact-head emitted ESM)
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/dynamic-mul.mjs'
+      - 'tests/dynamic-mul-controls.mjs'
+      - '.github/workflows/dynamic-checked-i64-mul.yml'
+  merge_group:
+    types: [checks_requested]
+permissions:
+  contents: read
+jobs:
+  guest:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Verify exact source and handwritten oracle controls
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/dynamic-mul.mjs)" = 39421751025cccc0174f96298751a669c5e210f0
+          test "$(git hash-object tests/dynamic-mul-controls.mjs)" = 4e5a330cdd7db3a067637ec7797fbbc05a855136
+          node tests/dynamic-mul.mjs --inventory
+          node tests/dynamic-mul-controls.mjs
+          node --jitless tests/dynamic-mul-controls.mjs
+      - name: Execute actual source and validated-IR emitted ESM
+        run: |
+          set -euo pipefail
+          node --version
+          node tests/dynamic-mul.mjs | tee "$RUNNER_TEMP/default.log"
+          node --jitless tests/dynamic-mul.mjs | tee "$RUNNER_TEMP/jitless.log"
+          grep -Fx 'JS_DYNAMIC_MUL_PASS cases=338 variants=2 values=198 overflows=140' "$RUNNER_TEMP/default.log"
+          grep -Fx 'JS_DYNAMIC_MUL_PASS cases=338 variants=2 values=198 overflows=140' "$RUNNER_TEMP/jitless.log"
+          cmp "$RUNNER_TEMP/default.log" "$RUNNER_TEMP/jitless.log"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
