@@ -1,3 +1,5 @@
+import {normalizeSelectFailure} from './select-failure.mjs';
+
 const MAX_CHANNEL_CAPACITY = 1_048_576;
 const MAX_WAITER_LIMIT = 4096;
 const I64_MIN = -(1n << 63n);
@@ -126,7 +128,7 @@ class NotificationBatch {
           callback(subscription);
       } catch (error) {
         firstFailure ??=
-          error instanceof Error ? error : new Error(String(error));
+          normalizeSelectFailure(error);
       }
     }
     this.#count=0;
@@ -306,6 +308,98 @@ export class SelectableI64Channel {
     return true;
   }
 
+  // Trusted single-isolate immediate combination, called only within an
+  // owning select commit. No registration, guest callback, or await.
+  // The caller must publish the returned receipt after its policy commit.
+  // EOF never fabricates a payload or satisfies a quorum.
+  static tryReadCombinationDeferred(channels, quorum) {
+    if (!Array.isArray(channels) || channels.length < 1 || channels.length > 64 ||
+        !Number.isSafeInteger(quorum) || quorum < 1 || quorum > channels.length)
+      throw new RangeError('invalid combination arity or quorum');
+    const seen = new Set(), endpoints = [];
+    for (let i=0;i<channels.length;i++) {
+      const d = Object.getOwnPropertyDescriptor(channels,i);
+      if (!d || !Object.hasOwn(d,'value') || !d.value ||
+          !(#values in d.value) || seen.has(d.value))
+        throw new TypeError('distinct channel identities required');
+      seen.add(d.value); endpoints.push(d.value);
+    }
+    const chosen = [];
+    let possible = 0;
+    for (let i=0;i<endpoints.length;i++) {
+      const c=endpoints[i];
+      if (c.#count>0 || !c.#closed) possible++;
+      if (c.#count>0 && chosen.length<quorum) chosen.push(i);
+    }
+    if (chosen.length!==quorum)
+      return {kind:possible<quorum?'exhausted':'miss',values:[]};
+    // Allocate payloads and capture *all* notifications before any mutation.
+    // The trusted lane runs synchronously; no external code runs in this span.
+    const batches=[], values=[];
+    for(const i of chosen) {
+      const c=endpoints[i], batch=new NotificationBatch(c,c.#readers.length);
+      if(c.#closed && c.#count===1)c.#capture(c.#readers,'read',batch);
+      else c.#capture(c.#writers,'write',batch);
+      batches.push(batch); values.push(Object.freeze({index:i,value:c.#values[c.#head]}));
+    }
+    let published=false;
+    const receipt=Object.freeze({kind:'value',values:Object.freeze(values),publish(){
+      if(published)return false;
+      published=true;
+      for(const batch of batches)batch.dispatch();
+      return true;
+    }});
+    for(const i of chosen) {
+      const c=endpoints[i];
+      c.#head=(c.#head+1)%c.#values.length;
+      c.#count--;
+    }
+    return receipt;
+  }
+
+  // Trusted single-isolate transfer of exactly one signed i64.
+  // No registration, suspension, or guest callback in the commit region.
+  // Source consumption and destination admission share one atomic JS turn.
+  // A caller must publish the receipt after its own operation commit.
+  static tryTransferDeferred(source, destination) {
+    if (!source || !destination ||
+        typeof source !== 'object' || typeof destination !== 'object' ||
+        !(#values in source) || !(#values in destination) || source === destination)
+      throw new TypeError('distinct channel identities required');
+    if (source.#count === 0 && source.#closed)
+      return Object.freeze({kind:'source_eof'});
+    if (destination.#closed)
+      return Object.freeze({kind:'destination_closed'});
+    if (source.#count === 0)
+      return Object.freeze({kind:'source_empty'});
+    if (destination.#count === destination.#values.length)
+      return Object.freeze({kind:'destination_full'});
+
+    // Allocate and capture both notification batches before mutating either ring.
+    const sourceBatch = new NotificationBatch(source,source.#readers.length);
+    const destinationBatch = new NotificationBatch(destination,destination.#readers.length);
+    if (source.#closed && source.#count === 1)
+      source.#capture(source.#readers,'read',sourceBatch);
+    else
+      source.#capture(source.#writers,'write',sourceBatch);
+    destination.#capture(destination.#readers,'read',destinationBatch);
+    let published = false;
+    const receipt = Object.freeze({kind:'transferred',publish(){
+      if (published) return false;
+      published = true;
+      sourceBatch.dispatch();
+      destinationBatch.dispatch();
+      return true;
+    }});
+
+    destination.#values[destination.#tail] = source.#values[source.#head];
+    destination.#tail = (destination.#tail+1)%destination.#values.length;
+    destination.#count++;
+    source.#head = (source.#head+1)%source.#values.length;
+    source.#count--;
+    return receipt;
+  }
+
   tryRead() {
     if (this.#count===0)
       return {ok:false,eof:this.#closed,value:0n};
@@ -346,7 +440,7 @@ export class SelectableI64Channel {
 
   _recordNotificationFailure(error) {
     this.#notificationFailure ??=
-      error instanceof Error ? error : new Error(String(error));
+      normalizeSelectFailure(error);
   }
 
   #subscribe(kind,notify) {
@@ -383,9 +477,16 @@ export class SelectableI64Channel {
 
   #capture(waiters,kind,notifications) {
     notifications._requireOwner(this);
+    // Slot reuse must not promote a younger waiter ahead of an older one.
+    // Capture is advisory; FIFO notification order is not a commit grant.
+    const indices=[];
     for(let index=0;index<waiters.length;index++) {
       const waiter=waiters[index];
-      if(!waiter.active||waiter.notify===null)continue;
+      if(waiter.active&&waiter.notify!==null)indices.push(index);
+    }
+    indices.sort((a,b)=>waiters[a].id-waiters[b].id);
+    for(const index of indices) {
+      const waiter=waiters[index];
       notifications._add(
         waiter.notify,
         new ChannelSubscription(this,kind,index,waiter.id)

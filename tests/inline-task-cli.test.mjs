@@ -54,7 +54,7 @@ test('actual scalar CLI checks, publishes and executes task ESM; rejected input 
     for(const args of [['--check',bad],[bad,'--out='+denied]]){
       const rejected=run(...args);
       assert.equal(rejected.status,1,rejected.stderr);
-      assert.match(rejected.stderr,/E_TASK_UNSUPPORTED/);
+      assert.match(rejected.stderr,/E_SUSPEND:/);
       assert.equal(rejected.stdout,'');
     }
     assert.deepEqual((await readdir(dir)).sort(),['bad.atto','good.atto','good.mjs']);

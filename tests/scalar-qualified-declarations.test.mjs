@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {compile} from '../src/compiler.mjs';
+import {canonicalDeclId as legacyEncode} from '../src/incremental-decl-id.mjs';
 import {describeQualifiedScalarSource as describe} from '../src/scalar-incremental-plan.mjs';
 const p='workspace:shop',file='src/main.atto';
 const decls=['fnc f():int{return 40;}','fnc g():int{return f()+1;}','pub fnc main():int{return g()+1;}'];
@@ -31,4 +32,24 @@ test('bad source and invalid identity contexts fail closed',()=>{
  assert.throws(()=>describe(source.replace('f()+1','missing()+1'),p,file));
  assert.throws(()=>describe(source.replace('return 40','return main()'),p,file));
  for(const [pkg,path] of [['',file],[p,'../main.atto'],[p,'/main.atto'],[p,'a\\b.atto']])assert.throws(()=>describe(source,pkg,path));
+});
+
+test('direct declaration encoder preserves legacy adapter identity and diagnostics',()=>{
+ for(const [pkg,path] of [[p,file],['pin:other','src/other.atto'],[p,'src/é.atto']]){
+   const actual=describe(source,pkg,path);
+   for(const d of actual.declarations){
+     const expected=legacyEncode({package_instance:pkg,scope_kind:'file',scope:path,
+       enclosing:[],kind:'function',name:d.name,overload:[]});
+     assert.equal(d.id,Buffer.from(expected).toString('hex'));
+   }
+   assert.deepEqual(get(actual,'main').dependencies,[get(actual,'g').id]);
+   assert.deepEqual(get(actual,'g').dependencies,[get(actual,'f').id]);
+ }
+ for(const [pkg,path] of [['',file],[p,'../main.atto'],[p,'/main.atto']]){
+   let expected;
+   try{legacyEncode({package_instance:pkg,scope_kind:'file',scope:path,
+     enclosing:[],kind:'function',name:'f',overload:[]});}catch(e){expected=e;}
+   assert.ok(expected instanceof TypeError);
+   assert.throws(()=>describe(source,pkg,path),{name:expected.name,message:expected.message});
+ }
 });
