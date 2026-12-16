@@ -253,7 +253,7 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
   // A compiled body quantum uses the same physical lease and ticket driver.
   // Preserve the original failure identity; only escaping cleanup/recovery
   // errors become panic, never ordinary body raise/throw.
-  function* run_body_steps(handler) {
+  function* run_body_steps(handler, capture_slot = false, capture_value = undefined) {
     check_available();
     if (!frames.length) throw new Error('E_NO_ACTIVE_FRAME');
     const pending=pending_outcome('return',null);
@@ -261,7 +261,7 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
     busy=true;active_pending=pending;cancel_requested=false;
     enter_callback();
     try {
-      value=yield {handler,suspends:true,scheduled:true,args:[]};
+      value=yield {handler,suspends:true,scheduled:true,args:[],capture_slot,capture_value};
     } catch(error) {
       const signal=active_callback?.signals.get(error);
       if(signal) {
@@ -452,7 +452,9 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
         has_result=true; failed=false;
         try {
           require_quantum(action.handler);
-          result=action.handler(...action.args);
+          result=action.capture_slot
+            ? action.handler(context,action.capture_value,...action.args)
+            : action.handler(...action.args);
         } catch(e) { result=e; failed=true; }
       }
     }
@@ -479,7 +481,7 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
     require_error(error);
     return start_scheduled(dispatch_failure_steps(kind,error),scheduler,owner_key,on_done);
   }
-  return Object.freeze({
+  const context = Object.freeze({
     owner,
     get depth() { return frames.length; },
     push_frame(scope_id) {
@@ -512,6 +514,17 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
       const frame=current_frame(); require_quantum(handler); reserve();
       frame.recovers.push({handler,suspends:true,scheduled:true});
     },
+    // Trusted static handler + explicit logical frame capture record.
+    // No per-registration callback closure is needed. Host object allocation
+    // and GC are not eliminated by this representation.
+    register_scheduled_defer_slot(handler, value) {
+      const frame=current_frame(); require_quantum(handler); reserve();
+      frame.defers.push({handler,suspends:true,scheduled:true,capture_slot:true,capture_value:value});
+    },
+    register_scheduled_recover_slot(handler, value) {
+      const frame=current_frame(); require_quantum(handler); reserve();
+      frame.recovers.push({handler,suspends:true,scheduled:true,capture_slot:true,capture_value:value});
+    },
     register_catch(error_type, handler) {
       const frame = current_frame(); require_function(handler);
       if (typeof error_type !== 'function' ||
@@ -531,6 +544,11 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
       if (!frames.length) throw new Error('E_NO_ACTIVE_FRAME');
       return start_scheduled(run_body_steps(handler),scheduler,owner_key,on_done);
     },
+    run_body_scheduled_slot(handler,value,scheduler,owner_key,on_done) {
+      require_quantum(handler);
+      if (!frames.length) throw new Error('E_NO_ACTIVE_FRAME');
+      return start_scheduled(run_body_steps(handler,true,value),scheduler,owner_key,on_done);
+    },
     dispatch_failure_scheduled,
     suspend_step,
     get unwind_busy() { return busy || scheduled_admission; },
@@ -542,4 +560,5 @@ export function create_execution_context({tenant_id, actor_id, generation} = {})
       retired = true;
     },
   });
+  return context;
 }

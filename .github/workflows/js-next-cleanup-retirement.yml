@@ -1,0 +1,29 @@
+name: js next cleanup retirement parity
+on:
+  pull_request:
+    paths: ['tests/scheduled-unwind-three-invocations.test.mjs', '.github/workflows/js-next-cleanup-retirement.yml', 'src/**']
+  push:
+    branches: [main]
+    paths: ['tests/scheduled-unwind-three-invocations.test.mjs', '.github/workflows/js-next-cleanup-retirement.yml', 'src/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual local component or compiler
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='QUALIFIED_HEAD_TREE %H %T'
+          node --test tests/scheduled-unwind-three-invocations.test.mjs | tee "$RUNNER_TEMP/js-receipt"
+          grep -F 'JS_COMPILED_THREE_CLEANUP_PASS histories=12600 operations=126000' "$RUNNER_TEMP/js-receipt"
+          grep -F '# fail 0' "$RUNNER_TEMP/js-receipt"
+          grep -F '# skipped 0' "$RUNNER_TEMP/js-receipt"
+          git diff --exit-code HEAD --
