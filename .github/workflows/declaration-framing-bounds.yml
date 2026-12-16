@@ -1,0 +1,38 @@
+name: Declaration framing bounds (MODEL_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'tests/formal/declaration-framing-bounds-v1.smt2'
+      - '.github/workflows/declaration-framing-bounds.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay exact bitvector framing proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          model=tests/formal/declaration-framing-bounds-v1.smt2
+          test "$(git hash-object --no-filters "$model")" = f4226c55f9d538bd004785a94aba3b86b72996da
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          for ((i=0; i<7; i++)); do printf 'unsat\n'; done > "$tmp/expected"
+          for ((i=0; i<3; i++)); do printf 'sat\n'; done >> "$tmp/expected"
+          z3 -smt2 "$model" > "$tmp/actual"
+          diff -u "$tmp/expected" "$tmp/actual"
+          echo 'MODEL_ONLY declaration_framing_bounds checks=10 unsat=7 sat=3'

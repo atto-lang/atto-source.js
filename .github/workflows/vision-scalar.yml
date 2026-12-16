@@ -1,0 +1,43 @@
+name: Actual JS bounded vision scalar guest
+on:
+  pull_request:
+    paths: ['src/**', 'tests/vision-scalar.test.mjs', 'formal/VisionGuardedArithmetic.smt2', 'formal/VisionBudgetBV.smt2', '.github/workflows/vision-scalar.yml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Execute exact head generated JS against BigInt oracle
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git write-tree)" = "$(git rev-parse 'HEAD^{tree}')"
+          node --test tests/vision-scalar.test.mjs | tee "$RUNNER_TEMP/vision.log"
+          grep -F 'JS_VISION_ESM_PASS cases=30758 wrong_oracle=1' "$RUNNER_TEMP/vision.log"
+          grep -Fx '# pass 1' "$RUNNER_TEMP/vision.log"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/vision.log"
+      - name: Execute exact mathematical and bit-vector proof obligations
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/VisionGuardedArithmetic.smt2)" = d485518cad77c41da50e70555a9936c6a5de513b
+          test "$(git hash-object formal/VisionBudgetBV.smt2)" = 8d08a0ed866e4f2890c29e478dc10abdbc0c5b42
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 -version
+          timeout 60 z3 formal/VisionGuardedArithmetic.smt2 > "$RUNNER_TEMP/vision-int.actual"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/vision-int.expected"
+          diff -u "$RUNNER_TEMP/vision-int.expected" "$RUNNER_TEMP/vision-int.actual"
+          timeout 60 z3 formal/VisionBudgetBV.smt2 > "$RUNNER_TEMP/vision-bv.actual"
+          printf '%s\n' unsat unsat sat sat sat sat > "$RUNNER_TEMP/vision-bv.expected"
+          diff -u "$RUNNER_TEMP/vision-bv.expected" "$RUNNER_TEMP/vision-bv.actual"
