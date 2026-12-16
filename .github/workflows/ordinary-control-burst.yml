@@ -1,0 +1,28 @@
+name: Ordinary CONTROL burst qualification
+on:
+  pull_request:
+    paths: ['src/**','tests/**','.github/workflows/ordinary-control-burst.yml']
+  push:
+    branches: [main]
+    paths: ['src/**','tests/**','.github/workflows/ordinary-control-burst.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='QUALIFIED_HEAD_TREE %H %T'
+          node --test tests/worker-control-loop.test.mjs 'tests/ordinary-control-burst.test.mjs' tests/scheduled-unwind-shared-loop.test.mjs tests/scheduled-unwind-ready-backpressure.test.mjs | tee "$RUNNER_TEMP/receipt"
+          grep -F 'ORDINARY_CONTROL_BURST_PASS cases=288 dispatches=' "$RUNNER_TEMP/receipt"
+          grep -F '# fail 0' "$RUNNER_TEMP/receipt"
+          grep -F '# skipped 0' "$RUNNER_TEMP/receipt"
+          git diff --exit-code HEAD --
