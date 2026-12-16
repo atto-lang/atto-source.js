@@ -1,0 +1,21 @@
+name: Left-Right Node worker host-only probe
+on:
+  pull_request:
+    paths:
+      - 'experiments/left_right_workers_probe.mjs'
+      - '.github/workflows/left-right-worker-probe.yml'
+permissions:
+  contents: read
+jobs:
+  worker-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run actual worker threads
+        run: |
+          node --version
+          for i in 1 2 3; do timeout 25s node experiments/left_right_workers_probe.mjs; done

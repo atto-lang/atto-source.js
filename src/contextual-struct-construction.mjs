@@ -2,17 +2,35 @@
 // Inputs are compiler-owned nominal metadata and typed expression code, not source text.
 export function planContextualMake(owner, entries) {
   const fail = message => { throw new Error('E_ATTACHED_STRUCT: ' + message); };
-  if (!owner || !Array.isArray(owner.fields) || !Array.isArray(owner.ctors)) fail('missing expected nominal owner');
+  const typed = item => item !== null && typeof item === 'object' &&
+    typeof item.type === 'string' && item.type.length > 0;
+  if (!owner || !Array.isArray(owner.fields) || !Array.isArray(owner.ctors) || !Array.isArray(entries))
+    fail('missing expected nominal owner or initializer list');
+  const fields = new Map();
+  for (const field of owner.fields) {
+    if (!typed(field) || typeof field.name !== 'string' || !field.name || fields.has(field.name))
+      fail('invalid or duplicate nominal field metadata');
+    fields.set(field.name, field);
+  }
   if (entries.length !== owner.fields.length) fail('incomplete fieldwise initialization');
   const positions = new Map();
   for (const [index, entry] of entries.entries()) {
-    const field = owner.fields.find(f => f.name === entry.name);
+    if (!typed(entry) || typeof entry.name !== 'string') fail('invalid contextual field initializer');
+    const field = fields.get(entry.name);
     if (!field || positions.has(entry.name) || field.type !== entry.type) fail('invalid contextual field initializer');
     positions.set(entry.name, index);
   }
   const candidates = [];
+  const identities = new Set();
   for (const ctor of owner.ctors) {
-    if (!Array.isArray(ctor.fieldParams) || ctor.formals.length !== entries.length || ctor.fieldParams.length !== owner.fields.length) continue;
+    if (!ctor || typeof ctor.id !== 'string' || !ctor.id || identities.has(ctor.id) ||
+        !Array.isArray(ctor.formals) || !Array.isArray(ctor.fieldParams) ||
+        !Array.from(ctor.formals).every(typed) || ctor.fieldParams.length !== owner.fields.length ||
+        !Array.from(ctor.fieldParams).every(slot => Number.isInteger(slot) && slot >= 0 && slot < ctor.formals.length))
+      fail('invalid or duplicate constructor metadata');
+    identities.add(ctor.id);
+    // Non-fieldwise authored constructors remain legal but ineligible.
+    if (ctor.formals.length !== entries.length) continue;
     const order = Array(ctor.formals.length).fill(-1);
     let valid = true;
     for (const [index, field] of owner.fields.entries()) {

@@ -1,0 +1,32 @@
+name: Pinned Unicode 17 candidate classifier
+on:
+  pull_request:
+    paths:
+      - 'src/portable-unicode-identifier-v1.mjs'
+      - 'tests/xid17-identifier-preview.test.mjs'
+      - 'tests/fixtures/xid-ranges-17.0.0.json'
+      - 'THIRD_PARTY_UNICODE_LICENSE'
+      - '.github/workflows/xid17-preview.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Exact head and pinned table provenance
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object tests/fixtures/xid-ranges-17.0.0.json)" = e59b26ad07affc722d8eee352ce7aad93f420719
+          node --test tests/xid17-identifier-preview.test.mjs tests/greek-identifier-parity-v1.test.mjs tests/scalar-ir.test.mjs tests/scalar-ir-trust-boundaries.test.mjs tests/scalar-source-text-admission.test.mjs

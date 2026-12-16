@@ -8,8 +8,8 @@ positional calls, checked add/subtract/multiply/divide and checked negation
 (zero minus operand). Unsupported local/capture, named-call, remainder and
 other expressions reject. It uses the existing canonical
 `atto-index-scalar-cfg-v1` format; no guest instrumentation is added.
-The restricted logical unit is at most 1024 UTF-8 bytes with .atto suffix;
-source is at most 262144 bytes, output at most 1 MiB, functions <=65,
+Logical unit identities use the same lossless UTF-8 path contract as declaration facts (no suffix or separate length restriction); the receipt budget remains enforced.
+Source is at most 262144 bytes, output at most 1 MiB, functions <=65,
 parameters <=16 per function, definitions <=4096, uses <=16384.
 
 Executed exact fetched compiler/projection module bodies with a static
