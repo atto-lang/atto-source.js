@@ -172,3 +172,29 @@ test('namespace wrapper preserves ordinary trusted compiler package execution',a
    assert.deepEqual(loaded.invoke('main',[]),{type:'int64',value:'42'});
  });
 });
+
+test('independently pinned module bytes must be valid UTF-8 before evaluation',async()=>{
+ await fixture(async({dest,manifest,expect})=>{
+  const prefix=Buffer.from('export function main(){return 42n;} // ');
+  for(const tail of [[0x80],[0xff],[0xc0,0xaf],[0xc2],[0xe0,0x80,0xaf],[0xed,0xa0,0x80],
+    [0xf0,0x80,0x80,0xaf],[0xf4,0x90,0x80,0x80],[0xf5,0x80,0x80,0x80],[0xe2,0x82]]){
+   const module=Buffer.concat([prefix,Buffer.from(tail)]);
+   const raw=JSON.stringify({...manifest,moduleSha256:hash(module)});
+   await writeFile(join(dest,'module.mjs'),module);
+   await writeFile(join(dest,'manifest.json'),raw);
+   const pins={...expect,expectedManifestSha256:hash(raw),expectedModuleSha256:hash(module)};
+   await assert.rejects(readVerifiedPackage(pins),/invalid package module UTF-8/);
+   await assert.rejects(loadTrustedNodePackage(pins),/invalid package module UTF-8/);
+  }
+  for(const suffix of ['','ASCII','é','漢字','😀','\uFFFD','\u{10FFFF}']){
+   const module=Buffer.concat([prefix,Buffer.from(suffix)]);
+   const raw=JSON.stringify({...manifest,moduleSha256:hash(module)});
+   await writeFile(join(dest,'module.mjs'),module);
+   await writeFile(join(dest,'manifest.json'),raw);
+   const pins={...expect,expectedManifestSha256:hash(raw),expectedModuleSha256:hash(module)};
+   const admitted=await readVerifiedPackage(pins);
+   assert.deepEqual(Buffer.from(admitted.moduleBase64,'base64'),module);
+   assert.deepEqual((await loadTrustedNodePackage(pins)).invoke('main',[]),{type:'int64',value:'42'});
+  }
+ });
+});

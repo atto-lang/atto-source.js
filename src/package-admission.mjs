@@ -1,6 +1,7 @@
 /** Read-only exact-digest admission for a reviewed JS package; never imports code. */
 import {lstat, open} from 'node:fs/promises';
 import {TextDecoder} from 'node:util';
+import {isUtf8} from 'node:buffer';
 import {constants} from 'node:fs';
 import {resolve, join} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -120,6 +121,9 @@ export async function readVerifiedPackage({
   }
   const rawModule=await readBoundedRegular(join(dir,'module.mjs'),4194304);
   if(hash(rawModule)!==expectedModuleSha256)throw new PackageAdmissionError('module digest mismatch');
+  // Exact pins authenticate bytes, not a lossy decoder's interpretation.
+  // Validate directly on the owned bytes, without allocating a decoded string.
+  if(!isUtf8(rawModule))throw new PackageAdmissionError('invalid package module UTF-8');
   const approved=Object.freeze({...manifest,
     publicEntrypoints:Object.freeze([...manifest.publicEntrypoints]),
     declaredCapabilities:Object.freeze([]),
