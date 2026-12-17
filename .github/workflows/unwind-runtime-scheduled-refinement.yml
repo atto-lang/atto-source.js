@@ -1,0 +1,45 @@
+name: Actual scheduled unwind runtime refinement
+on:
+  pull_request:
+    paths:
+      - 'src/unwind-context.mjs'
+      - 'src/worker-control-loop.mjs'
+      - 'tests/unwind-runtime-lexical-refinement.test.mjs'
+      - 'tests/unwind-runtime-scheduled-refinement.test.mjs'
+      - 'tests/unwind-capture-slot-recovery-refinement.test.mjs'
+      - '.github/workflows/unwind-runtime-scheduled-refinement.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/unwind-context.mjs'
+      - 'src/worker-control-loop.mjs'
+      - 'tests/unwind-runtime-lexical-refinement.test.mjs'
+      - 'tests/unwind-runtime-scheduled-refinement.test.mjs'
+      - 'tests/unwind-capture-slot-recovery-refinement.test.mjs'
+      - '.github/workflows/unwind-runtime-scheduled-refinement.yml'
+permissions:
+  contents: read
+jobs:
+  refinement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify exact checkout and execute actual runtime refinement
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node --test tests/unwind-runtime-lexical-refinement.test.mjs tests/unwind-runtime-scheduled-refinement.test.mjs tests/unwind-capture-slot-recovery-refinement.test.mjs
+          npm test
+          npm run check
+          test -z "$(git status --porcelain)"
