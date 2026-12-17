@@ -50,8 +50,8 @@ test('installation digests cover the complete current static local compiler impo
    return [...seen].sort();
  }
  const scalar=closure('compile-cached-scalar-unit.node.mjs');
- for(const name of ['portable-unicode-identifier-v1.mjs','ir-data-snapshot.mjs','entry-metering-v1.mjs'])assert.ok(scalar.includes(name),name);
- assert.equal(scalar.length,13);
+ for(const name of ['portable-unicode-identifier-v1.mjs','ir-data-snapshot.mjs','entry-metering-v1.mjs','scalar-emission-internal.mjs'])assert.ok(scalar.includes(name),name);
+ assert.equal(scalar.length,14);
  const entries=scalar.map(name=>[name,hash(read(name))]);
  const expected=hash(JSON.stringify(['atto-js-scalar-install-v2',entries]));
  assert.equal(scalarCompilerClosureSha256(),expected);
