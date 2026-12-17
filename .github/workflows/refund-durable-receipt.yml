@@ -3,14 +3,14 @@ on:
   pull_request:
     paths:
       - 'formal/RefundDurableReceipt.smt2'
-      - 'verification/refund_durable_receipt.py'
+      - 'verification/refund_durable_receipt.rs'
       - 'formal/replay_abstract_model_suite.rs'
       - '.github/workflows/refund-durable-receipt.yml'
   push:
     branches: [main]
     paths:
       - 'formal/RefundDurableReceipt.smt2'
-      - 'verification/refund_durable_receipt.py'
+      - 'verification/refund_durable_receipt.rs'
       - 'formal/replay_abstract_model_suite.rs'
       - '.github/workflows/refund-durable-receipt.yml'
   workflow_dispatch:
@@ -32,9 +32,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object formal/RefundDurableReceipt.smt2)" = 1e1b4e6ab709061ad08e10b465edcdd35c63da7e
-          test "$(git hash-object verification/refund_durable_receipt.py)" = c4248dfb6fad40729f7810e6ca1c7f8141896e60
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends z3
+          sudo apt-get install -y --no-install-recommends z3 sqlite3
           timeout 60s z3 formal/RefundDurableReceipt.smt2 | tee "$RUNNER_TEMP/result"
           { for ((i=0;i<8;i++)); do echo unsat; done; for ((i=0;i<3;i++)); do echo sat; done; } | diff - "$RUNNER_TEMP/result"
           rustc --edition=2021 -D warnings --test formal/replay_abstract_model_suite.rs -o "$RUNNER_TEMP/model-tests"
@@ -43,7 +42,11 @@ jobs:
             rustc --edition=2021 -D warnings -C opt-level="$opt" formal/replay_abstract_model_suite.rs -o "$RUNNER_TEMP/model-replay"
             "$RUNNER_TEMP/model-replay" refund
           done
-          timeout 120s python3 verification/refund_durable_receipt.py
-          timeout 120s python3 -O verification/refund_durable_receipt.py
+          rustc --edition=2021 -D warnings --test verification/refund_durable_receipt.rs -o "$RUNNER_TEMP/refund-process-tests"
+          timeout 120s "$RUNNER_TEMP/refund-process-tests"
+          for opt in 0 3; do
+            rustc --edition=2021 -D warnings -C opt-level="$opt" verification/refund_durable_receipt.rs -o "$RUNNER_TEMP/refund-process"
+            timeout 120s "$RUNNER_TEMP/refund-process"
+          done
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
