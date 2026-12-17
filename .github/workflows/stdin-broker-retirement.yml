@@ -1,0 +1,19 @@
+name: Stdin broker retirement
+on:
+  pull_request:
+    paths: ['**/stdin-line-provider.mjs','**/stdin-descriptor-broker.mjs','**/stdin-lease-host.mjs','verification/stdin-broker-retirement.mjs','.github/workflows/stdin-broker-retirement.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  retirement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          timeout 30 node verification/stdin-broker-retirement.mjs src/stdin-descriptor-broker.mjs
+          timeout 30 node verification/stdin-chunk-ownership.mjs src/stdin-line-provider.mjs
