@@ -862,6 +862,7 @@ class Parser {
     if(this.scalarDenotations.has(this.peek().value))
       return this.scalarDenotations.get(this.tokens[this.i++].value);
     if(this.eat('int'))return 'int';
+    if(allowDenotation&&this.eat('float'))return 'float';
     if(this.eat('bool'))return 'bool';
     if(this.peek().value==='boolean') {
       this.booleanAliasToken??=this.peek();this.i++;return 'bool';
@@ -1168,6 +1169,8 @@ class Parser {
     // direct-call-only routine first class. Leave this for runtime/ABI design.
     if (pub && kind === 'routine') fail('public routine cannot be exported');
     const fn={module:moduleName, name, kind, pub, params, body,...(writtenPrivate?{writtenPrivate:true}:{}),...(throws===undefined?{}:{throws})};
+    if((returnType==='float'||paramTypes.includes('float'))&&(kind!=='fnc'||moduleName!==null||throws!==undefined))
+      fail('E_FLOAT_CALLABLE_PROFILE: root fnc without explicit throws required',start);
     // Keep the historical integer-only IR exactly stable for old consumers.
     // New typed fields are an all-or-nothing additive extension for bool.
     if(returnType!=='int'||paramTypes.some(type=>type!=='int')){
@@ -4660,18 +4663,20 @@ function emitProgram(program, options) {
     out.push('return Object.freeze(_iter);');
     out.push('}');
   });
+  if(program.functions.some(fn=>fn.returnType==='float'||fn.paramTypes?.includes('float')))
+    out.push('function _checkfloat(v){if(typeof v!=="number")throw new TypeError("Atto binary64 Number required");return v;}');
   program.functions.forEach((fn,i)=>{
     const params=fn.params.map((_,j)=>'_p'+j);
     out.push('function _f'+i+'('+hostArgs(params).join(',')+'){');
     params.forEach((p,j)=>{
       const type=fn.paramTypes?.[j]??'int';
-      const check={int:'_check',bool:'_checkbool',symbol:'_checksymbol',error:'_checkGuestError',
+      const check={int:'_check',float:'_checkfloat',bool:'_checkbool',symbol:'_checksymbol',error:'_checkGuestError',
         'option<int>':'_checkoption','result<int,int>':'_checkresult'}[type];
       if(!check)fail('unsupported portable parameter type');
       out.push(check+'('+p+');');
     });
     const returnType=fn.returnType??'int';
-    const check={int:'_check',bool:'_checkbool',symbol:'_checksymbol','option<int>':'_checkoption','result<int,int>':'_checkresult'}[returnType];
+    const check={int:'_check',float:'_checkfloat',bool:'_checkbool',symbol:'_checksymbol','option<int>':'_checkoption','result<int,int>':'_checkresult'}[returnType];
     // Private string Result has a separate checked representation; preserve it.
     if(kernels.has(i)){
       // Parameter checks above prevent WebAssembly's implicit modulo coercion.
