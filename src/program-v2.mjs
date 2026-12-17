@@ -2391,7 +2391,7 @@ class Parser {
     return {kind:'match',...(boolDomain?{subjectType:'bool'}:{}),subject,arms:arms.map(arm=>({value:arm.value,body:arm.body,...(arm.guardFalse?{guardFalse:true}:{})}))};
   }
 }
-function resolveProgram(parsed) {
+function resolveProgram(parsed, indexLocals) {
   const {modules,functions,generators=[],classes=[],exportDeclarations=[]}=parsed;
   const resolvedExports=new Map();
   for(const entry of exportDeclarations) {
@@ -2782,6 +2782,14 @@ function resolveProgram(parsed) {
           fail('E_OWNERSHIP: transfer source must be intrinsic int');
         if(expr.taskRebind&&resolvedType(init,owner)!=='int')fail('E_TASK_LOCAL_WRITE: int assignment required');
         const taskMutable=expr.taskWritable===true&&taskWrites(expr.body,expr.name);
+        // Host-only immutable lexical identity; never add fields to guest IR.
+        if(indexLocals && type==='int' && !previous && !owner.inlineTask &&
+           !expr.lexicalLet && !expr.taskWritable && !expr.writable && !expr.rebind &&
+           !expr.taskRebind && !expr.literalRebind && !expr.literalName && !expr.literalMutable &&
+           !expr.bindingTransfer && !expr.transferSet && !expr.scalarSet && !taskMutable &&
+           ['int','inferredInt'].includes(expr.localType) &&
+           /^[A-Za-z_][A-Za-z0-9_]{0,127}(?![\s\S])/.test(expr.name))
+          indexLocals.set(slot,Object.freeze({name:expr.name,mutable:false}));
         return {kind:taskMutable?'taskMutableLocal':type==='option<bool>'?'optionBoolLocal':type==='trapBoolResult'?'trapBoolLocal':type==='option<int>'?'optionLocal':type==='result<int,int>'?'resultLocal':type==='trapOptionResult'?'trapOptionLocal':type==='trapResult'?'trapLocal':type==='float'?'floatLocal':type==='bool'?'boolLocal':type==='string'?'stringLocal':'local',slot,init,
           body:resolve(expr.body,owner,depth+1,[...bindings,{name:expr.name,slot,type,writable:expr.writable===true&&type==='string',taskMutable,lexicalLet:expr.lexicalLet===true&&type==='int',literalMutable:expr.literalMutable===true||expr.literalRebind===true}])};
       }
@@ -3780,7 +3788,7 @@ export function compileToProgramIRV2(source, options) {
   const core=lowerCompilerOwnedBooleanImports(mixed??tokens);
   const linked=lowerCompilerOwnedTestingImports(core.rootTokens);
   const parsed=bindCompilerOwnedTestingImports(new Parser(linked.rootTokens,core.aliases).parse(),linked.locals);
-  const program=resolveProgram(parsed);
+  const program=resolveProgram(parsed,options?.indexLocals);
   return validateProgramIRV2({
     schemaVersion:PROGRAM_IR_VERSION,
     dialect:PROGRAM_IR_DIALECT,
@@ -3817,8 +3825,8 @@ export function checkProgramV2(source) {
 // named Integer.rem/mod, not raw percent syntax. Other program-v2 forms remain restricted.
 // Keep this an explicit profile rather than silently changing legacy .ores
 // syntax or treating a broader JS-only feature as verified Java/LLVM parity.
-export function compileToAttoScalarIRV1(source) {
-  const ir=compileToProgramIRV2(source);
+export function compileToAttoScalarIRV1(source, options) {
+  const ir=compileToProgramIRV2(source,{indexLocals:options?.indexLocals});
   if(ir.sourceNamespace!==null||ir.modules.length||
      (ir.classes?.length??0)||(ir.generators?.length??0))
     fail('AttoLang scalar-v1 admits only root integer functions');
