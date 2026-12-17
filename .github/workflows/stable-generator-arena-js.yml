@@ -1,0 +1,33 @@
+name: Stable generator arena JS reference
+on:
+  pull_request:
+    paths:
+      - 'tests/stable_generator_arena_replay.mjs'
+      - 'tests/stable_generator_session_model.mjs'
+      - 'tests/fixtures/stable-generator-arena-v1.trace'
+      - '.github/workflows/stable-generator-arena-js.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute shared allocator trace and bounded session model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/stable_generator_arena_replay.mjs)" = '167aa0d3e548d4ebcf698308fa04f5984d4d7432'
+          test "$(git hash-object tests/fixtures/stable-generator-arena-v1.trace)" = 'f59348632f48e36802783638763d5ccd4047c3c2'
+          test "$(git hash-object tests/stable_generator_session_model.mjs)" = '9d822043bd760bfba4abf16b2d19348b41689191'
+          node tests/stable_generator_arena_replay.mjs tests/fixtures/stable-generator-arena-v1.trace | tee /tmp/stable-js.txt
+          grep -Fx 'STABLE_JS_REPLAY_PASS profiles=5 operations=10421' /tmp/stable-js.txt
+          node tests/stable_generator_session_model.mjs | tee /tmp/stable-session-model.txt
+          grep -Fx '{"scope":"bounded serial session abstraction","bounds":{"slots":2,"generations":2,"incarnations":2},"states":144,"transitions":6048,"denied":5461,"stale":2160,"postStop":144,"restarts":3,"settleAfterStop":72,"trim":56,"defects":{"post-stop":"operation guard","trim-live":"operation guard","stale-gen":"operation guard","early-refund":"backing charge","stale-inc":"operation guard","restart-live":"operation guard","no-scrub":"scrub and retire"}}' /tmp/stable-session-model.txt
+          test -z "$(git status --porcelain)"

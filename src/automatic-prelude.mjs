@@ -133,3 +133,14 @@ export function isCoreConstructor(name){
   const entry=resolvePrelude(name,PreludeProfile.CORE);
   return entry!==null && entry.kind==='constructor';
 }
+
+// Compile-time Pattern constants are separate from runtime type descriptors.
+// Resolve lazily in pattern positions; ordinary names are not reserved.
+const coreVariantPatterns=new Map(
+  [['Some','core/option'],['None','core/option'],['Ok','core/result'],['Err','core/result']]
+    .flatMap(([tag,unit])=>[['Pattern','variant'],['Type','type']].map(([suffix,kind])=>{
+      const name=tag+suffix;
+      return [name,Object.freeze({name,canonical:unit+'/'+name,tag,kind})];
+    }))
+);
+export const coreVariantPattern=name=>coreVariantPatterns.get(name)??null;
