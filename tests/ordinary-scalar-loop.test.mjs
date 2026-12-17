@@ -117,3 +117,11 @@ test('sibling local slots are independent and initialization is per iteration',a
  ]){const copy=JSON.parse(JSON.stringify(ir));mutate(find(copy));assert.throws(()=>compileProgramIRV2(copy));}
  console.log('ORDINARY_LEXICAL_SCOPE_DIFFERENTIAL cases=65 malformed_ir=4');
 });
+
+test('canonical explicit mutation inside ordinary loop uses the same checked slots',async()=>{
+ const m=await guest('pub fnc main(int n): int { let mut int i=0; let mut int sum=0; while i<n do let mut int x=i; set x <- x+1; set sum <- sum+x; set i <- i+1; done return sum; }');
+ for(let n=-2n;n<=20n;n++)assert.equal(m.main(n),n<0n?0n:n*(n+1n)/2n);
+ for(const body of ['const i=0; while n>0 do set i <- 1; done return i;', 'while n>0 do set n <- n-1; done return n;', 'let mut int i=0; while i<n do set missing <- i; done return i;', 'let mut int i=0; while i<n do set i <- false; done return i;']){
+   assert.throws(()=>compileProgramV2(source(body)),body);
+ }
+});
