@@ -1,0 +1,24 @@
+name: Mixed issued receipt history refinement (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['src/physical-reservation-ledger-v1.mjs','tests/physical-ledger-issued-history.test.mjs','.github/workflows/physical-ledger-issued-history.yml']
+  push:
+    branches: [main]
+    paths: ['src/physical-reservation-ledger-v1.mjs','tests/physical-ledger-issued-history.test.mjs','.github/workflows/physical-ledger-issued-history.yml']
+permissions:
+  contents: read
+jobs:
+  histories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          node --test tests/physical-ledger-issued-history.test.mjs tests/physical-reservation-ledger-primitive-tickets.test.mjs
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='HOST_ONLY_HEAD_TREE %H %T'

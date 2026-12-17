@@ -15,3 +15,14 @@ The tests use all **13 byte-identical** `.atto` sources from conformance PR #113
 For current branch tests: `npm test`. The original `actor-worker.test.mjs` path must remain unchanged by the dedicated state-mode dispatch.
 
 Current reconciliation uses one fixed scalar pending-admission slot instead of a dynamic queue for the single admitted send. The bounded transition model checks all 256 four-operation traces; this does not establish host-engine zero GC or general actor-state lowering.
+
+### Explicit receive method spelling
+
+The bounded synchronous Counter preview accepts both `receive(ActorMail<int>)`
+and `mtd receive(ActorMail<int>)`, optionally with `define serial actor`
+and a matching `receives int` clause. All combinations emit the same checked
+module for equivalent inline/attached state. No ordinary actor-ref receive
+method is exposed. Public/external receiver spellings, duplicate markers,
+mismatched payloads and direct receive calls fail closed in this profile.
+This does not support arbitrary nominal request unions, unary reply sidecars,
+private helper lowering or suspendable actor state.
