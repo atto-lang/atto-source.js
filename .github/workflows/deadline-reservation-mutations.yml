@@ -27,36 +27,39 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           test "$(git hash-object formal/DeadlineLosingReservationInduction.smt2)" = 3bf17b8ba18aff09ca518368d52bd490688a2fbb
           z3 --version
-          python3 -I - <<'PY'
-          from pathlib import Path
-          import subprocess
-          model = Path("formal/DeadlineLosingReservationInduction.smt2").read_bytes()
-          def solve(data):
-              p = subprocess.run(["z3", "-in", "-smt2"], input=data, capture_output=True, timeout=60, check=True)
-              if p.stderr:
-                  raise SystemExit(repr(p.stderr))
-              results = p.stdout.decode().splitlines()
-              if len(results) != 10 or any(x not in ("sat", "unsat") for x in results):
-                  raise SystemExit("invalid transcript: " + repr(results))
-              return results
-          baseline = solve(model)
-          if baseline != ["unsat"] * 6 + ["sat"] * 4:
-              raise SystemExit("baseline mismatch: " + repr(baseline))
-          print("baseline", " ".join(baseline))
-          mutations = [
-              ("ignore_timer_debt", b"(and terminal (not retired) (= debt 0)", b"(and terminal (not retired) (= other 0)", 4),
-              ("allow_stale_reserve", b"(and (not terminal) (= timer 0)", b"(and (= timer 0)", 5),
-              ("allow_double_settlement", b"(and terminal (= timer 1)", b"(and terminal (or (= timer 1) (= timer 2))", 6),
-          ]
-          for name, old, new, query in mutations:
-              if model.count(old) != 1:
-                  raise SystemExit(name + ": mutation site missing or ambiguous")
-              modified = model.replace(old, new, 1)
-              result = solve(modified)
-              if result[1] != "sat" or result[query - 1] != "sat":
-                  raise SystemExit(name + ": mutation not detected: " + repr(result))
-              print(name, " ".join(result))
-          print("DEADLINE_RESERVATION_MUTATIONS_PASS baseline=10 mutants=3 transcripts=40")
-          PY
+          source=$(cat formal/DeadlineLosingReservationInduction.smt2)
+          scratch=$(mktemp -d "$RUNNER_TEMP/proof.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          solve() {
+            timeout 60s z3 -in -smt2 < "$1" > "$scratch/out" 2> "$scratch/err"
+            test ! -s "$scratch/err"
+            mapfile -t out < "$scratch/out"
+            test "${#out[@]}" -eq 10
+            for result in "${out[@]}"; do
+              case "$result" in sat|unsat) ;; *) return 1 ;; esac
+            done
+          }
+          solve formal/DeadlineLosingReservationInduction.smt2
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - "$scratch/out"
+          baseline=("${out[@]}")
+          printf 'baseline %s\n' "${baseline[*]}"
+          mutant() {
+            local name=$1 old=$2 new=$3 query rest
+            shift 3
+            [[ "$source" == *"$old"* && "$old" != "$new" ]]
+            rest=${source#*"$old"}
+            [[ "$rest" != *"$old"* ]]
+            printf '%s\n' "${source/"$old"/"$new"}" > "$scratch/mutant.smt2"
+            solve "$scratch/mutant.smt2"
+            for query in "$@"; do
+              test "${baseline[query-1]}" = unsat
+              test "${out[query-1]}" = sat
+            done
+            printf 'MUTANT_DETECTED %s %s\n' "$name" "${out[*]}"
+          }
+          mutant ignore_timer_debt '(and terminal (not retired) (= debt 0)' '(and terminal (not retired) (= other 0)' 2 4
+          mutant allow_stale_reserve '(and (not terminal) (= timer 0)' '(and (= timer 0)' 2 5
+          mutant allow_double_settlement '(and terminal (= timer 1)' '(and terminal (or (= timer 1) (= timer 2))' 2 6
+          echo 'DEADLINE_RESERVATION_MUTATIONS_PASS baseline=10 mutants=3 transcripts=40'
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
