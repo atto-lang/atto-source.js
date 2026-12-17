@@ -62,7 +62,7 @@ export function emitValidated(input,prior,metered=false,externalCount=0,relocata
     if(i<externalCount)return;
     if(relocatable){
       // Only validated scalar call targets become symbolic names. The
-      // template is generated internally, never loaded from a disk cache.
+      // template originates from internal lowering or the trusted authenticated cache.
       const key=JSON.stringify([metered,f.name,f.params.length,f.body],function(k,v){
         return k==='target'&&this.kind==='call' ? fns[v].name : v;
       });

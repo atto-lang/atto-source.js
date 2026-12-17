@@ -23,6 +23,36 @@ function decodeMemo(bytes){
  }
  return prior;
 }
+// Separate format and key domain: symbolic templates never enter the
+// numeric fragment cache. Only authenticated, compiler-produced generations.
+function decodeSymbolicMemo(bytes){
+ const entries=parseStrictJsonReport(new TextDecoder('utf-8',{fatal:true}).decode(bytes),LIMIT,'symbolic template generation');
+ if(!Array.isArray(entries)||entries.length>512)throw Error('E_CACHE_FRAGMENT: invalid symbolic generation');
+ const prior=new Map();
+ let references=0;
+ for(const e of entries){
+   if(!Array.isArray(e)||e.length!==2||typeof e[0]!=='string'||prior.has(e[0]))
+     throw Error('E_CACHE_FRAGMENT: invalid symbolic entry');
+   const t=e[1];
+   if(!t||Array.isArray(t)||typeof t!=='object'||Object.keys(t).length!==2||
+      !Object.hasOwn(t,'chunks')||!Object.hasOwn(t,'names')||
+      !Array.isArray(t.chunks)||!Array.isArray(t.names)||t.names.length<1||
+      t.chunks.length!==t.names.length+1||
+      !t.chunks.every(x=>typeof x==='string')||
+      !t.names.every(x=>typeof x==='string'&&x.length>0&&x.length<=128))
+     throw Error('E_CACHE_FRAGMENT: invalid symbolic template');
+   references+=t.names.length;
+   if(references>30512)throw Error('E_CACHE_FRAGMENT: symbolic reference budget');
+   prior.set(e[0],{chunks:t.chunks,names:t.names});
+ }
+ return prior;
+}
+export function compileCachedRelocatableScalarFragments({root,source,owner,unit,expectedCompilerSha256,
+ scope,ledgerRecord,ledgerPin,master,cold=false,metered=false}={}){
+ if(typeof cold!=='boolean'||typeof metered!=='boolean')throw Error('E_CACHE_INPUT: invalid symbolic fragment options');
+ const ir=compileToIR(source);
+ return persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered,ir,externalCount:0,relocatable:true});
+}
 export function compileCachedScalarFragments({root,source,owner,unit,expectedCompilerSha256,
  scope,ledgerRecord,ledgerPin,master,cold=false,metered=false}={}){
  if(typeof cold!=='boolean'||typeof metered!=='boolean')throw Error('E_CACHE_INPUT: invalid fragment options');
@@ -40,24 +70,27 @@ export function compileCachedScalarConsumerFragments({root,source,providerEntrie
  const {code,...stats}=persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered:false,ir,externalCount});
  return Object.freeze({...stats,moduleSource:code,publicInterface});
 }
-function persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered,ir,externalCount}){
+function persistPrepared({root,owner,unit,expectedCompilerSha256,scope,ledgerRecord,ledgerPin,master,cold,metered,ir,externalCount,relocatable=false}){
  const admitted=admitLedgerRecord(scope,ledgerRecord,ledgerPin,master);admitted.fill(0);
  const compiler=installationDigest('scalar');
  if(compiler!==expectedCompilerSha256)throw Error('E_CACHE_COMPILER: installation digest mismatch');
  const bindings=externalCount?hash(JSON.stringify(ir.functions.slice(0,externalCount).map(({name,params,resultType})=>[name,params,resultType]))):hash('no-imports');
- const key=encodeCacheKey({stage:externalCount?'scalar-consumer-fragment-generation-v1':'scalar-fragment-generation-v1',owner,unitKind:'source-unit',unit,compiler,
+ const key=encodeCacheKey({stage:relocatable?'scalar-symbolic-template-generation-v1':externalCount?'scalar-consumer-fragment-generation-v1':'scalar-fragment-generation-v1',owner,unitKind:'source-unit',unit,compiler,
    toolchain:hash(JSON.stringify([process.versions,process.platform,process.arch])),
    target:hash('node-esm'),configuration:hash(externalCount?'consumer-scalar-i64-wrap-v1':metered?'metered-scalar-i64-wrap-v1':'closed-scalar-i64-wrap-v1'),
    sources:hash('generation-by-validated-fragment-v1'),bindings,generated:null,dependencies:[]});
  const store=new TrustedArtifactStore(root),auth=[scope,ledgerRecord,ledgerPin,master];
  const hit=cold?null:store.load(key,...auth);
- const prior=hit===null?new Map():decodeMemo(hit);
+ const prior=hit===null?new Map():relocatable?decodeSymbolicMemo(hit):decodeMemo(hit);
  // The container key deliberately survives source edits; each selected
  // fragment must still match the complete current validated emission key.
- const result=emitValidated(ir,prior,metered,externalCount);
+ const result=emitValidated(ir,prior,metered,externalCount,relocatable);
  const bytes=Buffer.from(JSON.stringify([...result.next]),'utf8');
  let retained=false;
- if(bytes.length<=LIMIT){
+ // Never retain a symbolic generation that its own bounded reader rejects.
+ let admissible=bytes.length<=LIMIT;
+ if(admissible&&relocatable){try{decodeSymbolicMemo(bytes);}catch{admissible=false;}}
+ if(admissible){
    try{
      // Avoid needless writes and fsync on unchanged verified generations.
      if(hit===null||!hit.equals(bytes))store.publish(key,bytes,...auth);
