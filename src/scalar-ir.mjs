@@ -95,7 +95,7 @@ function convertScalarIR(parsedFunctions,previous) {
     if (slots.has(fnName)) fail('duplicate function ' + fnName);
     slots.set(fnName, i);
   });
-  let nodes = 0, converted=0, reused=0;
+  let nodes = 0, converted=0, reused=0, relocated=0;
   let dependencies;
   const next=previous===null?null:new Map();
   function convert(expr, params, depth = 0) {
@@ -121,26 +121,47 @@ function convertScalarIR(parsedFunctions,previous) {
         const target = slots.get(expr.name);
         if (target === undefined) fail('unresolved identifier ' + expr.name);
         if (expr.args.length !== parsedFunctions[target].params.length) fail('arity mismatch for ' + expr.name);
-        if(dependencies)dependencies.set(expr.name,[target,expr.args.length]);
-        return {kind: 'call', target, args: expr.args.map(e => convert(e, params, depth + 1))};
+        if(dependencies)dependencies.set(expr.name,expr.args.length);
+        return {kind: 'call', target:next?expr.name:target, args: expr.args.map(e => convert(e, params, depth + 1))};
       }
       default: fail('unsupported expression');
     }
   }
+  // Internal symbolic bodies never cross the public numeric IR boundary.
+  // Re-render the bounded symbolic body only when a recorded slot moves.
+  function relocate(expr) {
+    switch(expr.kind){
+      case 'int': case 'param': return expr;
+      case 'neg': return {...expr,inner:relocate(expr.inner)};
+      case 'binary': return {...expr,left:relocate(expr.left),right:relocate(expr.right)};
+      case 'entryProjection': return {...expr,first:relocate(expr.first),second:relocate(expr.second)};
+      case 'call': return {...expr,target:slots.get(expr.target),args:expr.args.map(relocate)};
+      default: fail('unsupported symbolic expression');
+    }
+  }
+  function bindings(deps) {
+    return [...deps.keys()].map(name=>slots.get(name));
+  }
   function bodyFor(fn) {
     const old=previous?.get(fn.name);
     if(old&&sameParsed(old.params,fn.params)&&sameParsed(old.parsed,fn.body)&&
-       [...old.dependencies].every(([name,[slot,arity]])=>
-         slots.get(name)===slot&&parsedFunctions[slot].params.length===arity)){
+       [...old.dependencies].every(([name,arity])=>
+         slots.has(name)&&parsedFunctions[slots.get(name)].params.length===arity)){
       nodes+=old.nodes;
       if(nodes>MAX_NODES)fail('expression limit exceeded');
-      next.set(fn.name,old);reused++;return old.body;
+      const current=bindings(old.dependencies);
+      if(current.every((slot,i)=>slot===old.slots[i])){
+        next.set(fn.name,old);reused++;return old.body;
+      }
+      const body=relocate(old.symbolic);
+      next.set(fn.name,{...old,slots:current,body});reused++;relocated++;return body;
     }
     const before=nodes;
     dependencies=next?new Map():null;
-    const body=convert(fn.body,fn.params);
-    if(next)next.set(fn.name,{params:[...fn.params],parsed:copyParsed(fn.body),body,
-      dependencies,nodes:nodes-before});
+    const symbolic=convert(fn.body,fn.params);
+    const body=next?relocate(symbolic):symbolic;
+    if(next)next.set(fn.name,{params:[...fn.params],parsed:copyParsed(fn.body),body,symbolic,
+      dependencies,slots:bindings(dependencies),nodes:nodes-before});
     converted++;
     return body;
   }
@@ -156,7 +177,7 @@ function convertScalarIR(parsedFunctions,previous) {
       body: bodyFor(fn)
     }))
   };
-  return {ir:validateScalarIR(ir),next,converted,reused};
+  return {ir:validateScalarIR(ir),next,converted,reused,relocated};
 }
 // Internal adapter for parser-owned ASTs. No raw memo enters the public
 // compiler API. Publish only after the caller has completed emission.
@@ -164,7 +185,7 @@ export class ScalarConversionSession {
   #memo=new Map();
   prepare(parsedFunctions,cold=false){
     const result=convertScalarIR(parsedFunctions,cold?new Map():this.#memo);
-    return {ir:result.ir,converted:result.converted,reused:result.reused,
+    return {ir:result.ir,converted:result.converted,reused:result.reused,relocated:result.relocated,
       commit:()=>{this.#memo=result.next;}};
   }
 }
