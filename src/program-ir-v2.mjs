@@ -240,12 +240,14 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
     const params=sequence(f.params,128,'parameters').map(p=>ident(p,'parameter'));
     if(new Set(params).size!==params.length)fail('duplicate parameters');
     const paramTypes=typed?sequence(f.paramTypes,128,'paramTypes'):params.map(()=>'int');
-    const types=['int','bool','symbol','option<int>','result<int,int>'];
+    const types=['int','bool','float','symbol','option<int>','result<int,int>'];
     if(paramTypes.length!==params.length||
        paramTypes.some(t=>!types.includes(t)&&t!=='error'))fail('unsupported function parameter type');
     if(paramTypes.includes('error')&&(f.pub||params.includes('Error')||seenModules.has('Error')))
       fail('E_ERROR_BINDING: Error parameters require private callable and unshadowed core Error');
     const returnType=typed?f.returnType:'int';
+    if((returnType==='float'||paramTypes.includes('float'))&&(f.kind!=='fnc'||module!==null||explicitThrows))
+      fail('E_FLOAT_CALLABLE_PROFILE: root fnc without explicit throws required');
     if(returnType!=='void'&&!types.includes(returnType)&&!(returnType==='result<int,string>'&&!f.pub))fail('unsupported function return type');
     if(returnType==='void'&&f.body!==null)fail('void function body must be null');
     if(returnType!=='void'&&(f.body===null||typeof f.body!=='object'))
