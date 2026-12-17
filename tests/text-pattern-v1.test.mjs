@@ -104,3 +104,50 @@ test('many() stops on zero-width progress instead of looping forever', () => {
   const r = parse(P.seq(P.many(P.re('x*')), P.eof), '');
   assert.equal(r.ok, true);
 });
+
+test('full acceptance considers alternatives and lazy repetition until end', () => {
+  const patterns = ['a|ab', 'ab|a', 'a+?', '(a|ab)', '(?:|a)', 'a*?',
+    '(a+?)(a*)', '(a|b)*', '(a?)*', 'a{0,3}?', '(a)|(b)', '(ab|a)b?',
+    '(a*)b', '[ab]+?', '(?:a|ab)+?', '^a$', '(?:)', '😀|😀a'];
+  const inputs = ['', 'a', 'b', 'ab', 'aaa', 'aba', 'abb', 'ba', 'aaaa', '😀', '😀a', '😀b'];
+  for (const source of patterns) {
+    const p = compilePattern(source);
+    // Bounded test oracle only; do not use host regex in the engine.
+    const full = new RegExp('^(?:' + source + ')(?![\\s\\S])', 'u');
+    const search = new RegExp(source, 'u');
+    for (const input of inputs) {
+      const h = full.exec(input), m = p.fullMatch(input);
+      assert.equal(m !== null, h !== null, source + ' / ' + input);
+      if (h) {
+        assert.equal(m.start, 0);
+        assert.equal(m.end, input.length);
+        assert.equal(m.text, input);
+        assert.deepEqual(m.groups, h.slice(1));
+      }
+      const s = search.exec(input), r = p.match(input);
+      assert.equal(r !== null, s !== null);
+      if (s) assert.equal(r.text, s[0]);
+    }
+  }
+  assert.equal(compilePattern('a|ab').matchAt('ab', 0).text, 'a');
+  assert.throws(() => compilePattern('a').fullMatch(1), TypeError);
+});
+
+test('scalar-safe empty match iteration and checked offsets', () => {
+  const empty = compilePattern('(?:)');
+  assert.deepEqual([...empty.matchAll('😀a😁')].map(m => [m.start,m.end]), [[0,0],[2,2],[3,3],[5,5]]);
+  assert.deepEqual([...empty.matchAll('')].map(m => [m.start,m.end]), [[0,0]]);
+  const dot = compilePattern('.');
+  assert.equal(dot.matchAt('😀a😁',2).text,'a');
+  for (const offset of [-1,1,6,0.5,NaN,Infinity]) {
+    assert.throws(() => dot.match('😀a😁',offset),RangeError);
+    assert.throws(() => dot.matchAt('😀a😁',offset),RangeError);
+  }
+  assert.throws(() => dot.matchAt(null,0),TypeError);
+});
+test('iterative epsilon closure preserves ordered paths and empty acceptance', () => {
+  assert.equal(compilePattern('(?:a?){1000}').fullMatch('').text,'');
+  assert.equal(compilePattern('(?:a?){1000}b').fullMatch(''),null);
+  assert.deepEqual(compilePattern('(a|ab)(b?)').fullMatch('ab').groups,['a','b']);
+  assert.deepEqual(compilePattern('(ab|a)(b?)').fullMatch('ab').groups,['ab','']);
+});
