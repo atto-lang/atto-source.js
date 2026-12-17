@@ -2,12 +2,12 @@ name: SQLite issuer crash recovery reference
 on:
   pull_request:
     paths:
-      - 'verification/issuer_sqlite_crash_recovery.py'
+      - 'verification/issuer_sqlite_crash_recovery.rs'
       - '.github/workflows/issuer-sqlite-crash-recovery.yml'
   push:
     branches: [main]
     paths:
-      - 'verification/issuer_sqlite_crash_recovery.py'
+      - 'verification/issuer_sqlite_crash_recovery.rs'
       - '.github/workflows/issuer-sqlite-crash-recovery.yml'
   workflow_dispatch:
 permissions:
@@ -27,9 +27,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object verification/issuer_sqlite_crash_recovery.py)" = bf61f5349e4a37d149bf1634ff2dea532b0f9100
-          python3 --version
-          timeout 120s python3 verification/issuer_sqlite_crash_recovery.py
-          timeout 120s python3 -O verification/issuer_sqlite_crash_recovery.py
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlite3-dev sqlite3
+          sqlite3 --version
+          for opt in 0 3; do
+            rustc --edition=2021 -D warnings -C opt-level="$opt" verification/issuer_sqlite_crash_recovery.rs -o "$RUNNER_TEMP/issuer"
+            timeout 120s "$RUNNER_TEMP/issuer"
+          done
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
