@@ -134,7 +134,8 @@
               "bool",
               "symbol",
               "option<int>",
-              "result<int,int>"
+              "result<int,int>",
+              "float"
             ]
           }
         },
@@ -144,7 +145,8 @@
             "bool",
             "symbol",
             "option<int>",
-            "result<int,int>"
+            "result<int,int>",
+            "float"
           ]
         }
       },
