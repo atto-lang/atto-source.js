@@ -4,6 +4,11 @@ import {TextDecoder} from 'node:util';
 
 // Trusted compiler code only. This is exact-byte linkage, NOT a JS sandbox.
 export async function loadSealedModules(snapshots, manifest, roots) {
+  if(!Array.isArray(roots)||roots.length===0||roots.length>32)
+    throw Error('invalid sealed root inventory');
+  const rootNames=Array.from(roots);
+  if(rootNames.some(name=>typeof name!=='string'||!/^src\/[a-z0-9-]+\.mjs$/.test(name))||new Set(rootNames).size!==rootNames.length)
+    throw Error('invalid sealed root inventory');
   const names=Object.keys(manifest).sort();
   if(names.length===0||names.length>32||Object.keys(snapshots).sort().join('\n')!==names.join('\n'))
     throw Error('sealed graph inventory mismatch');
@@ -35,7 +40,7 @@ export async function loadSealedModules(snapshots, manifest, roots) {
     }
     active.delete(name);visited.add(name);
   }
-  for(const root of roots)walk(root);
+  for(const root of rootNames)walk(root);
   if(visited.size!==names.length)throw Error('unreachable sealed module');
   // All inventories, pins, edge sets, and graph budgets checked before evaluation.
   const linker=(specifier,requester)=>{
@@ -43,7 +48,7 @@ export async function loadSealedModules(snapshots, manifest, roots) {
     const m=modules.get('src/'+specifier.slice(2));
     if(!m)throw Error('missing sealed dependency');return m;
   };
-  for(const root of roots){const m=modules.get(root);if(m.status==='unlinked')await m.link(linker);}
-  for(const root of roots){const m=modules.get(root);if(m.status==='linked')await m.evaluate();}
-  return Object.fromEntries(roots.map(root=>[root,modules.get(root).namespace]));
+  for(const root of rootNames){const m=modules.get(root);if(m.status==='unlinked')await m.link(linker);}
+  for(const root of rootNames){const m=modules.get(root);if(m.status==='linked')await m.evaluate();}
+  return Object.fromEntries(rootNames.map(root=>[root,modules.get(root).namespace]));
 }
