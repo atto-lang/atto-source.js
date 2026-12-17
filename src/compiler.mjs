@@ -1868,3 +1868,48 @@ export function checkPortableUnresolvedName(source,file) {
       primary:{file,startByte,endByte:startByte+name.length},related:[],fixes:[]}};
   }
 }
+
+// Syntax-only. Do not grant scheduling authority or emit executable IR.
+const lifecycleOps = new Set(['checkpoint','fork','migrate','hibernate',
+  'restore','suspend','resume','terminate']);
+export function inspectActorLifecycle(source) {
+  const {tokens} = lex(source);
+  let i = 0;
+  function take(kind, value) {
+    const t = tokens[i++];
+    if (t.kind !== kind || (value !== undefined && t.value !== value))
+      throw new CompileError('E_SYNTAX: expected ' + (value ?? kind), t);
+    return t;
+  }
+  function name(target = false) {
+    const t = take('id');
+    if ((AGGREGATE_RESERVED_WORDS.has(t.value) && !(target && t.value === 'actor')) ||
+        source.slice(t.offset,t.offset+t.value.length) !== t.value)
+      throw new CompileError('E_RESERVED: invalid lifecycle name', t);
+    return t.value;
+  }
+  let binding = null;
+  if (tokens[0].value === 'const') {
+    take('id','const');
+    binding = name();
+    take('sym','=');
+  }
+  const op = take('id');
+  const operation = op.value;
+  const capture = operation === 'checkpoint' || operation === 'fork';
+  if (!lifecycleOps.has(operation) || capture !== (binding !== null))
+    throw new CompileError('E_SYNTAX: invalid lifecycle operation or binding', op);
+  const bang = take('sym','!');
+  if (bang.offset !== op.offset + operation.length ||
+      !/[ \t\r\n\v\f]/.test(source[bang.offset+1] ?? ''))
+    throw new CompileError('E_BANG_KEYWORD_WHITESPACE: expected keyword! operand', bang);
+  const operand = name(operation !== 'fork' && operation !== 'restore');
+  let destination = null;
+  if (operation === 'migrate') {
+    take('sym',',');
+    destination = name();
+  }
+  take('sym',';');
+  take('eof');
+  return Object.freeze({binding,operation,operand,destination});
+}
