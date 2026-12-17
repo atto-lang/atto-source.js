@@ -25,6 +25,32 @@ const SPECS: &[Spec] = &[
         Mutation { name: "detach_before_commit", old: "(and adopt (not committed))", new: "false", queries: &[2, 8, 9] },
         Mutation { name: "notify_before_commit", old: "(define-fun notice () Bool (and adopt committed observer (= oldOther 0)))", new: "(define-fun notice () Bool (and adopt observer (= oldOther 0)))", queries: &[2, 6] },
         Mutation { name: "publish_before_reason", old: "(and reasonReady (distinct failure 1))", new: "(distinct failure 1)", queries: &[5, 11] }] },
+    Spec { key: "deadline", model: "formal/DeadlineLosingReservationInduction.smt2", hash: "3bf17b8ba18aff09ca518368d52bd490688a2fbb", expected: &["unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat", "sat"], first_only: false, mutations: &[Mutation { name: "ignore_timer_debt", old: "(and terminal (not retired) (= debt 0)", new: "(and terminal (not retired) (= other 0)", queries: &[2, 4] },
+        Mutation { name: "allow_stale_reserve", old: "(and (not terminal) (= timer 0)", new: "(and (= timer 0)", queries: &[2, 5] },
+        Mutation { name: "allow_double_settlement", old: "(and terminal (= timer 1)", new: "(and terminal (or (= timer 1) (= timer 2))", queries: &[2, 6] }] },
+    Spec { key: "initializer", model: "formal/CheckedScalarInitializerSequence.smt2", hash: "14b918682b35846d0236dd311521507badd2051d", expected: &["unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat", "sat", "sat", "sat", "sat", "sat"], first_only: false, mutations: &[Mutation { name: "skip-trap", old: "(ite active (ite ssa-ok (- 1) k) first)", new: "(ite active (- 1) first)", queries: &[3] },
+        Mutation { name: "commit-overflow", old: "(ite ssa-ok (store b k w) b)", new: "(ite active (store b k w) b)", queries: &[8] },
+        Mutation { name: "wrong-destination", old: "(ite ssa-ok (store b k w) b)", new: "(ite ssa-ok (store b l w) b)", queries: &[4] },
+        Mutation { name: "replace-prior-trap", old: "(ite active (ite ssa-ok (- 1) k) first)", new: "(ite active (ite ssa-ok (- 1) k) k)", queries: &[7] },
+        Mutation { name: "wrong-right-operand", old: "(define-fun y () Int (raw sub (select b l) (select b r)))", new: "(define-fun y () Int (raw sub (select b l) (select b l)))", queries: &[4] },
+        Mutation { name: "no-wrap-correction", old: "(define-fun w () Int (wrap y))", new: "(define-fun w () Int y)", queries: &[1] }] },
+    Spec { key: "receipt", model: "formal/PhysicalReceiptAccountingInduction.smt2", hash: "01344bb3338c21d6270051920912a97db76a0e2d", expected: &["unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat", "sat", "sat"], first_only: false, mutations: &[Mutation { name: "complete_without_finishing", old: "(owner s) true failure (delivered s)", new: "(owner s) false failure (delivered s)", queries: &[2] },
+        Mutation { name: "drop_callback_credit", old: "(bad s) true (ite (= (owner s) 0) (err s) (credit s))", new: "(bad s) true (ite (= (owner s) 0) 0 (credit s))", queries: &[3] },
+        Mutation { name: "duplicate_snapshot_credit", old: "(bad s) true (ite (= (owner s) 0) (err s) (credit s))", new: "(bad s) true (+ (credit s) (err s))", queries: &[3] },
+        Mutation { name: "retire_leaves_active", old: "(mk true (published s) (ite (= (owner s) 0) 2 (owner s))", new: "(mk true (published s) (owner s)", queries: &[4] },
+        Mutation { name: "publish_loses_snapshot_credit", old: "(ite (= (owner s) 2) (err s) (credit s))))", new: "(credit s)))", queries: &[5] },
+        Mutation { name: "publish_before_completion", old: "(and (retired s) (not (published s)) (=> (= (owner s) 2) (finished s))))", new: "(and (retired s) (not (published s))))", queries: &[5] },
+        Mutation { name: "callback_before_completion", old: "(and (finished s) (not (delivered s))))", new: "(not (delivered s)))", queries: &[3] }] },
+    Spec { key: "startup", model: "formal/CarrierStartupRollbackInduction.smt2", hash: "b4df6c743ec40af2c4eb038db8aef5c854adec4f", expected: &["unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat", "sat", "sat", "sat", "sat", "sat"], first_only: false, mutations: &[Mutation { name: "reserve_without_physical", old: "(debt s) (+ (physical s) 1)))", new: "(debt s) (physical s)))", queries: &[2] },
+        Mutation { name: "launch_keeps_reservation", old: "(u s) 0 (+ (l s) 1)", new: "(u s) 1 (+ (l s) 1)", queries: &[2] },
+        Mutation { name: "exit_keeps_latch", old: "(- (debt s) 1) (- (physical s) 1)", new: "(debt s) (- (physical s) 1)", queries: &[2] },
+        Mutation { name: "rollback_keeps_physical", old: "(- (physical s) (r s))))", new: "(physical s)))", queries: &[2, 7] },
+        Mutation { name: "rollback_keeps_latch", old: "(- (debt s) (+ (u s) (r s)))", new: "(debt s)", queries: &[2, 7] },
+        Mutation { name: "publish_before_ready", old: "(and (= (stage s) 1) (= (u s) 0) (= (r s) 0) (= t (publish s)))", new: "(and (= (stage s) 1) (= t (publish s)))", queries: &[2] },
+        Mutation { name: "admit_after_stop", old: "(and (= (mode s) 0) (gate s)))", new: "(gate s))", queries: &[4] },
+        Mutation { name: "admit_before_ready", old: "(and (= (mode s) 0) (gate s)))", new: "(= (mode s) 0))", queries: &[3] },
+        Mutation { name: "publish_with_unattempted", old: "(and (= (stage s) 1) (= (u s) 0) (= (r s) 0) (= t (publish s)))", new: "(and (= (stage s) 1) (= (r s) 0) (= t (publish s)))", queries: &[2] },
+        Mutation { name: "publish_with_reserved", old: "(and (= (stage s) 1) (= (u s) 0) (= (r s) 0) (= t (publish s)))", new: "(and (= (stage s) 1) (= (u s) 0) (= t (publish s)))", queries: &[2] }] },
 ];
 fn rows<'a>(out: &'a [u8], err: &[u8], ok: bool) -> Result<Vec<&'a str>, &'static str> {
     if !ok || !err.is_empty() { return Err("solver exit or diagnostics"); }
@@ -103,8 +129,8 @@ mod tests {
         assert!(change("a","","b",false).is_err());
     }
     #[test] fn census() {
-        assert_eq!(SPECS.len(),5);
-        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),21);
+        assert_eq!(SPECS.len(),9);
+        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),47);
         for s in SPECS { for m in s.mutations { for &n in m.queries { assert_eq!(s.expected[n-1],"unsat"); } } }
     }
 }
