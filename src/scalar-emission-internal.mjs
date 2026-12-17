@@ -4,13 +4,25 @@
 import {validateScalarIR} from './scalar-ir.mjs';
 import {CompileError} from './compile-error.mjs';
 import {ENTRY_METERING_PRELUDE} from './entry-metering-v1.mjs';
-export function emitValidated(input,prior,metered=false,externalCount=0) {
+export function emitValidated(input,prior,metered=false,externalCount=0,stable=false) {
   const ir = validateScalarIR(input);
   if(!Number.isSafeInteger(externalCount)||externalCount<0||externalCount>128||externalCount>=ir.functions.length||
      (externalCount&&metered)||ir.functions.slice(0,externalCount).some(f=>f.pub||f.body.kind!=='int'||f.body.value!=='0'))
     throw new CompileError('invalid external scalar slot boundary');
   const next=new Map();let emitted=0,reused=0;
   const fns = ir.functions;
+  const slots = new Map(fns.map((f,i)=>[f.name,i]));
+  // NUL separators are internal relocation markers, never emitted JS.
+  const slot = i => stable?'\u0000'+fns[i].name+'\u0000':String(i);
+  const relocate = body => {
+    const parts=body.split('\u0000');
+    if(parts.length%2!==1)throw new CompileError('invalid stable fragment relocation');
+    for(let i=1;i<parts.length;i+=2){
+      if(!slots.has(parts[i]))throw new CompileError('unknown stable fragment relocation');
+      parts[i]=String(slots.get(parts[i]));
+    }
+    return parts.join('');
+  };
   function lower(e, depth = 0) {
     if (depth > 384) throw new CompileError('expression depth limit during lowering');
     if (e.kind === 'int') return e.value + 'n';
@@ -31,7 +43,7 @@ export function emitValidated(input,prior,metered=false,externalCount=0) {
         lower(e.first, depth+1)+','+lower(e.second, depth+1)+')';
     }
     if (e.kind === 'call') {
-      return '_f' + e.target + '(' + e.args.map(arg => lower(arg, depth+1)).join(',') + ')';
+      return '_f' + slot(e.target) + '(' + e.args.map(arg => lower(arg, depth+1)).join(',') + ')';
     }
     throw new CompileError('invalid IR expression');
   }
@@ -55,14 +67,16 @@ export function emitValidated(input,prior,metered=false,externalCount=0) {
     if(i<externalCount)return;
     // Names and visibility affect the rebuilt export table, not the numeric
     // function fragment. The validated body contains resolved slot indices.
-    const key=JSON.stringify([metered,externalCount,i,f.params.length,f.body]);
+    // Stable mode keys the declaration and its resolved symbolic call targets.
+    // Current numeric slots are relocated at assembly, not inherited from cache.
+    const key=stable?JSON.stringify(['stable-v1',metered,externalCount,f.name,f.params.length,f.body],(k,v)=>k==='target'?fns[v].name:v):JSON.stringify([metered,externalCount,i,f.params.length,f.body]);
     let body=prior.get(key);
     if(body===undefined){
       const params=f.params.map((_,j)=>'_p'+j);
-      body=['function _f'+i+'('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
+      body=['function _f'+slot(i)+'('+params.join(',')+'){',...(metered?['_cooperate();']:[]),...params.map(p=>'_int('+p+');'),'return '+lower(f.body)+';','}'].join('\n');
       emitted++;
     }else reused++;
-    next.set(key,body);out.push(body);
+    next.set(key,body);out.push(stable?relocate(body):body);
   });
   if(externalCount){
     out.push('const api=Object.create(null);');
