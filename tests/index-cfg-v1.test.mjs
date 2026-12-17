@@ -164,3 +164,23 @@ test('CFG and declaration identity use the same lossless logical unit contract',
   assert.throws(()=>indexCfgV1(chain,'x'.repeat(1048576)),/CFG output budget/);
   assert.equal(compileAttoScalarV1(chain),before);
 });
+
+test('CFG receipt budget includes exact escaped identity cost before projection',()=>{
+  const limit=1048576;
+  const before=compileAttoScalarV1(chain);
+  const fixed=Buffer.byteLength(indexCfgV1(chain,'x'),'utf8')-1;
+  assert.ok(fixed>0&&fixed<limit);
+  const payload=limit-fixed;
+  const keys=['x'.repeat(payload),'"'.repeat(Math.floor(payload/2))+'x'.repeat(payload%2)];
+  for(const key of keys){
+    const wire=indexCfgV1(chain,key);
+    assert.equal(Buffer.byteLength(wire,'utf8'),limit);
+    assert.equal(JSON.parse(wire).unit,key);
+    assert.equal(indexCfgV1(chain,key),wire);
+    assert.throws(()=>indexCfgV1(chain,key+'x'),/CFG output budget/);
+  }
+  for(const key of ['x'.repeat(limit+1),'é'.repeat(limit/2+1),'"'.repeat(limit/2)])
+    assert.throws(()=>indexCfgV1(chain,key),/CFG output budget/);
+  assert.equal(compileAttoScalarV1(chain),before);
+  console.log('JS_CFG_RECEIPT_BOUNDARY_PASS exact=2 one_over=2 preflight=3');
+});
