@@ -1563,6 +1563,26 @@ function checkedSourceTokens(source, allowLambdaPairs = false) {
   rejectAmbiguousProductFactories(tokens);
   return tokens;
 }
+// Match only the typed scalar local signature admitted by int-const-lambda-v1.
+// The lexer already canonicalizes all four may-suspend spellings.
+function ordinaryScalarSlot(tokens, marker) {
+  let i=marker-1;
+  function take(value) {
+    if (tokens[i]?.value !== value) return false;
+    i--;
+    return true;
+  }
+  if (!take('=') || !take('int') || !take('->') || !take(')')) return false;
+  if (!take('(')) {
+    do {
+      if (!take('int') && !take('bool')) return false;
+    } while (take(','));
+    if (!take('(')) return false;
+  }
+  if (!take('fnc') || !take(':') || tokens[i]?.kind!=='id') return false;
+  return ['const','val'].includes(tokens[i-1]?.value);
+}
+
 function rejectSuspension(tokens) {
   // Diagnose repeated or conflicting color tokens before the existing
   // scalar-only positive-effect rejection. Require a named callable
@@ -1575,6 +1595,12 @@ function rejectSuspension(tokens) {
     if(j-i>1&&['fnc','routine'].includes(tokens[j]?.value))
       throw new CompileError('E_DUPLICATE_EFFECT: conflicting or duplicate suspension markers',tokens[i+1]);
     i=j-1;
+  }
+  for (let i=0; i<tokens.length; i++) {
+    const t=tokens[i];
+    if (t.kind==='id' && t.value==='suspends' && tokens[i+1]?.value==='|' &&
+        ordinaryScalarSlot(tokens,i))
+      throw new CompileError('E_CALLBACK_EFFECT: expected non-suspending fnc, received suspends lambda',t);
   }
   // Preserve the existing scalar effect-admission decision.
   const suspension=tokens.find(t=>t.kind==='id'&&t.value==='suspends');
