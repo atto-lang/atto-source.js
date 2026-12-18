@@ -1,3 +1,4 @@
+import {memorySlot,groupHandler} from './actor-memory-group.mjs';
 import {compile_actor_state_counter} from './actor-state-counter.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
 import {preflightCoreFutureOwnership} from './core-future-ownership.mjs';
@@ -198,6 +199,20 @@ function checked_tokens(source) {
   reject_unsupported_mutex_constructor(tokens);
   return tokens;
 }
+// Explicit opt-in. Keep the default worker ABI and allocation cost unchanged.
+export function transpile_actor_group(source, {capacity = 64} = {}) {
+  const handler = groupHandler(capacity);
+  const tokens = checked_tokens(source);
+  if (tokens[0] !== 'define' || tokens[1] === 'enum')
+    throw new TranspileError('E_ACTOR_GROUP_UNSUPPORTED');
+  if (tokens.includes('<<') || tokens.includes('>>')) throw new TranspileError('E_IO_UNSUPPORTED');
+  const guest = tokens.includes('handle_state')
+    ? compile_actor_state_counter(tokens, code => { throw new TranspileError(code); }, true)
+    : transpile_actor_tokens(tokens, true);
+  return {...guest, guest_abi:'atto.js.actor-memory-group.v1', capacity,
+    module_source:guest.module_source + handler};
+}
+
 export function transpile_to_worker(source) {
   const tokens=checked_tokens(source);
   if(tokens.includes('<<')||tokens.includes('>>'))throw new TranspileError('E_IO_UNSUPPORTED');
@@ -417,7 +432,7 @@ export function transpile_to_worker(source) {
 // a single actor with one signed-i64 state field, additive ActorMail<int>
 // receive, println, and main spawning exactly one actor. No JS source eval,
 // arbitrary guest expressions, or implicit widening of the language grammar.
-function transpile_actor_tokens(tokens) {
+function transpile_actor_tokens(tokens, linear = false) {
   let i=0;
   const peek=()=>tokens[i];
   const expect=token=>{
@@ -509,7 +524,7 @@ function transpile_actor_tokens(tokens) {
       'export async function create_tenant({tenant,generation}={}){',
     " if(typeof tenant!==\"string\"||tenant.length===0||tenant.length>128||tenant.trim()!==tenant)throw new Error(\"E_TENANT_ID\");if(!Number.isSafeInteger(generation)||generation<1||generation>2147483647)throw new Error(\"E_TENANT_GENERATION\");",
       ' let initialized=false;',
-      ' let state='+initial+';',
+      linear ? memorySlot(initial,true) : ' let state='+initial+';',
       ' return {',
       '  async on_message(){',
       "   if(initialized)throw new Error('E_MAIN_ALREADY_CALLED');",
@@ -523,7 +538,7 @@ function transpile_actor_tokens(tokens) {
       "    throw new Error('E_ROUTE_WIRE');",
       '   const raw=new DataView(buffer).getUint8(0);',
       "   if(raw!==0&&raw!==1)throw new Error('E_ROUTE_WIRE');",
-      '   state=raw===1;',
+      linear ? '   slot.value=raw===1; const state=slot.value;' : '   state=raw===1;',
       "   return {value:'delivered',stdout:String(state)+'\\n',actors:1};",
       '  }',
       ' };',
@@ -585,7 +600,7 @@ function transpile_actor_tokens(tokens) {
     " if(typeof tenant!==\"string\"||tenant.length===0||tenant.length>128||tenant.trim()!==tenant)throw new Error(\"E_TENANT_ID\");if(!Number.isSafeInteger(generation)||generation<1||generation>2147483647)throw new Error(\"E_TENANT_GENERATION\");",
     ' let initialized=false;',
     ' let terminated=false;',
-    ' let total='+initial+'n;',
+    linear ? memorySlot(initial+'n') : ' let total='+initial+'n;',
     ' return {',
     '  async on_message(){',
     "   if(initialized)throw new Error('E_MAIN_ALREADY_CALLED');",
@@ -599,9 +614,10 @@ function transpile_actor_tokens(tokens) {
     "   if(wire_type!=='i64'||!(buffer instanceof ArrayBuffer)||buffer.byteLength!==8)",
     "    throw new Error('E_ROUTE_WIRE');",
     '   try {',
+    ...(linear ? ['    const total=slot.value;'] : []),
     bounded ? '    const command=new DataView(buffer).getBigInt64(0,true); const next=command===1n?0n:command===0n&&total<100n?total+1n:total;' : '    const next=checked(total+new DataView(buffer).getBigInt64(0,true));',
-    '    total=next;',
-    "    return {value:'delivered',stdout:String(total)+'\\n',actors:1};",
+    linear ? '    slot.value=next;' : '    total=next;',
+    "    return {value:'delivered',stdout:String("+ (linear ? 'slot.value' : 'total') +")+'\\n',actors:1};",
     '   } catch(error) {',
     "    if(error?.message==='E_GUEST_PANIC_1') {",
     '     terminated=true;',

@@ -1,3 +1,5 @@
+import {normalizeSelectFailure} from './select-failure.mjs';
+
 const MAX_SELECT_CAPACITY = 4096;
 
 class SelectRegistration {
@@ -65,6 +67,8 @@ export class SelectArbiter {
   get winner() { return this.#terminal === 'won' ? this.#winner : null; }
   get cancelled() { return this.#terminal === 'cancelled'; }
   get cleanupFailure() { return this.#cleanupFailure; }
+  // Diagnostic: callbacks still retained by slots, not callbacks already in flight.
+  get retainedRevokerCount() { return this.#slots.filter(slot => slot.revoke !== null).length; }
 
   registerCase(index) {
     this.#rejectCommitReentry();
@@ -167,6 +171,8 @@ export class SelectArbiter {
     this.#terminal = 'won';
     this.#winner = index;
     slot.state = 'winner';
+    // The winning registration is consumed; drop its cancellation capture.
+    slot.revoke = null;
 
     const callbacks = [];
     for (let i = 0; i < this.#slots.length; i++) {
@@ -197,7 +203,7 @@ export class SelectArbiter {
       try {
         callback();
       } catch (error) {
-        firstFailure ??= error instanceof Error ? error : new Error(String(error));
+        firstFailure ??= normalizeSelectFailure(error);
       }
     }
     if (firstFailure !== null) this.#recordCleanupFailure(firstFailure);
@@ -205,7 +211,7 @@ export class SelectArbiter {
 
   #recordCleanupFailure(error) {
     if (this.#cleanupFailure !== null) return;
-    this.#cleanupFailure = error instanceof Error ? error : new Error(String(error));
+    this.#cleanupFailure = normalizeSelectFailure(error);
   }
 
   #rejectCommitReentry() {
