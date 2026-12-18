@@ -14,6 +14,8 @@ on:
       - 'tests/checked-i32-scale-composition.test.mjs'
       - 'formal/checked-i32-scale-subtract-composition.smt2'
       - 'formal/checked-i32-strength-reduction-factor.smt2'
+      - 'tests/checked-i32-guard-boundary-matrix-v1.test.mjs'
+      - 'tests/fixtures/checked-i32-guard-boundary-matrix-v1.json'
 permissions:
   contents: read
 jobs:
@@ -86,6 +88,12 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/scale-subtract.log"
           node --test tests/checked-i32-scale-composition.test.mjs | tee "$RUNNER_TEMP/scale-composition.log"
           grep -F 'JS_SCALE_COMPOSITION_PASS builds=120 values=676 static_denials=120 runtime_traps=60 named_literal_control=1' "$RUNNER_TEMP/scale-composition.log"
+      - name: Execute unchanged canonical guard matrix
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/fixtures/checked-i32-guard-boundary-matrix-v1.json)" = 55976da3e81412321747a07e8318585d3fa3c340
+          node --test tests/checked-i32-guard-boundary-matrix-v1.test.mjs | tee "$RUNNER_TEMP/guard.log"
+          grep -F 'JS_I32_GUARD_MATRIX_PASS values=327 traps=3 static_denials=2' "$RUNNER_TEMP/guard.log"
       - name: Record final exact revision
         run: |
           git diff --exit-code HEAD --

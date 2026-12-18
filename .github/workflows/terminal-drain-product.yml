@@ -1,0 +1,71 @@
+name: Terminal drain independent-lane product
+on:
+  pull_request:
+    paths:
+      - 'src/actor-terminal-drain.mjs'
+      - 'src/actor-generation-fence.mjs'
+      - 'tests/actor-generation-queued-replay.test.mjs'
+      - 'tests/actor-generation-replacement.test.mjs'
+      - 'tests/actor-generation-commit-unwind.test.mjs'
+      - 'tests/terminal-drain-product.test.mjs'
+      - 'formal/terminal-drain-product.smt2'
+      - 'formal/terminal-drain-n-lane.smt2'
+      - 'formal/terminal-drain-generation.smt2'
+      - 'formal/terminal-drain-owner-identity.smt2'
+      - '.github/workflows/terminal-drain-product.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  product:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Execute exact reducer and product contract
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/actor-terminal-drain.mjs)" = ce1b68ee19786d57e1d8bd26590468f182811ce3
+          test "$(git hash-object tests/terminal-drain-product.test.mjs)" = 32d338f471ca94aff3e2fef5e6d11a24bc667782
+          test "$(git hash-object formal/terminal-drain-product.smt2)" = 1ed916c7487304da8b6d2beef8452d7a8437933c
+          node --test tests/terminal-drain-product.test.mjs | tee "$RUNNER_TEMP/product.txt"
+          grep -Fxq '# PASS PRODUCT schedules=14406 steps=28812 commutations=4802' "$RUNNER_TEMP/product.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 formal/terminal-drain-product.smt2 > "$RUNNER_TEMP/product-proof.txt"
+          printf '%s\n' unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/product-expected.txt"
+          diff -u "$RUNNER_TEMP/product-expected.txt" "$RUNNER_TEMP/product-proof.txt"
+          cat "$RUNNER_TEMP/product-proof.txt"
+          test "$(git hash-object formal/terminal-drain-n-lane.smt2)" = bf038a19a413c31d68fceb85924a5bc24fe87332
+          z3 formal/terminal-drain-n-lane.smt2 > "$RUNNER_TEMP/n-lane-proof.txt"
+          diff -u "$RUNNER_TEMP/product-expected.txt" "$RUNNER_TEMP/n-lane-proof.txt"
+          cat "$RUNNER_TEMP/n-lane-proof.txt"
+          test "$(git hash-object formal/terminal-drain-generation.smt2)" = e9621a4ba128ec163cae4ddf2aebad8218cd5280
+          z3 formal/terminal-drain-generation.smt2 > "$RUNNER_TEMP/generation-proof.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/generation-expected.txt"
+          diff -u "$RUNNER_TEMP/generation-expected.txt" "$RUNNER_TEMP/generation-proof.txt"
+          cat "$RUNNER_TEMP/generation-proof.txt"
+          test "$(git hash-object src/actor-generation-fence.mjs)" = 13a75affc510f269c46dcfadf4215ff70885e629
+          test "$(git hash-object tests/actor-generation-queued-replay.test.mjs)" = 4dd05ca94e85c3a346978b744ca11a627a87b2b9
+          node --test tests/actor-generation-queued-replay.test.mjs | tee "$RUNNER_TEMP/queued-generation.txt"
+          grep -Fxq '# PASS QUEUED_GENERATION schedules=100 probes=320 callbacks=160 denials=160' "$RUNNER_TEMP/queued-generation.txt"
+          test "$(git hash-object tests/actor-generation-replacement.test.mjs)" = 936731d77d5d19c6cbf6ceacda1aa3fd18cd4232
+          node --test tests/actor-generation-replacement.test.mjs | tee "$RUNNER_TEMP/generation-replacement.txt"
+          grep -Fxq '# PASS REPLACEMENT schedules=108 probes=1296 callbacks=216 denials=1080 equal_foreign=216' "$RUNNER_TEMP/generation-replacement.txt"
+          test "$(git hash-object formal/terminal-drain-owner-identity.smt2)" = 1edd63440a8bb7a74059fb85d38584e23d95e285
+          z3 formal/terminal-drain-owner-identity.smt2 > "$RUNNER_TEMP/owner-identity.txt"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/owner-identity-expected.txt"
+          diff -u "$RUNNER_TEMP/owner-identity-expected.txt" "$RUNNER_TEMP/owner-identity.txt"
+          cat "$RUNNER_TEMP/owner-identity.txt"
+          node --test tests/actor-generation-commit-unwind.test.mjs | tee "$RUNNER_TEMP/generation-unwind.txt"
+          grep -Fxq '# PASS GENERATION_COMMIT_UNWIND schedules=128 callbacks=192 denials=128 nested_denials=384 unwinds=64' "$RUNNER_TEMP/generation-unwind.txt"
