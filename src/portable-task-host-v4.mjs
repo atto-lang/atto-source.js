@@ -56,14 +56,25 @@ export function createPortableTaskArenaHostV4({
     throw new Error('E_V4_CAPACITY');
   const active=new Map(),capacity=16;
   let closed=false,started=0,turns=0,resumes=0,cleanups=0,peak=0,liveFrames=0;
-  let errors=0;
+  let errors=0,quarantined=false;
 
+  // If destruction fails, the entire instance is suspect. Stop calling its
+  // exports, reject every other logical task, and retire all owner identities.
+  // liveFrames intentionally retains the count of physically unconfirmed frames.
+  function quarantine(cause) {
+    quarantined=true; closed=true;
+    for(const peer of [...active.values()]) {
+      if(peer.finished)continue;
+      const error=new Error('E_V4_ARENA_QUARANTINED',{cause});
+      settle(peer,error);
+    }
+  }
   function settle(task,error,value) {
     if(task.finished)return;
     task.finished=true;
     let cause=error;
     try{
-      if(task.handle>0){
+      if(task.handle>0 && !quarantined){
         if(error){
           try{
             const status=api.task_cancel_v4(task.handle,task.ownerId,task.epoch);
@@ -78,10 +89,10 @@ export function createPortableTaskArenaHostV4({
         }catch(e){
           cause??=e;
           // A guest with a failed destructor is not safe to reuse.
-          closed=true;
+          quarantine(e);
         }
-        task.handle=0;
       }
+      task.handle=0; // logical authority revoked even when physical drop failed
     }finally{
       active.delete(task.owner);
       loop.requestRetireOwner(task.owner,task.epoch);
@@ -179,7 +190,7 @@ export function createPortableTaskArenaHostV4({
   return Object.freeze({
     version:PORTABLE_TASK_V4,capacity,spawn,close,
     get stats(){return Object.freeze({
-      closed,live:active.size,liveFrames,started,turns,resumes,cleanups,peak,errors
+      closed,quarantined,live:active.size,liveFrames,started,turns,resumes,cleanups,peak,errors
     });}
   });
 }

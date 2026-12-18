@@ -1,10 +1,11 @@
+import {memorySlot} from './actor-memory-group.mjs';
 // Checked, intentionally narrow actor-owned state profile for the trusted JS
 // worker backend. Consumes already-sanitized lexer tokens from transpile-worker.
 // NO guest expressions, arbitrary callbacks, or source text are emitted as JS.
 // Exact actor state and guarded mode proof is required before compilation.
 const MAX = 9223372036854775807n;
 
-export function compile_actor_state_counter(tokens, fail) {
+export function compile_actor_state_counter(tokens, fail, linear = false) {
   let i = 0;
   const peek = () => tokens[i];
   const take = token => peek() === token ? (i++, true) : false;
@@ -36,7 +37,13 @@ export function compile_actor_state_counter(tokens, fail) {
     if (binder && name !== binder) fail('E_STATE_BORROW');
     return name;
   };
-  expect('define'); expect('actor'); const actor = ident(); expect('as');
+  expect('define');
+  // This closed synchronous profile already executes exactly one turn at a
+  // time. An explicit serial marker does not widen its runtime capabilities.
+  take('serial');
+  expect('actor'); const actor = ident();
+  if (take('receives')) expect('int');
+  expect('as');
   let field = null;
   let hasInitializer = false;
   let initial = 0n;
@@ -62,6 +69,9 @@ export function compile_actor_state_counter(tokens, fail) {
     expect(')'); expect(';'); expect('}');
   }
 
+  // Both inline spellings denote the same runtime-only ingress. Do not
+  // accept pub/external visibility or expose a callable receiver on the ref.
+  take('mtd');
   expect('receive'); expect('('); expect('ActorMail'); expect('<'); expect('int'); expect('>');
   const mail = ident(); expect(')'); expect(':'); expect('void');
   expect('using'); expect('state'); expect('.'); expect('read'); expect(',');
@@ -111,25 +121,25 @@ export function compile_actor_state_counter(tokens, fail) {
     ' if(!Number.isSafeInteger(generation)||generation<=0||generation>2147483647)',
     '    throw new Error("E_TENANT_GENERATION");',
     ' let started=false,retired=false,draining=false;',
-    ` let count=${initial}n;`,
+    linear ? memorySlot(initial+'n') : ` let count=${initial}n;`,
     ' let pending=false;',
     ' const check_live=()=>{if(retired)throw new Error("E_ACTOR_RETIRED");};',
     ' const deliver=(value)=>{',
     '  check_live();',
     '  if(typeof value!=="bigint")throw new Error("E_ROUTE_WIRE");',
-    '  const next=count+value;',
+    linear ? '  const next=slot.value+value;' : '  const next=count+value;',
     '  if(next>MAX||next<MIN){',
     "   retired=true;pending=false;const e=new Error('E_GUEST_PANIC_1');",
     `   e.actor_failure={kind:'panic',actor_id:1,parent_id:0,actor_type:'${actor}',reason:'E_GUEST_PANIC_1'};`,
     '   throw e;',
     '  }',
-    '  count=next;',
-    "  return {value:'delivered',stdout:String(count)+'\\n',actors:1};",
+    linear ? '  slot.value=next;' : '  count=next;',
+    "  return {value:'delivered',stdout:String("+ (linear ? 'slot.value' : 'count') +")+'\\n',actors:1};",
     ' };',
     ' return {',
     '  async on_message(){',
     '   check_live();if(started)throw new Error("E_MAIN_ALREADY_CALLED");',
-    `   count=${initializedOnStart ? startedValue : initial}n;started=true;`,
+    `   ${linear ? "slot.value" : "count"}=${initializedOnStart ? startedValue : initial}n;started=true;`,
     '   pending=true;',
     `   return {value:'${mainValue}',stdout:'',actors:1};`,
     '  },',
