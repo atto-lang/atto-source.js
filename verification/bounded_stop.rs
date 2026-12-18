@@ -15,6 +15,7 @@ impl State {
     fn rank(self) -> i32 {
         2*self.q+self.r+self.d+self.o+self.w+self.p+if self.returned {0} else {1}
     }
+    fn shortest_rank(self) -> i32 { self.rank()-self.q.min(self.p) }
     fn physical(self) -> bool {
         self.q+self.r+self.d+self.o+self.w+self.p == 0
     }
@@ -37,7 +38,7 @@ const KINDS: [&str;9] = ["claim","remove-own","remove-other","settle-own",
     "settle-other","finish","abandon","exit","return-own"];
 const EXPECTED: [u64;9] = [62986,114974,114974,136383,162303,88818,139218,139218,36436];
 #[derive(Default,Debug)]
-struct Census { states:u64, transitions:u64, returned_not_physical:u64, kinds:[u64;9] }
+struct Census { states:u64, transitions:u64, returned_not_physical:u64, kinds:[u64;9], exact_paths:u64 }
 fn compositions(total:i32, i:usize, slots:&mut [i32;6], visit:&mut impl FnMut([i32;6])) {
     if i==5 {
         slots[i]=total;
@@ -54,7 +55,7 @@ fn observe(s:State, accepted:i32, capacity:i32, carriers:i32, c:&mut Census) {
     c.states+=1;
     let rank=s.rank();
     let edges=s.edges();
-    assert!(rank>=0,"negative rank {s:?}");
+    assert!(rank>=0 && rank<=accepted+accepted.min(capacity)+2*carriers+1,"rank bound {s:?}");
     assert_eq!(edges.iter().any(Option::is_some),rank>0,"progress {s:?}");
     assert_eq!(rank==0,s.physical()&&s.returned,"terminal {s:?}");
     assert!(!s.physical() || s.done+s.retired==accepted,"conservation {s:?}");
@@ -63,11 +64,35 @@ fn observe(s:State, accepted:i32, capacity:i32, carriers:i32, c:&mut Census) {
         if let Some(t)=t {
             c.transitions+=1; c.kinds[i]+=1;
             assert!(t.valid(accepted,capacity,carriers),"invariant {s:?} -> {t:?}");
-            assert!(t.rank()<rank,"rank {s:?} -> {t:?}");
+            assert_eq!(rank-t.rank(),if i==0 {2} else {1},"rank {s:?} -> {t:?}");
+            assert!((0..=1).contains(&(s.shortest_rank()-t.shortest_rank())),"shortest rank {s:?} -> {t:?}");
             assert!(!s.physical()||t.physical(),"physical stable");
             assert!(!s.returned||t.returned,"return stable");
             assert!(t.q<=s.q,"late publication");
         }
+    }
+    // Every complete trace has length between R-min(q,p) and R:
+    // R loses 1 or 2 per step, shortest_rank loses at most 1.
+    // Construct every intermediate length by taking k claims then only
+    // unit-decrement transitions. No time or concrete runtime claim.
+    for k in 0..=s.q.min(s.p) {
+        let mut cursor=s;
+        let mut length=0;
+        for _ in 0..k {
+            cursor=cursor.edges()[0].expect("enabled claim");
+            length+=1;
+        }
+        while cursor.rank()>0 {
+            let next=cursor.edges().into_iter().skip(1).flatten().next()
+                .expect("enabled unit-decrement successor");
+            assert_eq!(next.rank(),cursor.rank()-1);
+            cursor=next;
+            length+=1;
+            assert!(length<=rank);
+        }
+        assert!(cursor.physical()&&cursor.returned);
+        assert_eq!(length,rank-k);
+        c.exact_paths+=1;
     }
 }
 fn enumerate()->Census {
@@ -95,6 +120,8 @@ fn main() {
     let c=enumerate();
     assert_eq!((c.states,c.transitions,c.returned_not_physical),(255826,995310,35716));
     assert_eq!(c.kinds,EXPECTED);
+    assert_eq!(c.exact_paths,332372);
+    println!("STOP_EXACT_INTERVAL_PASS paths=332372 ABSTRACT_ONLY");
     assert_eq!(c.kinds.iter().sum::<u64>(),c.transitions);
     for (name,count) in KINDS.iter().zip(c.kinds) {println!("{name}={count}");}
     println!("STOP_ENUMERATION_PASS states={} transitions={} returned_not_physical={} kinds=9 ABSTRACT_ONLY",
@@ -103,6 +130,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_census_and_intervals() {
+        let c=enumerate();
+        assert_eq!((c.states,c.transitions,c.returned_not_physical),(255826,995310,35716));
+        assert_eq!(c.kinds,EXPECTED);
+        assert_eq!(c.exact_paths,332372);
+    }
     #[test]
     fn terminal_and_return_are_distinct() {
         let s=State{q:0,r:0,d:0,o:1,done:0,retired:0,w:0,p:0,returned:true};
