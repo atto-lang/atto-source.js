@@ -4,14 +4,14 @@ on:
     paths:
       - 'formal/RefundDurableReceipt.smt2'
       - 'verification/refund_durable_receipt.py'
-      - 'verification/refund_durable_receipt_mutations.py'
+      - 'formal/replay_abstract_model_suite.rs'
       - '.github/workflows/refund-durable-receipt.yml'
   push:
     branches: [main]
     paths:
       - 'formal/RefundDurableReceipt.smt2'
       - 'verification/refund_durable_receipt.py'
-      - 'verification/refund_durable_receipt_mutations.py'
+      - 'formal/replay_abstract_model_suite.rs'
       - '.github/workflows/refund-durable-receipt.yml'
   workflow_dispatch:
 permissions:
@@ -25,6 +25,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: 1.88.0
       - name: Exact proof and transactional process tests
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -33,13 +36,18 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object formal/RefundDurableReceipt.smt2)" = 1e1b4e6ab709061ad08e10b465edcdd35c63da7e
           test "$(git hash-object verification/refund_durable_receipt.py)" = c4248dfb6fad40729f7810e6ca1c7f8141896e60
-          test "$(git hash-object verification/refund_durable_receipt_mutations.py)" = fe34d8adc710221648fca970450e650dd1204e96
+          test "$(git hash-object formal/replay_abstract_model_suite.rs)" = "$(git rev-parse HEAD:formal/replay_abstract_model_suite.rs)"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           timeout 60s z3 formal/RefundDurableReceipt.smt2 | tee "$RUNNER_TEMP/result"
           { for ((i=0;i<8;i++)); do echo unsat; done; for ((i=0;i<3;i++)); do echo sat; done; } | diff - "$RUNNER_TEMP/result"
-          timeout 300s python3 verification/refund_durable_receipt_mutations.py
-          timeout 300s python3 -O verification/refund_durable_receipt_mutations.py
+          for opt in 0 2; do
+            rustc --edition=2021 -D warnings -C opt-level="$opt" --test formal/replay_abstract_model_suite.rs -o "$RUNNER_TEMP/refund-replay-tests"
+            timeout 60s "$RUNNER_TEMP/refund-replay-tests"
+            rustc --edition=2021 -D warnings -C opt-level="$opt" formal/replay_abstract_model_suite.rs -o "$RUNNER_TEMP/refund-replay"
+            timeout 120s "$RUNNER_TEMP/refund-replay" refund | tee "$RUNNER_TEMP/refund-replay.log"
+            grep -Fx 'PROOF_REPLAY_PASS refund UNSAT=8 SAT=3 MUTANTS=4 ABSTRACT_ONLY' "$RUNNER_TEMP/refund-replay.log"
+          done
           timeout 120s python3 verification/refund_durable_receipt.py
           timeout 120s python3 -O verification/refund_durable_receipt.py
           test -z "$(git status --porcelain --untracked-files=all)"

@@ -1,4 +1,4 @@
-//! Shared, fail-closed replay for thirteen abstract conformance models.
+//! Shared, fail-closed replay for fourteen abstract conformance models.
 use std::{fs, io::Write, process::{Command, Stdio}};
 struct Mutation { name: &'static str, old: &'static str, new: &'static str, queries: &'static [usize] }
 struct Spec { key: &'static str, model: &'static str, hash: &'static str, expected: &'static [&'static str], first_only: bool, mutations: &'static [Mutation] }
@@ -82,6 +82,12 @@ const SPECS: &[Spec] = &[
         Mutation { name: "overcredit_claim", old: "(- (rank q r d o w p u) (m q p))", new: "(- (rank q r d o w p u) (* 2 (m q p)))", queries: &[3] },
         Mutation { name: "stuck_precheck", old: "(- p 1) p))", new: "p p))", queries: &[5] },
     ] },
+    Spec { key: "refund", model: "formal/RefundDurableReceipt.smt2", hash: "1e1b4e6ab709061ad08e10b465edcdd35c63da7e", expected: &["unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat", "sat", "sat", "sat"], first_only: false, mutations: &[
+        Mutation { name: "duplicate-refund", old: "(not receipt)))", new: "true))", queries: &[3] },
+        Mutation { name: "split-receipt", old: "(or receipt apply)", new: "receipt", queries: &[2] },
+        Mutation { name: "premature-ack", old: "(and (= op 1) auth receipt)", new: "(and (= op 1) auth)", queries: &[5] },
+        Mutation { name: "refund-on-fault", old: "(not pre-fault)", new: "true", queries: &[4] },
+    ] },
 ];
 fn rows<'a>(out: &'a [u8], err: &[u8], ok: bool) -> Result<Vec<&'a str>, &'static str> {
     if !ok || !err.is_empty() { return Err("solver exit or diagnostics"); }
@@ -160,8 +166,8 @@ mod tests {
         assert!(change("a","","b",false).is_err());
     }
     #[test] fn census() {
-        assert_eq!(SPECS.len(),13);
-        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),71);
+        assert_eq!(SPECS.len(),14);
+        assert_eq!(SPECS.iter().map(|s|s.mutations.len()).sum::<usize>(),75);
         for s in SPECS { for m in s.mutations { for &n in m.queries { assert_eq!(s.expected[n-1],"unsat"); } } }
     }
 }
