@@ -3,6 +3,7 @@ import {normalizeSelectFailure} from './select-failure.mjs';
 const I64_MIN = -(1n << 63n);
 const I64_MAX = (1n << 63n) - 1n;
 const MAX_WAITER_LIMIT = 4096;
+const ISSUED = new WeakMap();
 
 function requireI64(value) {
   if (typeof value !== 'bigint' || value < I64_MIN || value > I64_MAX)
@@ -39,12 +40,19 @@ class FutureSubscription {
  * Observation is non-consuming. Readiness subscriptions remain revocable and
  * identity checked so stale notifications cannot win a select.
  */
+function issue(owner,index,id) {
+  const ticket=new FutureSubscription(owner,index,id);
+  ISSUED.set(ticket,{owner,index,id});
+  return Object.freeze(ticket);
+}
+
 export class SelectableFutureI64 {
   #waiters;
   #nextWaiterId = 1;
   #settled = false;
   #outcome = null;
   #notificationFailure = null;
+  #publishing = false;
 
   constructor({maxWaiters = 64} = {}) {
     if (!Number.isSafeInteger(maxWaiters) ||
@@ -68,6 +76,7 @@ export class SelectableFutureI64 {
   }
 
   subscribeReady(notify) {
+    if (this.#publishing) throw new Error('future outcome publication in progress');
     if (typeof notify !== 'function')
       throw new TypeError(
         'future readiness callback must be a function');
@@ -80,11 +89,11 @@ export class SelectableFutureI64 {
       throw new Error('future select waiter identity exhausted');
 
     const id = this.#nextWaiterId++;
-    const subscription = new FutureSubscription(this, index, id);
+    const subscription = issue(this, index, id);
     const waiter = this.#waiters[index];
     waiter.id = id;
     waiter.active = true;
-    waiter.notify = notify;
+    waiter.notify = this.#settled ? null : notify;
 
     if (this.#settled) {
       try {
@@ -98,19 +107,30 @@ export class SelectableFutureI64 {
   }
 
   tryCommit(subscription, outcomeCell) {
+    if (this.#publishing) return false;
     if (outcomeCell === null || typeof outcomeCell !== 'object')
       throw new TypeError('future outcome cell is required');
 
-    const identity = subscription?._identity?.();
+    const identity = ISSUED.get(subscription);
     if (!identity ||
-        !this._matches(subscription, identity.index, identity.id) ||
+        !this.#matches(subscription, identity.index, identity.id) ||
         !this.#settled)
       return false;
 
-    outcomeCell.kind = this.#outcome.kind;
-    outcomeCell.value = this.#outcome.value;
-    this.#closeSlot(this.#waiters[identity.index]);
-    return true;
+    // Compatibility API: a caller-owned plain cell is trusted storage.
+    // Setters/proxies can execute code; reserve publication authority so
+    // recursive commit/close cannot consume or replace the live ticket.
+    // A throwing setter may have changed the caller's object, but must
+    // never consume the runtime ticket. Release the guard on every exit.
+    this.#publishing = true;
+    try {
+      outcomeCell.kind = this.#outcome.kind;
+      outcomeCell.value = this.#outcome.value;
+      this.#closeSlot(this.#waiters[identity.index]);
+      return true;
+    } finally {
+      this.#publishing = false;
+    }
   }
 
   resolve(value) {
@@ -123,12 +143,14 @@ export class SelectableFutureI64 {
   }
 
   _matches(subscription, index, id) {
-    if (!(subscription instanceof FutureSubscription) ||
-        !Number.isSafeInteger(index) ||
+    return this.#matches(subscription,index,id);
+  }
+
+  #matches(subscription, index, id) {
+    const identity = ISSUED.get(subscription);
+    if (!identity || !Number.isSafeInteger(index) ||
         index < 0 || index >= this.#waiters.length)
       return false;
-
-    const identity = subscription._identity();
     if (identity.owner !== this ||
         identity.index !== index ||
         identity.id !== id)
@@ -139,7 +161,8 @@ export class SelectableFutureI64 {
   }
 
   _close(subscription, index, id) {
-    if (!this._matches(subscription, index, id)) return false;
+    if (this.#publishing) return false;
+    if (!this.#matches(subscription, index, id)) return false;
     this.#closeSlot(this.#waiters[index]);
     return true;
   }
@@ -160,10 +183,13 @@ export class SelectableFutureI64 {
       if (!waiter.active || waiter.notify === null) continue;
       callbacks.push([
         waiter.notify,
-        new FutureSubscription(this, index, waiter.id)
+        issue(this, index, waiter.id)
       ]);
     }
 
+    // The snapshot owns in-flight callbacks. Terminal tickets own only
+    // commit authority; neither pending nor late registration pins captures.
+    for (const waiter of this.#waiters) waiter.notify = null;
     this.#settled = true;
     this.#outcome = outcome;
 

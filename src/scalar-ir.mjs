@@ -104,8 +104,31 @@ export function createScalarIR(parsedFunctions) {
       case 'call': {
         const target = slots.get(expr.name);
         if (target === undefined) throw new UnresolvedScalarName(expr.name, 'call');
-        if (expr.args.length !== parsedFunctions[target].params.length) fail('arity mismatch for ' + expr.name);
-        return {kind: 'call', target, args: expr.args.map(e => convert(e, params, depth + 1))};
+        const formals = parsedFunctions[target].params;
+        if (expr.args.length !== formals.length) fail('arity mismatch for ' + expr.name);
+        if (!expr.args.some(e => e.kind === 'namedArg'))
+          return {kind: 'call', target, args: expr.args.map(e => convert(e, params, depth + 1))};
+        const bound = new Array(formals.length), used = new Set(), plan = [];
+        let named = false;
+        for (const [i, actual] of expr.args.entries()) {
+          let slot = i, value = actual;
+          if (actual.kind === 'namedArg') {
+            named = true;
+            slot = formals.indexOf(actual.name);
+            if (slot < 0) fail('E_NAMED_ARG: unknown named argument ' + actual.name);
+            value = actual.value;
+          } else if (named) fail('E_NAMED_ARG: positional argument after named argument');
+          if (used.has(slot)) fail('E_NAMED_ARG: duplicate argument binding');
+          used.add(slot);
+          plan.push({slot, value});
+        }
+        // Until IR has explicit ordered temporaries, only closed i64
+        // literals may be permuted. Reject calls, reads and arithmetic
+        // in reordered plans rather than changing metering or effects.
+        if (plan.some((p,i)=>p.slot!==i) && plan.some(p=>p.value.kind!=='int'))
+          fail('E_EFFECT_ORDER: reordered named arguments require scalar literals');
+        for (const p of plan) bound[p.slot] = convert(p.value, params, depth + 1);
+        return {kind: 'call', target, args: bound};
       }
       default: fail('unsupported expression');
     }

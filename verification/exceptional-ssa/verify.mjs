@@ -78,5 +78,7 @@ replay('induction', prefixModel, induction, [
   ['publish-partial','(ite (= next_status 2) next_last fallback)','next_last',6],
   ['premature-completion','(ite (= (+ k 1) n) 2 0)','2',5],
   ['stale-last','(ite advance incoming last)','last',4],
+  ['terminal-reopen','(ite (= status 0) (ite fault 1 (ite (= (+ k 1) n) 2 0)) status)','(ite (= status 0) (ite fault 1 (ite (= (+ k 1) n) 2 0)) 0)',3],
+  ['suppress-final-result','(ite (= next_status 2) next_last fallback)','fallback',7],
 ]);
-console.log('EXCEPTIONAL_SSA_UNIFIED_PASS abstract_unsat=14 witness_sat=6 mutants=12/12 mutant_responses=120 guest=NOT_EXECUTED');
+console.log('EXCEPTIONAL_SSA_UNIFIED_PASS abstract_unsat=14 witness_sat=6 mutants=14/14 mutant_responses=140 guest=NOT_EXECUTED');

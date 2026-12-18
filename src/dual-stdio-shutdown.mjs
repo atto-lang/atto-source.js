@@ -5,20 +5,29 @@ import {BufferedStdioHost} from './buffered-stdio-host.mjs';
 const ok=Object.freeze({ok:true});
 const fail=code=>Object.freeze({ok:false,code});
 function receipt(){let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};}
-export class DualStdioShutdown {
-  #out;#err;#flushes;#logical=receipt();#physical=receipt();#started=null;
-  constructor(stdout,stderr,quotas=[]){
-    for(const endpoint of [stdout,stderr]){
+// Trusted launcher must authorize distinct physical sinks; this module does not authenticate them.
+// Distinct logical endpoint facade; shared physical queue and accounting.
+function aliasQueue(q){
+  return Object.freeze({
+    tryAdmitImmediate:text=>q.tryAdmitImmediate(text),admit:text=>q.admit(text),
+    seal:()=>q.seal(),abort:code=>q.abort(code),
+    get quiescence(){return q.quiescence;},get accounting(){return q.accounting;}
+  });
+}
+class OutputShutdown {
+  #queues;#keys;#flushes;#fallback;#logical=receipt();#physical=receipt();#started=null;
+  constructor(endpoints,quotas,fallback=false){
+    this.#fallback=fallback;
+    for(const [i,endpoint] of endpoints.entries()){
       if(!endpoint||typeof endpoint.write!=='function'||typeof endpoint.flush!=='function')
         throw new TypeError('trusted write and flush capabilities required');
     }
     if(!Array.isArray(quotas)||quotas.length>4)throw new TypeError('invalid quotas');
-    this.#out=new BufferedStdioHost(stdout.write,...quotas);
-    this.#err=new BufferedStdioHost(stderr.write,...quotas);
-    this.#flushes=[stdout.flush,stderr.flush];
+    this.#queues=endpoints.map(e=>new BufferedStdioHost(e.write,...quotas));
+    this.#keys=['stdout','stderr','stdmeta'].slice(0,endpoints.length);
+    this.#flushes=endpoints.map(e=>e.flush);
   }
-  get stdout(){return this.#out;}
-  get stderr(){return this.#err;}
+  endpoint(i){return this.#queues[i];}
   get quiescence(){return this.#physical.promise;}
   shutdown(intended,timeoutMs=5000){
     if(!Number.isSafeInteger(intended)||intended<0||intended>255||
@@ -31,8 +40,8 @@ export class DualStdioShutdown {
     }
     this.#started={intended,timeoutMs};
     const deadline=performance.now()+timeoutMs;
-    const queues=[this.#out,this.#err],outcomes=[null,null];
-    // Seal both synchronously, before any flush invocation or await.
+    const queues=this.#queues,outcomes=queues.map(()=>null);
+    // Seal all synchronously, before any flush invocation or await.
     const closes=queues.map(q=>q.seal());
     let timer;
     const finish=(i,result)=>{
@@ -40,12 +49,13 @@ export class DualStdioShutdown {
       outcomes[i]=result;
       if(outcomes.every(x=>x!==null)){
         clearTimeout(timer);
-        const [stdout,stderr]=outcomes;
-        this.#logical.resolve(Object.freeze({exitCode:intended!==0?intended:stdout.ok&&stderr.ok?0:74,stdout,stderr}));
+        this.#logical.resolve(Object.freeze({exitCode:intended!==0?intended:outcomes.every(x=>x.ok)?0:74,
+          ...Object.fromEntries(this.#keys.map((key,i)=>[key,outcomes[i]])),
+          ...(this.#fallback?{stdmeta:outcomes[1]}:{})}));
       }
     };
     const expire=()=>{
-      for(let i=0;i<2;i++)if(outcomes[i]===null){
+      for(let i=0;i<queues.length;i++)if(outcomes[i]===null){
         finish(i,fail('SHUTDOWN_TIMEOUT'));
         queues[i].abort('SHUTDOWN_TIMEOUT');
       }
@@ -73,9 +83,40 @@ export class DualStdioShutdown {
     });
     // Queue drain and host flush retirement are both necessary for reuse.
     Promise.all(work).then(()=>this.#physical.resolve(ok),()=>{
-      for(let i=0;i<2;i++)finish(i,fail('SHUTDOWN_INTERNAL_FAILURE'));
+      for(let i=0;i<queues.length;i++)finish(i,fail('SHUTDOWN_INTERNAL_FAILURE'));
       this.#physical.resolve(fail('SHUTDOWN_INTERNAL_FAILURE'));
     });
     return this.#logical.promise;
   }
+}
+
+export class DualStdioShutdown {
+  #owner;
+  constructor(stdout,stderr,quotas=[]){this.#owner=new OutputShutdown([stdout,stderr],quotas);}
+  get stdout(){return this.#owner.endpoint(0);}
+  get stderr(){return this.#owner.endpoint(1);}
+  get quiescence(){return this.#owner.quiescence;}
+  shutdown(intended,timeoutMs=5000){return this.#owner.shutdown(intended,timeoutMs);}
+}
+
+// Host-only capability binding, not compiler name resolution or guest access.
+export class TripleStdioShutdown {
+  #owner;#stdio;#process;#meta;
+  constructor(stdout,stderr,stdmeta=null,quotas=[]){
+    const fallback=stdmeta===null||stdmeta===stderr;
+    if(!fallback&&(stdmeta===stdout||
+       stdmeta?.write===stdout?.write||stdmeta?.write===stderr?.write))
+      throw new TypeError('metadata must have a distinct authorized sink');
+    this.#owner=new OutputShutdown(fallback?[stdout,stderr]:[stdout,stderr,stdmeta],quotas,fallback);
+    this.#meta=fallback?aliasQueue(this.stderr):this.#owner.endpoint(2);
+    this.#stdio=Object.freeze({out:this.stdout,err:this.stderr,meta:this.stdmeta});
+    this.#process=Object.freeze({stdout:this.stdout,stderr:this.stderr,stdmeta:this.stdmeta});
+  }
+  get stdout(){return this.#owner.endpoint(0);}
+  get stderr(){return this.#owner.endpoint(1);}
+  get stdmeta(){return this.#meta;}
+  get stdio(){return this.#stdio;}
+  get process(){return this.#process;}
+  get quiescence(){return this.#owner.quiescence;}
+  shutdown(intended,timeoutMs=5000){return this.#owner.shutdown(intended,timeoutMs);}
 }

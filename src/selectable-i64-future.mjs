@@ -1,16 +1,24 @@
 import {normalizeSelectFailure} from './select-failure.mjs';
 
 const SUBSCRIPTIONS = new WeakMap();
+const RESULT_CELLS = new WeakMap();
 
 const I64_MIN=-(1n<<63n);
 const I64_MAX=(1n<<63n)-1n;
 
 class ResultCell {
-  status='pending';
-  value=0n;
-  error=null;
-  reset(){this.status='pending';this.value=0n;this.error=null;}
+  constructor() {
+    RESULT_CELLS.set(this,{status:'pending',value:0n,error:null});
+    // No external setter or overridden reset can execute during commit.
+    Object.freeze(this);
+  }
+  get status(){return RESULT_CELLS.get(this).status;}
+  get value(){return RESULT_CELLS.get(this).value;}
+  get error(){return RESULT_CELLS.get(this).error;}
+  reset(){resetCell(RESULT_CELLS.get(this));}
 }
+function resetCell(state){state.status='pending';state.value=0n;state.error=null;}
+Object.freeze(ResultCell.prototype);
 
 class Subscription {
   constructor(owner,index,id){this.owner=owner;this.index=index;this.id=id;}
@@ -65,7 +73,7 @@ export class SelectableI64Future {
       throw new Error('future waiter identity exhausted');
     const sub=issueSubscription(this,index,this.#nextId++);
     const waiter=this.#waiters[index];
-    waiter.id=sub.id;waiter.active=true;waiter.notify=notify;
+    waiter.id=sub.id;waiter.active=true;waiter.notify=this.#status==='pending'?notify:null;
     if(this.#status!=='pending'){
       try{notify(sub);}catch(e){sub.close();throw e;}
     }
@@ -73,14 +81,15 @@ export class SelectableI64Future {
   }
 
   tryCommit(sub,cell){
-    if(!(cell instanceof ResultCell))
+    const state=RESULT_CELLS.get(cell);
+    if(!state)
       throw new TypeError('result cell must come from this runtime');
-    cell.reset();
-    if(!this._matches(sub)||this.#status==='pending')return false;
+    resetCell(state);
+    if(!this.#matches(sub)||this.#status==='pending')return false;
     this.#closeSlot(this.#waiters[SUBSCRIPTIONS.get(sub).index]);
-    cell.status=this.#status;
-    cell.value=this.#value;
-    cell.error=this.#error;
+    state.status=this.#status;
+    state.value=this.#value;
+    state.error=this.#error;
     return true;
   }
 
@@ -97,7 +106,9 @@ export class SelectableI64Future {
 
   cancel(){return this.#complete('cancelled',0n,null);}
 
-  _matches(sub){
+  _matches(sub){return this.#matches(sub);}
+
+  #matches(sub){
     const identity=SUBSCRIPTIONS.get(sub);
     if(!identity || identity.owner!==this)return false;
     const waiter=this.#waiters[identity.index];
@@ -105,7 +116,7 @@ export class SelectableI64Future {
   }
 
   _close(sub){
-    if(!this._matches(sub))return false;
+    if(!this.#matches(sub))return false;
     this.#closeSlot(this.#waiters[SUBSCRIPTIONS.get(sub).index]);
     return true;
   }
@@ -118,6 +129,8 @@ export class SelectableI64Future {
       if(w.active&&w.notify!==null)
         notices.push([w.notify,issueSubscription(this,i,w.id)]);
     }
+    // Finish the snapshot before dropping stored callback ownership.
+    for(const w of this.#waiters)w.notify=null;
     this.#status=status;this.#value=value;this.#error=error;
     let first=null;
     for(const [notify,sub] of notices){

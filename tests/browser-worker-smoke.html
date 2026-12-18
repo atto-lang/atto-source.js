@@ -3,6 +3,7 @@
 <title>Oreslang JS browser compiler and Worker integration</title>
 <pre id="result">RUNNING</pre>
 <script type="module">
+import {transpile_actor_group} from '../src/transpile-worker.mjs';
 import {compileProgramV2} from '../src/program-v2.mjs';
 import {spawnBrowserActor} from '../src/actor-host.browser.mjs';
 const result=document.getElementById('result');
@@ -10,6 +11,30 @@ const assert=(condition,message)=>{if(!condition)throw new Error(message);};
 const actors=[];
 let generatedUrl;
 try {
+  const groupSource=transpile_actor_group(`
+    define actor Counter as
+      let int total = 0;
+      receive(ActorMail<int> mail): void {
+        self.total = self.total + mail.value;
+        stdio.println(self.total);
+        return;
+      }
+    end
+    pub fnc main(): int { val counter = spawn Counter(); return 0; }
+  `,{capacity:2});
+  const groupUrl=URL.createObjectURL(new Blob([groupSource.module_source],{type:'text/javascript'}));
+  try {
+    const group=spawnBrowserActor({moduleUrl:groupUrl});
+    actors.push(group);
+    for(const id of [1,2]) await group.request({id,op:'start'});
+    for(const [id,n,expected] of [[1,40n,40],[2,-7n,-7],[1,2n,42]]) {
+      const buffer=new ArrayBuffer(8);
+      new DataView(buffer).setBigInt64(0,n,true);
+      const reply=await group.request({id,op:'route',wire_type:'i64',buffer});
+      assert(reply.stdout===expected+'\n','group state mismatch');
+    }
+  } finally { URL.revokeObjectURL(groupUrl); }
+
   // This exact .ores fixture is also compiled and executed by the Node
   // CLI/two-Worker regression. The Git-blob SHA proves matching fixture bytes,
   // not security provenance or permission to mirror private source.
