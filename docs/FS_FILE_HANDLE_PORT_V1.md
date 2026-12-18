@@ -77,4 +77,4 @@ Exact source/test hashes and runner status are recorded in
 `.github/workflows/std-fs-file-handle-host-v1.yml` checks the exact SHA
 and runs both test files on Node 22 when Actions admit an actual runner.
 No private source was transferred to another organization. Such a
-mirror remains gated by [security review #286](https://github.com/atto-lang/atto-source.wasm/issues/286).
+mirror remains gated by [security review #286](https://github.com/atto-lang/atto-runtime.wasm/issues/286).

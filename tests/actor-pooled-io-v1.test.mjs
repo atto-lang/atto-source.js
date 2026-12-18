@@ -10,7 +10,7 @@ const gate=()=>{let release;const promise=new Promise(r=>{release=r;});return {p
 test('reuses fixed payloads, clears every byte and holds charge through async callback',async()=>{
  const p=new IoBufferPool(1,16),l=new RetirementLedger(2,16),h=l.beginHandler();let prior;
  for(let i=0;i<8192;i++){
-  const w=p.launch(l,h,b=>{if(prior)assert.equal(b,prior);prior=b;assert(b.every(x=>x===0));b.fill(42);});
+  const w=p.launch(l,h,b=>{if(prior){assert.notEqual(b,prior);assert.equal(b.buffer,prior.buffer);}prior=b;assert(b.every(x=>x===0));b.fill(42);});
   assert.equal(p.stats().available,0);assert.equal(l.ioBudget().used,16);await w.ready;
   assert.equal(p.stats().available,0);await w.settle((b,o)=>{assert.equal(o.kind,'ok');assert(b.every(x=>x===42));});
   assert.equal(p.stats().available,1);assert.equal(l.ioBudget().used,0);
@@ -45,4 +45,37 @@ test('admission rollback, worker/callback error and detached slot quarantine',as
  const next=new RetirementLedger(2,8),nh=next.beginHandler();const d=p.launch(next,nh,b=>{structuredClone(b.buffer,{transfer:[b.buffer]});});
  await d.ready;await d.settle(()=>{});assert.deepEqual(p.stats(),{capacity:1,extent:8,available:0,quarantined:1});assert.throws(()=>p.launch(next,nh,()=>{}),/pool full/);
  next.close();next.finishHandler(nh);assert.equal(next.tryRetire(),true);
+});
+
+test('lease view shadowing cannot suppress scrub, leak metadata or counterfeit detached storage',async()=>{
+ const pool=new IoBufferPool(1,8),ledger=new RetirementLedger(2,8),h=ledger.beginHandler();
+ for(let i=0;i<64;i++){
+   const a=pool.launch(ledger,h,b=>{
+     assert.deepEqual([...b],Array(8).fill(0));
+     assert.equal(Object.hasOwn(b,'secret'),false);
+     b.fill(0xA5);b.secret='prior lease';
+     Object.defineProperty(b,'fill',{value:()=>b});
+     Object.defineProperty(b,'byteLength',{value:8});
+   });
+   await a.ready;await a.settle((b,o)=>{assert.equal(o.kind,'ok');assert.equal(b[0],0xA5);assert.equal(b.secret,'prior lease');});
+   assert.equal(pool.stats().available,1);
+   const b=pool.launch(ledger,h,v=>{
+     assert.deepEqual([...v],Array(8).fill(0));
+     assert.equal(Object.hasOwn(v,'secret'),false);
+     assert.equal(Object.hasOwn(v,'fill'),false);
+     assert.equal(Object.hasOwn(v,'byteLength'),false);
+   });
+   await b.ready;await b.settle((_,o)=>assert.equal(o.kind,'ok'));
+ }
+ const d=pool.launch(ledger,h,b=>{
+   Object.defineProperty(b,'byteLength',{value:8});
+   Object.defineProperty(b,'fill',{value:()=>b});
+   structuredClone(b.buffer,{transfer:[b.buffer]});
+ });
+ await d.ready;await d.settle((_,o)=>assert.equal(o.kind,'ok'));
+ assert.deepEqual(pool.stats(),{capacity:1,extent:8,available:0,quarantined:1});
+ assert.throws(()=>pool.launch(ledger,h,()=>{}),/pool full/);
+ pool.close();ledger.finishHandler(h);ledger.close();
+ assert.equal(pool.tryRetireAfterStorageRelease(ledger),false);
+ console.log('POOL_PRIVATE_SCRUB_PASS reuse=64 detached=1');
 });

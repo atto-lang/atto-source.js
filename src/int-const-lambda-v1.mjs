@@ -65,20 +65,27 @@ export function compileIntConstLambdaDirect(tokens) {
       } while (take(','));
       expect(')'); expect('->'); expect('int');
     } else {
-      expect('const'); explicitFnc = take('fnc'); functionName = name();
+      if (take('fnc')) explicitFnc = true;
+      else { expect('const'); explicitFnc = take('fnc'); }
+      functionName = name();
       if (captures.has(functionName)) fail('E_DUPLICATE', 'callable shadows preceding scalar binding');
     }
     if (captures.size && (explicit || explicitFnc)) fail('E_CONST', 'only plain local const lambdas admit literal captures');
     expect('=');
-    const wrappedResult = take('<');
-    const leadingResult = wrappedResult || (peek().kind === 'id' && tokens[i+1]?.value === '•');
+    const anonymousFnc = take('fnc');
+    const parenHead = (anonymousFnc || explicitFnc) && has('(');
+    if (anonymousFnc && !parenHead) fail('E_SYNTAX', 'expected parenthesized explicit fnc head');
+    if (anonymousFnc && captures.size) fail('E_CONST', 'explicit fnc expressions are capture-free in this profile');
+    const wrappedResult = !parenHead && take('<');
+    const leadingResult = !parenHead && (wrappedResult || (peek().kind === 'id' && tokens[i+1]?.value === '•'));
     if (leadingResult) {
       if (!take('int')) fail('E_TYPE', 'leading result must be int in the closed scalar profile');
       expect(wrappedResult ? '>' : '•');
     }
-    expect('|');
+    const closeHead = parenHead ? ')' : '|';
+    expect(parenHead ? '(' : '|');
     const params = [];
-    if (!has('|')) {
+    if (!has(closeHead)) {
       do {
         if (params.length >= MAX_PARAMS) fail('E_UNSUPPORTED', 'too many direct parameters');
         let n; let type = null;
@@ -88,12 +95,13 @@ export function compileIntConstLambdaDirect(tokens) {
           n = name();
           if (take(':')) type = scalarType();
         }
+        if (parenHead && type === null) fail('E_TYPE', 'explicit fnc parenthesized parameter requires scalar type');
         // Each underscore is an independent discarded slot, never a binding.
         if (n !== '_' && params.some(p => p.name === n)) fail('E_DUPLICATE', 'duplicate lambda parameter');
         params.push({name:n,type});
       } while (take(','));
     }
-    expect('|');
+    expect(closeHead);
     if (signature !== null) {
       if (params.length !== signature.length) fail('E_ARITY', 'lambda signature arity mismatch');
       params.forEach((p,k) => {
@@ -105,7 +113,10 @@ export function compileIntConstLambdaDirect(tokens) {
     let declared = true;
     // Every explicit result spelling requires exactly int in this bounded
     // profile. Grouped clauses are recognized only after the pipe head.
-    if (leadingResult) {
+    if (parenHead) {
+      expect(':'); expect('int'); expect('->');
+      if (has('{') || has('return')) fail('E_SYNTAX', 'explicit fnc profile requires an expression body');
+    } else if (leadingResult) {
       if (has(':') || has('=>') || (has('(') && [':', '=>'].includes(tokens[i+1]?.value)))
         fail('E_SYNTAX', 'duplicate lambda result annotation');
       expect('->');
@@ -218,7 +229,7 @@ export function compileIntConstLambdaDirect(tokens) {
     if (!take(':')) expect('->');
     expect('int'); expect('{');
   };
-  const moduleScope = has('const');
+  const moduleScope = has('const') || has('fnc');
   let binding;
   if (moduleScope) {
     binding = parseHead();
@@ -272,9 +283,20 @@ export function compileIntConstLambdaDirect(tokens) {
     return args;
   };
   const renderArgs = args => args.map(arg => arg.type === 'int' && typeof arg.value === 'bigint' ? `${arg.value}n` : String(arg.value)).join(',');
-  const directCall = args => {
+  const directCall = (args, nested = false) => {
     if (++calls > 16) fail('E_UNSUPPORTED', 'too many direct invocations');
-    return `_lambda(${renderArgs(normalizeArgs(args))})`;
+    const actual = renderArgs(normalizeArgs(args));
+    const body = binding.body;
+    // Inline only a single-use parameter with a constant RHS. The argument
+    // stays in place, evaluated once, with a checked result at each boundary.
+    // Keep the outer worker for the entry call and all other body shapes.
+    if (nested && binding.params.length === 1 && binding.params[0].type === 'int' &&
+        body.kind === 'param' && body.index === 0 && body.rhsIndex === -1) {
+      computedArithmetic = true;
+      const op = body.times ? '*' : body.subtract ? '-' : '+';
+      return `_checked((${actual})${op}(${body.operand}n))`;
+    }
+    return `_lambda(${actual})`;
   };
   let computedArithmetic = false;
   let argumentOps = 0;
@@ -289,7 +311,7 @@ export function compileIntConstLambdaDirect(tokens) {
       // nested calls. No inference from an unfinished outer invocation.
       if (!explicitlyTyped || !binding.leadingResult) fail('E_UNSUPPORTED','nested call requires explicit types');
       i++;
-      left=directCall(parseArgs(false,true,depth+1));
+      left=directCall(parseArgs(false,true,depth+1), true);
     } else left=`${number()}n`;
     while (true) {
       const bp=has('*')?20:has('+')||has('-')?10:-1;

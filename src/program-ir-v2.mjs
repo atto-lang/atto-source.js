@@ -240,12 +240,14 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
     const params=sequence(f.params,128,'parameters').map(p=>ident(p,'parameter'));
     if(new Set(params).size!==params.length)fail('duplicate parameters');
     const paramTypes=typed?sequence(f.paramTypes,128,'paramTypes'):params.map(()=>'int');
-    const types=['int','bool','symbol','option<int>','result<int,int>'];
+    const types=['int','bool','float','symbol','option<int>','result<int,int>'];
     if(paramTypes.length!==params.length||
        paramTypes.some(t=>!types.includes(t)&&t!=='error'))fail('unsupported function parameter type');
     if(paramTypes.includes('error')&&(f.pub||params.includes('Error')||seenModules.has('Error')))
       fail('E_ERROR_BINDING: Error parameters require private callable and unshadowed core Error');
     const returnType=typed?f.returnType:'int';
+    if((returnType==='float'||paramTypes.includes('float'))&&(f.kind!=='fnc'||module!==null||explicitThrows))
+      fail('E_FLOAT_CALLABLE_PROFILE: root fnc without explicit throws required');
     if(returnType!=='void'&&!types.includes(returnType)&&!(returnType==='result<int,string>'&&!f.pub))fail('unsupported function return type');
     if(returnType==='void'&&f.body!==null)fail('void function body must be null');
     if(returnType!=='void'&&(f.body===null||typeof f.body!=='object'))
@@ -448,6 +450,28 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         record(expr,['kind','value'],'bool');
         if(expected!=='bool'||typeof expr.value!=='boolean')fail('invalid bool literal/type');
         return {kind:'bool',value:expr.value};
+      case 'pipeString': {
+        record(expr,['kind','segments','holes'],'bounded scalar pipe string');
+        if(allowScalarWhile===true||expected!=='string'||!Array.isArray(expr.holes)||expr.holes.length<1||expr.holes.length>8||
+           !Array.isArray(expr.segments)||expr.segments.length!==expr.holes.length+1||
+           !Array.from(expr.segments).every(validLocalString))fail('invalid scalar pipe string');
+        const segments=sequence(expr.segments,9,'scalar pipe segments').slice();
+        let size=segments.reduce((n,v)=>n+new TextEncoder().encode(v).length,0);
+        const holes=sequence(expr.holes,8,'scalar pipe holes').map(h=>{
+          record(h,['type','value'],'scalar pipe hole');
+          if(!['int','bool'].includes(h.type))fail('invalid scalar pipe hole');
+          const value=node(h.value,owner,depth+1,h.type,active);
+          const checkedArithmetic=h.type==='int'&&value.kind==='binary'&&['+','-'].includes(value.op)&&
+            ['param','capture'].includes(value.left.kind)&&value.right.kind==='int'&&
+            !value.right.value.startsWith('-');
+          if(!['param','capture','boolCapture'].includes(value.kind)&&!checkedArithmetic)
+            fail('invalid scalar pipe hole');
+          size+=h.type==='int'?20:5;
+          return {type:h.type,value};
+        });
+        if(size>256)fail('scalar pipe string byte budget');
+        return {kind:'pipeString',segments,holes};
+      }
       case 'string':
         record(expr,['kind','value'],'local string');
         if(allowScalarWhile===true||expected!=='string'||!validLocalString(expr.value))fail('invalid local string literal/type');

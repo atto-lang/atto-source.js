@@ -1,6 +1,7 @@
 // Lexical string/template boundary shared by the JS scalar frontend.
 // This recognizes source syntax but does not claim typed String or template
 // expression lowering in the i64-only backend.
+import {hasPipeTemplateOpener} from './pipe-template-v1.mjs';
 export function scanStringLiteral(source, start = 0) {
   if (typeof source !== 'string' || !Number.isInteger(start) || start < 0 ||
       start >= source.length || !["'", '"', '`'].includes(source[start])) {
@@ -129,6 +130,8 @@ export function scanStringLiteral(source, start = 0) {
         if (nested) fail('unterminated interpolation comment', commentStart);
         continue;
       }
+      if (hasPipeTemplateOpener(source,i))
+        fail('E_PIPE_TEMPLATE_MIXED_NESTING_UNSUPPORTED: typed String lowering required',i);
       if (["'",'"','`'].includes(source[i])) {
         hasCode = true;
         i = scanQuoted(i,depth+1).end;

@@ -7,6 +7,7 @@ import {createScalarIR, validateScalarIR, UnresolvedScalarName} from './scalar-i
 import {rejectExecutionDomains} from './execution-domain-admission.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
 import {scanStringLiteral} from './string-literal-syntax.mjs';
+import {hasPipeTemplateOpener,scanPipeTemplate} from './pipe-template-v1.mjs';
 import {preflightCoreFutureOwnership} from './core-future-ownership.mjs';
 import {ENTRY_METERING_PRELUDE} from './entry-metering-v1.mjs';
 import {compileVoidLambdaDirect} from './void-lambda-v1.mjs';
@@ -131,6 +132,8 @@ function lex(src, allowLambdaPairs = false) {
           'Topic.try_publish requires checked actor/group, share! and Result lowering; JS scalar backend unsupported',loc);
       if (missingBangKeywordSeparator(s, src.slice(i)))
         throw new CompileError('E_BANG_KEYWORD_WHITESPACE: ASCII whitespace required after '+s+'!',loc);
+      if(s==='mut' && src[i]==='!' && src[i+1]!=='=' &&
+         !(src.startsWith('!eq',i)&&!isIdentifierPart(identifierCharAt(src,i+3)))) advance();
       // Record the first contextual ownership bang so the typed Future
       // preflight can still diagnose its legacy and canonical spellings.
       if(['copy','take','move','borrow','share'].includes(s) && src[i]==='!' &&
@@ -148,6 +151,13 @@ function lex(src, allowLambdaPairs = false) {
       if(!/^[0-9]+(?:_[0-9]+)*$/.test(s))throw new CompileError('invalid integer literal',loc);
       if (s.length > 64) throw new CompileError('integer literal length limit',loc);
       add('int',s,loc);
+    }else if(hasPipeTemplateOpener(src,i)){
+      try { scanPipeTemplate(src,i,{collect:false}); }
+      catch(error) {
+        if(error instanceof SyntaxError)throw new CompileError(error.message,loc);
+        throw error;
+      }
+      throw new CompileError('E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED: typed String and checked-provider lowering required',loc);
     }else if(src[i]==="'" || src[i]==='"' || src[i]==='\x60'){
       // Keep a quoted literal or entire balanced backtick template opaque:
       // keywords, braces and comments inside it are not outer-source tokens.
@@ -1459,7 +1469,20 @@ class Parser {
       this.pos++;
       if(this.match('(')){
         const args=[];
-        if(!this.match(')')){do{if(args.length>=128)throw new CompileError('argument limit');args.push(this.expr());}while(this.match(','));this.expect(')');}
+        if(!this.match(')')){
+          do{
+            if(args.length>=128)throw new CompileError('argument limit');
+            const label=this.peek(), sep=this.ts[this.pos+1];
+            // The scalar lexer emits == as separate tokens; never admit
+            // the first half as a label. Pair := is a separate token.
+            if(label.kind==='id' && sep?.kind==='sym' && [':','='].includes(sep.value)
+              && !(sep.value==='=' && this.ts[this.pos+2]?.value==='=')){
+              this.pos+=2;
+              args.push({kind:'namedArg',name:label.value,value:this.expr()});
+            }else args.push(this.expr());
+          }while(this.match(','));
+          this.expect(')');
+        }
         return {kind:'call',name:t.value,args};
       }
       return {kind:'var',name:t.value};
@@ -1520,6 +1543,12 @@ function lowerReusableSlot(tokens,source) {
 
 function checkedSourceTokens(source, allowLambdaPairs = false) {
   const {tokens,ownershipBang}=lex(source, allowLambdaPairs);
+  // Removed pseudo-operation: reject the actual token pair, even in dead code.
+  for(let i=0;i+1<tokens.length;i++) {
+    const a=tokens[i],b=tokens[i+1];
+    if(a.kind==='id'&&a.value==='rt'&&b.kind==='id'&&b.value==='fail')
+      throw new CompileError('E_REMOVED_RT_FAIL: use typed throw! or raise!',a);
+  }
   // Reject affine Future violations at the compiler core boundary before IR.
   // Valid Future code still cannot execute in the scalar-only JS backend.
   preflightCoreFutureOwnership(tokens,(code,message,token)=>{throw new CompileError(code+': '+message,token);});
@@ -1534,6 +1563,26 @@ function checkedSourceTokens(source, allowLambdaPairs = false) {
   rejectAmbiguousProductFactories(tokens);
   return tokens;
 }
+// Match only the typed scalar local signature admitted by int-const-lambda-v1.
+// The lexer already canonicalizes all four may-suspend spellings.
+function ordinaryScalarSlot(tokens, marker) {
+  let i=marker-1;
+  function take(value) {
+    if (tokens[i]?.value !== value) return false;
+    i--;
+    return true;
+  }
+  if (!take('=') || !take('int') || !take('->') || !take(')')) return false;
+  if (!take('(')) {
+    do {
+      if (!take('int') && !take('bool')) return false;
+    } while (take(','));
+    if (!take('(')) return false;
+  }
+  if (!take('fnc') || !take(':') || tokens[i]?.kind!=='id') return false;
+  return ['const','val'].includes(tokens[i-1]?.value);
+}
+
 function rejectSuspension(tokens) {
   // Diagnose repeated or conflicting color tokens before the existing
   // scalar-only positive-effect rejection. Require a named callable
@@ -1546,6 +1595,12 @@ function rejectSuspension(tokens) {
     if(j-i>1&&['fnc','routine'].includes(tokens[j]?.value))
       throw new CompileError('E_DUPLICATE_EFFECT: conflicting or duplicate suspension markers',tokens[i+1]);
     i=j-1;
+  }
+  for (let i=0; i<tokens.length; i++) {
+    const t=tokens[i];
+    if (t.kind==='id' && t.value==='suspends' && tokens[i+1]?.value==='|' &&
+        ordinaryScalarSlot(tokens,i))
+      throw new CompileError('E_CALLBACK_EFFECT: expected non-suspending fnc, received suspends lambda',t);
   }
   // Preserve the existing scalar effect-admission decision.
   const suspension=tokens.find(t=>t.kind==='id'&&t.value==='suspends');
@@ -1668,14 +1723,37 @@ function emitValidated(input,prior,metered=false,relocatable=false) {
   });
   return {code:out.join('\n')+'\n',next,emitted,reused};
 }
-/** One previous validated scalar module. No persisted cache or skipped type checking. */
+/** One previous validated scalar module. No persisted cache or skipped type checking.
+ * Budget covers UTF-8 key/template payload, not JS heap or temporary output. */
 export class IncrementalSession {
   #memo=new Map();
+  #budget;
+  #retainedBytes=0;
+  constructor(byteBudget=4*1024*1024){
+    if(!Number.isSafeInteger(byteBudget)||byteBudget<0||byteBudget>4*1024*1024)
+      throw new CompileError('invalid incremental byte budget');
+    this.#budget=byteBudget;
+  }
+  get retainedBytes(){return this.#retainedBytes;}
   build(source,{cold=false,relocatable=false}={}){
     if(typeof cold!=='boolean')throw new CompileError('invalid cold build mode');
     if(typeof relocatable!=='boolean')throw new CompileError('invalid relocation mode');
     const result=emitValidated(compileToIR(source),cold?new Map():this.#memo,false,relocatable);
+    const encoder=new TextEncoder();
+    let retained=0;
+    for(const [key,template] of result.next){
+      const k=encoder.encode(key).length, v=encoder.encode(template).length;
+      if(k>this.#budget-retained||v>this.#budget-retained-k){
+        // A successful over-budget build may return its output, but no
+        // partial next generation is eligible for reuse.
+        this.#memo=new Map();
+        this.#retainedBytes=0;
+        return {code:result.code,emitted:result.emitted,reused:result.reused};
+      }
+      retained+=k+v;
+    }
     this.#memo=result.next;
+    this.#retainedBytes=retained;
     return {code:result.code,emitted:result.emitted,reused:result.reused};
   }
 }
@@ -1690,18 +1768,21 @@ export function compile(source) {
   // comments, before imposing the canonical E_SYNTAX diagnostic.
   const possibleLegacyHead = typeof source === 'string' &&
     (/\bfnc\s*\(/.test(source) ||
-      /=\s*\(\s*(?:int|bool)\s+[A-Za-z_]\w*\s*\)\s*->/.test(source));
+      /\bfnc\s+[A-Za-z_]\w*\s*=/.test(source) ||
+      /=\s*\(\s*(?:int|bool)\s+[A-Za-z_]\w*\s*\)\s*(?:->|:)/.test(source));
   if (typeof source === 'string' &&
       (source.includes('|') || source.includes('•') || /\bconst\s+fnc\b/.test(source) || possibleLegacyHead)) {
     const tokens = checkedSourceTokens(source, true);
     const hasConstFnc = tokens.some((t, i) =>
       t.value === 'const' && tokens[i + 1]?.value === 'fnc');
+    const hasMarkedFnc = tokens.some((t, i) =>
+      t.kind === 'id' && t.value === 'fnc' && tokens[i+1]?.kind === 'id' && tokens[i+2]?.value === '=');
     const hasUnpipedAnonymous = tokens.some((t, i) =>
       t.value === '=' && (
         (tokens[i + 1]?.value === 'fnc' && tokens[i + 2]?.value === '(') ||
         (tokens[i + 1]?.value === '(' && tokens[i + 2]?.kind === 'id' &&
           tokens[i + 3]?.kind === 'id' && tokens[i + 4]?.value === ')' &&
-          tokens[i + 5]?.value === '->')
+          ['->', ':'].includes(tokens[i + 5]?.value))
       ));
     // A bare bar is not evidence of a callable binding: actor state leases,
     // conditions and unrelated pipe syntax must retain ordinary admission and
@@ -1764,13 +1845,13 @@ export function compile(source) {
       ((tokens[i + 3]?.value === '<' && tokens[i + 4]?.kind === 'id' &&
         tokens[i + 5]?.value === '>' && tokens[i + 6]?.value === '|') ||
        (tokens[i + 3]?.kind === 'id' && tokens[i + 4]?.value === '•')));
-    if (hasVoidLambda || hasConstFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasLeadingResult) {
+    if (hasVoidLambda || hasConstFnc || hasMarkedFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasLeadingResult) {
       // This trusted closed profile has no untrusted, IR, incremental, raw
       // pointer or effect lowering. Refuse these inputs before direct emission.
       rejectSuspension(tokens);
       if(tokens.some(t=>t.kind==='id'&&t.value==='RawPointer'))
         throw new CompileError('raw pointer lowering unavailable in direct lambda profile');
-      return hasConstFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasPlainIntLambda || hasLeadingResult
+      return hasConstFnc || hasMarkedFnc || hasUnpipedAnonymous || hasTypedLocalCallable || hasPlainIntLambda || hasLeadingResult
         ? compileIntConstLambdaDirect(tokens)
         : compileVoidLambdaDirect(tokens);
     }
@@ -1812,4 +1893,49 @@ export function checkPortableUnresolvedName(source,file) {
       phase:'resolve',message:"Cannot resolve name '"+name+"'.",subject:name,
       primary:{file,startByte,endByte:startByte+name.length},related:[],fixes:[]}};
   }
+}
+
+// Syntax-only. Do not grant scheduling authority or emit executable IR.
+const lifecycleOps = new Set(['checkpoint','fork','migrate','hibernate',
+  'restore','suspend','resume','terminate']);
+export function inspectActorLifecycle(source) {
+  const {tokens} = lex(source);
+  let i = 0;
+  function take(kind, value) {
+    const t = tokens[i++];
+    if (t.kind !== kind || (value !== undefined && t.value !== value))
+      throw new CompileError('E_SYNTAX: expected ' + (value ?? kind), t);
+    return t;
+  }
+  function name(target = false) {
+    const t = take('id');
+    if ((AGGREGATE_RESERVED_WORDS.has(t.value) && !(target && t.value === 'actor')) ||
+        source.slice(t.offset,t.offset+t.value.length) !== t.value)
+      throw new CompileError('E_RESERVED: invalid lifecycle name', t);
+    return t.value;
+  }
+  let binding = null;
+  if (tokens[0].value === 'const') {
+    take('id','const');
+    binding = name();
+    take('sym','=');
+  }
+  const op = take('id');
+  const operation = op.value;
+  const capture = operation === 'checkpoint' || operation === 'fork';
+  if (!lifecycleOps.has(operation) || capture !== (binding !== null))
+    throw new CompileError('E_SYNTAX: invalid lifecycle operation or binding', op);
+  const bang = take('sym','!');
+  if (bang.offset !== op.offset + operation.length ||
+      !/[ \t\r\n\v\f]/.test(source[bang.offset+1] ?? ''))
+    throw new CompileError('E_BANG_KEYWORD_WHITESPACE: expected keyword! operand', bang);
+  const operand = name(operation !== 'fork' && operation !== 'restore');
+  let destination = null;
+  if (operation === 'migrate') {
+    take('sym',',');
+    destination = name();
+  }
+  take('sym',';');
+  take('eof');
+  return Object.freeze({binding,operation,operand,destination});
 }
