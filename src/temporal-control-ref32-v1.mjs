@@ -2,6 +2,24 @@
 // shared-memory synchronization primitive, or zero-GC/real-time guarantee.
 import {ScopedControlRef32Table, CONTROL_REF32_GENERATION_LIMIT} from './control-ref32-v1.mjs';
 
+// Trusted synchronous host only: ordinary Uint8Array inputs are copied into
+// opaque, one-shot source tokens. No shared backing or raw source escapes.
+// JS engine OOM or hostile mutation of built-in intrinsics is outside scope.
+const promotion_sources = new WeakMap();
+export function make_promotion_source(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 1 ||
+      (typeof SharedArrayBuffer !== 'undefined' && bytes.buffer instanceof SharedArrayBuffer))
+    throw new RangeError('E_TEMPORAL_SOURCE');
+  const source = Object.freeze({});
+  promotion_sources.set(source, new Uint8Array(bytes));
+  return source;
+}
+export function promotion_source_bytes(source) {
+  const bytes = promotion_sources.get(source);
+  if (bytes === undefined) throw new RangeError('E_TEMPORAL_SOURCE');
+  return new Uint8Array(bytes);
+}
+
 export class TemporalControlRef32Table {
   #table; #slots = new Set(); #leases = new WeakMap();
   #open = true; #used = 0; #active = 0; #budget; #loan_cap;
@@ -16,7 +34,15 @@ export class TemporalControlRef32Table {
   #require_open() {
     if (!this.#open) throw new RangeError('E_TEMPORAL_CLOSED');
   }
-  allocate(bytes) {
+  allocate(bytes) { return this.#allocate(bytes, null); }
+  promote_bytes(source) {
+    const input = promotion_sources.get(source);
+    if (input === undefined) throw new RangeError('E_TEMPORAL_SOURCE');
+    const ticket = this.#allocate(input.length, input);
+    promotion_sources.delete(source);
+    return ticket;
+  }
+  #allocate(bytes, input) {
     this.#require_open();
     if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > this.#budget - this.#used)
       throw new RangeError('E_TEMPORAL_BUDGET');
@@ -24,6 +50,7 @@ export class TemporalControlRef32Table {
     // before allocating backing bytes. issue() repeats its own admission check.
     this.#table.require_issue_capacity();
     const slot = {bytes:new Uint8Array(bytes), ticket:null, readers:0, writer:false, draining:false};
+    if (input !== null) slot.bytes.set(input);
     slot.ticket = this.#table.issue(slot);
     this.#slots.add(slot);
     this.#used += bytes;
@@ -60,8 +87,19 @@ export class TemporalControlRef32Table {
         write: (offset, byte) => this.write(lease, offset, byte)
       });
       const result = body(view);
-      if (result !== null && (typeof result === 'object' || typeof result === 'function') &&
-          typeof result.then === 'function') throw new TypeError('E_TEMPORAL_ASYNC_SCOPE');
+      if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
+        // Observe actual native Promise rejection without invoking an arbitrary
+        // thenable's then method (which could run user code synchronously).
+        // The intrinsic accepts cross-realm Promises as well. Trusted built-ins
+        // and ordinary Promise species are part of this host-only contract.
+        let native = false;
+        try {
+          Promise.prototype.then.call(result, undefined, () => {});
+          native = true;
+        } catch { /* Not an ordinary native Promise; inspect then below. */ }
+        if (native || typeof result.then === 'function')
+          throw new TypeError('E_TEMPORAL_ASYNC_SCOPE');
+      }
       return result;
     } finally {
       this.release(lease);

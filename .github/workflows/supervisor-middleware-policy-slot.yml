@@ -1,0 +1,27 @@
+name: Supervisor middleware retention (HOST ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/supervisor-middleware-policy-slot.mjs'
+      - 'tests/supervisor-middleware-policy-slot.test.mjs'
+      - '.github/workflows/supervisor-middleware-policy-slot.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Execute JS policy retention tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          node --version
+          node -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'
+          node --test tests/supervisor-middleware-policy-slot.test.mjs

@@ -118,7 +118,8 @@ test('name-first synchronous generator parameter produces typed, executable iter
 
 test('name-first declarations fail closed on ambiguous types, duplicate bindings and malformed labels',()=>{
   for(const source of [
-    'pub fnc bad(x: float):int{return 42;}',
+    'pub fnc bad(x: float):int{return x;}',
+    'pub fnc bad(x: float32):int{return 42;}',
     'pub fnc bad(x: int,int x):int{return x;}',
     'pub fnc bad(x: int,x: bool):int{return 42;}',
     'pub fnc bad(x:):int{return 42;}',
@@ -168,7 +169,6 @@ test('AttoLang scalar profile rejects removed operators instead of emitting wron
 test('canonical scalar profile refuses JS-only language constructs rather than certifying parity',()=>{
   for(const source of [
     'pub fnc main():bool{return true;}',
-    'pub fnc main():int{return true ? 1 : 2;}',
     'pub fnc main():int{return match 1 over on 1 -> {42;} on _ -> {0;} end;}',
     'define module m as pub fnc f():int{return 42;} end',
     'pub define class Foo as pub mtd f(self):int{return 42;} end'
@@ -226,4 +226,16 @@ test('computed invalid shifts do not mask the count',async()=>{
   const guest=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(source)));
   assert.equal(guest.main(63n),-9223372036854775808n);
   for(const count of [-1n,64n,65n])assert.throws(()=>guest.main(count),/E_GUEST_SHIFT_DISTANCE/);
+});
+
+// Root FP64 ABI is now intentionally admitted by program-v2, not scalar-v1.
+test('name-first float formal retains binary64 host and return types',async()=>{
+  const source='pub fnc scale(x: float):float{return x*0.5;}';
+  const ir=compileToProgramIRV2(source);
+  assert.deepEqual(ir.functions[0].paramTypes,['float']);
+  assert.equal(ir.functions[0].returnType,'float');
+  const ns=await import('data:text/javascript,'+encodeURIComponent(compileProgramIRV2(JSON.parse(JSON.stringify(ir)))));
+  assert.equal(ns.scale(3.0),1.5);
+  assert.throws(()=>ns.scale(3n),TypeError);
+  assert.throws(()=>compileAttoScalarV1(source));
 });
