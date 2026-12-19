@@ -9,10 +9,11 @@ async function run(source,...args){
   const mod=await import('data:text/javascript;base64,'+Buffer.from(esm).toString('base64'));
   return mod.main(...args);
 }
-const markers=['.!','.do',' do!'];
+const markers=['.!','.do',' do!','.do!','::do','::do!'];
+const zero=m=>m.endsWith('!')?m:m+'!';
 for(const m of markers){
   test('identity with checked calls '+m,async()=>{
-    for(const [a,b] of [['sub'+m+' 19, 5','sub(19,5)'],['get'+m,'get()'],
+    for(const [a,b] of [['sub'+m+' 19, 5','sub(19,5)'],['get'+zero(m),'get()'],
       ['sub.call'+m+' 19, 5','sub(19,5)'],['sub'+m+' 18+1, 5','sub(18+1,5)'],
       ['sub'+m+' (sub'+m+' 20,1), 5','sub(sub(20,1),5)']]){
       assert.deepEqual(ir(program('return '+a+';')),ir(program('return '+b+';')));
@@ -27,7 +28,7 @@ for(const m of markers){
       assert.deepEqual(ir(s),ir(program('return sub(19,5);')));
       assert.equal(await run(s),14n);
     }
-    const s=program('const f=sub.curry'+m+';const g=f'+m+' 19;return g'+m+' 5;');
+    const s=program('const f=sub.curry'+zero(m)+';const g=f'+m+' 19;return g'+m+' 5;');
     assert.deepEqual(ir(s),ir(program('return sub(19,5);')));
     assert.equal(await run(s),14n);
   });
@@ -83,4 +84,58 @@ test('unresolved and malformed slots diagnose explicitly',()=>{
   assert.throws(()=>compile(program('return sub.partial(::,5);')),/E_PARTIAL_SLOT/);
   assert.throws(()=>compile(program('const f=sub.partial(::,::);return f(2);')),/E_STATIC_CALLABLE/);
   assert.throws(()=>compile(program('const f=sub.partial(::x,5);return f(2);')),/E_PARTIAL_SLOT/);
+});
+
+const unary='fnc increment(int x):int{return x+1;} fnc double_value(int x):int{return x*2;} ';
+const transform=(path,arg=' double_value')=>unary+
+  'pub fnc main(int n):int{const f=increment'+path+arg+';return f::do n;}';
+for(const [name,order,value] of [['compose','increment(double_value(n))',11n],
+  ['and_then','double_value(increment(n))',12n]]){
+  for(const [suffix,arg] of [['.do'],['.do!'],['::do'],['::do!'],['::call'],
+    ['::call','(double_value)'],['::call::do!']]){
+    for(const prefix of ['.','::']){
+      const path=prefix+name+suffix;
+      test('ordered '+path+(arg??' double_value'),async()=>{
+        const src=transform(path,arg);
+        assert.deepEqual(ir(src),ir(unary+'pub fnc main(int n):int{return '+order+';}'));
+        assert.equal(await run(src,5n),value);
+      });
+    }
+  }
+  for(const suffix of ['.do!','::do!','::call()']){
+    test('missing operand '+name+suffix,()=>assert.throws(
+      ()=>compile(transform('.'+name+suffix,'')),/requires exactly one function operand/));
+  }
+}
+test('zero argument calls require bang, conventional parentheses unchanged',async()=>{
+  for(const m of ['.do','::do'])assert.throws(()=>compile(program('return get'+m+';')),/E_INVOKE_ZERO/);
+  for(const m of ['.do!','::do!',' do!','.!','()','::call()'])
+    assert.equal(await run(program('return get'+m+';')),19n);
+});
+test('reject virtual curry of a unary operation, keep function curry',async()=>{
+  assert.throws(()=>compile(transform('::compose::curry','')),/E_VIRTUAL_CURRY/);
+  assert.equal(await run(program('const f=sub::curry::do!;const g=f::do 19;return g::do! 5;')),14n);
+});
+test('virtual partial slots are distinct from path and declaration separators',async()=>{
+  assert.equal(await run(program('const f=sub::partial::do ::,5;return f::do 19;')),14n);
+  assert.equal(await run('define class C as pub diff(int a,int b) -> int :: return a-b; end end '+
+    program('return new C().diff::do! 19,5;')),14n);
+  for(const arg of ['::x',':::','::do','pkg::value','imports::value',': :','(::)'])
+    assert.throws(()=>compile(program('const f=sub::partial::do '+arg+',5;return f::do 19;')));
+});
+test('no namespace capture, marker splitting or accidental overload selection',()=>{
+  for(const path of ['::bogus::do','::compose::do !','::compose::do!()','::compose::call::curry',
+    '::compose::do!!','::compose::do()'])assert.throws(()=>compile(transform(path)));
+  for(const q of ['pkg','imports'])assert.throws(()=>compile(transform('::compose::do')
+    .replace('increment::',q+'::')),/E_VIRTUAL_PATH/);
+  assert.throws(()=>compile(transform('::compose::do',' n')),/unshadowed unary/);
+  assert.throws(()=>compile('fnc increment(int a,int b):int{return a+b;} '+transform('::and_then::do')),
+    /unique fixed/);
+});
+test('both orderings can coexist and be reused',async()=>{
+  const src=unary+'pub fnc main(int x):int{'+
+    'const composed=increment.compose::do double_value;'+
+    'const transform=increment.and_then::do! double_value;'+
+    'return (composed::do x)*100+(transform.do x)+composed(x);}';
+  assert.equal(await run(src,5n),1123n);
 });
