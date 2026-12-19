@@ -53,8 +53,8 @@ for(const slots of ['$,$','1,5','$','$,5,$','::,5','_,5','$$,5','$1,5','$ + 1,5'
   test('no reinterpretation of '+slots,()=>assert.throws(()=>compile(program(
     'const f=sub.partial do! '+slots+';return f.do 19;'))));
 }
-for(const body of ['const f=sub.curry.do 1;return f(1);','const f=sub.curry();return f(19,5);',
-  'const f=sub.curry();const g=f(19,5);return g(2);','const f=sub.curry();const f=f(19);return f(5);',
+for(const body of ['const f=sub.curry.do 1;return f(1);','const f=sub::curry!;return f(19,5);',
+  'const f=sub::curry!;const g=f(19,5);return g(2);','const f=sub::curry!;const f=f(19);return f(5);',
   'const f=sub.partial($,5);return f;','const f=sub.partial($,5);return f(1,2);',
   'const sub=sub.partial($,5);return sub(1);']){
   test('reject '+body,()=>assert.throws(()=>compile(program(body))));
@@ -102,14 +102,14 @@ for(const [name,order,value] of [['compose','increment(double_value(n))',11n],
       });
     }
   }
-  for(const suffix of ['.do!','::do!','::call()']){
+  for(const suffix of ['.do!','::do!','::call!']){
     test('missing operand '+name+suffix,()=>assert.throws(
       ()=>compile(transform('.'+name+suffix,'')),/requires exactly one function operand/));
   }
 }
 test('zero argument calls require bang, conventional parentheses unchanged',async()=>{
   for(const m of ['.do','::do'])assert.throws(()=>compile(program('return get'+m+';')),/E_INVOKE_ZERO/);
-  for(const m of ['.do!','::do!',' do!','.!','()','::call()'])
+  for(const m of ['.do!','::do!',' do!','.!','()','::call!'])
     assert.equal(await run(program('return get'+m+';')),19n);
 });
 test('reject virtual curry of a unary operation, keep function curry',async()=>{
@@ -166,4 +166,51 @@ test('only an immediate slot is a hole',async()=>{
     assert.throws(()=>compile(program('return '+expr+';')));
   assert.throws(()=>compile(program('const f=sub::partial(::,5);return f(19);')),/use \$ for a placeholder/);
   assert.equal(await run(program('const f=sub::partial($,5); // $, ::\nreturn f(19);')),14n);
+});
+
+test('short virtual operands and explicit do emit identical direct calls',async()=>{
+  const scope='fnc add(int x,int y):int{return x+y;} pub fnc main():int{';
+  const expected=compile(scope+'return add(19,5);}');
+  for(const marker of [' ','::do ','::do! ']){
+    const addFive=scope+'const add_five = add::partial'+marker+'$, 5;return add_five(19);}';
+    const curried=scope+'const curried = add::curry'+marker+'$, $;return curried(19)(5);}';
+    for(const s of [addFive,curried]){
+      assert.equal(compile(s),expected);
+      assert.equal(await run(s),24n);
+    }
+  }
+});
+test('virtual zero arity is explicit even with parentheses',async()=>{
+  for(const form of ['sub::curry!','sub::curry::do!','sub.curry.do!','sub.curry do!']){
+    const s=program('const f='+form+';return f(19)(5);');
+    assert.deepEqual(ir(s),ir(program('return sub(19,5);')));
+  }
+  for(const form of ['sub::curry','sub::curry()','sub.curry()','sub::curry::do',
+    'sub::curry !','sub::curry! $, $','sub::curry!()','sub::curry!!'])
+    assert.throws(()=>compile(program('const f='+form+';return f(19)(5);')));
+  for(const form of ['get::call','get::call()','get.call()'])
+    assert.throws(()=>compile(program('return '+form+';')),/E_INVOKE_ZERO/);
+  assert.equal(await run(program('return get();')),19n);
+  assert.equal(await run(program('return get::call!;')),19n);
+  assert.equal(await run('define class C as pub curry():int{return 8;} end '+
+    program('return new C().curry();')),8n);
+});
+test('short virtual calls keep their own commas and require valid slots',async()=>{
+  for(const form of ['sub::partial$,5','sub::partial\n$,5','sub::partial $,5,1',
+    'sub::partial $1,5','sub::partial ::,5','sub::partial $,$','sub::partial!',
+    'sub::partial $,','sub::partial ($),5','sub::partial $,sub::call 9,4'])
+    assert.throws(()=>compile(program('const f='+form+';return f(19);')));
+  assert.equal(await run(program('return sub((sub::call 19,5),2);')),12n);
+  assert.throws(()=>compile(program('return sub(sub::call 19,5,2);')));
+});
+
+test('exported functions keep the same JS ABI with virtual calls',async()=>{
+  const start='pub fnc add(int a,int b):int{return a+b;} pub fnc main(int n):int{';
+  const ordinary=compile(start+'return add(n,5);}');
+  const source=start+'const add_five=add::partial $, 5;return add_five(n);}';
+  assert.equal(compile(source),ordinary);
+  const exports=await import('data:text/javascript,'+encodeURIComponent(compile(source)));
+  assert.equal(exports.main(19n),24n);
+  assert.equal(exports.add.call(null,19n,5n),24n);
+  assert.equal(Object.getOwnPropertyDescriptor(exports.add,'partial'),undefined);
 });
