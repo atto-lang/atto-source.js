@@ -746,6 +746,27 @@ class Parser {
       fail('E_INVOKE: separate arguments from the marker',next);
     return this.argumentsAfterOpen(marker.line,allowSlots,true);
   }
+  // Called only for a selected virtual operation. A short argument list
+  // may collect commas only at a root or in an explicit expression group.
+  virtualArgs(slots,allowBare){
+    const member=this.tokens[this.i-1],next=this.peek();
+    if(this.eat('(')){
+      if(this.peek().value===')')fail('E_INVOKE_ZERO: empty virtual call requires !',member);
+      return this.argumentsAfterOpen(null,slots);
+    }
+    if(this.invocationAt(this.i))return this.explicitArgs(slots);
+    if(next.value==='!'&&next.line===member.line&&next.col===member.col+member.value.length){
+      this.i++;
+      if(![';',')','|>'].includes(this.peek().value))
+        fail('E_INVOKE_ZERO: bare member! takes no operands',this.peek());
+      return [];
+    }
+    if([';',')','|>'].includes(next.value))
+      fail('E_INVOKE_ZERO: empty virtual call requires !',member);
+    if(!allowBare||next.line!==member.line||next.col<=member.col+member.value.length||next.value==='!')
+      fail('E_VIRTUAL_PATH: group nested calls and separate virtual arguments',next);
+    return this.argumentsAfterOpen(member.line,slots,true);
+  }
   bareRootExpression() {
     const t=this.tokens,i=this.i;
     if(t[i].kind==='id'&&!['new','true','false','copy!','copy!!'].includes(t[i].value)){
@@ -757,7 +778,7 @@ class Parser {
       // package/import path or manufacture a hole from a path separator.
       const chain=virtual&&t[i+3]?.value==='::'&&['call','curry'].includes(t[i+4]?.value);
       const explicit=member&&this.invocationAt(i+3);
-      if(direct||explicit||chain||(scoped&&virtual&&t[i+3]?.value==='(')){
+      if(direct||explicit||chain||(scoped&&virtual)){
         const first=this.name(),qualifier=member?first:null;
         const viaScope=scoped||(member&&t[i+3]?.value==='::');
         if(viaScope&&['pkg','imports'].includes(first))
@@ -773,20 +794,15 @@ class Parser {
           if(operation==='curry')fail('E_VIRTUAL_CURRY: curry requires at least two inputs on the selected operation',t[i+4]);
           // ::call invokes the selected operation, never its future result.
         }
-        if((chain||scoped&&member)&&this.eat('('))args=this.argumentsAfterOpen(null,['partial','curry'].includes(name));
-        else if(chain&&!this.invocationAt(this.i)){
-          const end=t[this.i-1],next=this.peek();
-          if(next.line!==end.line||next.col<=end.col+4||[';',')','|>'].includes(next.value))
-            fail('E_VIRTUAL_PATH: supply an argument or use ::call()',next);
-          args=this.argumentsAfterOpen(end.line,['partial','curry'].includes(name),true);
-        }else args=this.explicitArgs(member&&['partial','curry'].includes(name));
-        return this.expression(0,{kind:'call',qualifier,name,args,...(viaScope?{virtualPath:true}:{})});
+        const slots=member&&['partial','curry'].includes(name);
+        args=chain||scoped&&member?this.virtualArgs(slots,true):this.explicitArgs(slots);
+        return this.expression(0,{kind:'call',qualifier,name,args,...(viaScope?{virtualPath:true}:{})},true);
       }
     }
-    if(t[i].value==='new'){
+    if(t[i].value==='new'||(t[i+1]?.value==='.'&&t[i+3]?.value==='::'&&t[i+4]?.value==='call')){
       const saved=this.invocationRoot;
       this.invocationRoot=i;
-      try{return this.expression();}finally{this.invocationRoot=saved;}
+      try{return this.expression(0,null,true);}finally{this.invocationRoot=saved;}
     }
     return this.legacyRootExpression();
   }
@@ -794,7 +810,7 @@ class Parser {
     const [receiver,dot,member,first]=this.tokens.slice(this.i,this.i+4);
     if(receiver?.kind!=='id'||dot?.value!=='.'||!['call','apply'].includes(member?.value)||
        !first||first.line!==member.line||first.col<=member.col+member.value.length||
-       first.value==='(')return this.expression();
+       first.value==='(')return this.expression(0,null,true);
     const starts=['int','float','localString','symbol','pipeString'].includes(first.kind)||
       ['-','+','!','¬',':','true','false','not','copy!','copy!!'].includes(first.value)||
       first.kind==='id'&&!GENERATOR_RESERVED.has(first.value)&&
@@ -2209,14 +2225,13 @@ class Parser {
     this.i+=2;return true;
   }
   scopedCallAhead(){
-    return this.peek().value==='::'&&this.tokens[this.i+1]?.value==='call'&&
-      this.tokens[this.i+2]?.value==='(';
+    return this.peek().value==='::'&&this.tokens[this.i+1]?.value==='call';
   }
   transformationAhead(){
     return ['::','.'].includes(this.peek().value)&&
       ['compose','and_then','partial','curry'].includes(this.tokens[this.i+1]?.value);
   }
-  expression(min=0,seed=null) {
+  expression(min=0,seed=null,root=false) {
     if (++this.depth > MAX_DEPTH || ++this.expressions > MAX_TOKENS) fail('expression budget exceeded',this.peek());
     try {
       let left = seed??this.primary();
@@ -2227,8 +2242,11 @@ class Parser {
         if(['transform','call','invokePlan'].includes(left.kind)&&
            (op==='('||this.scopedCallAhead()||(min===0&&this.invocationAt(this.i)))){
           if(++stages>64)fail('E_STATIC_CALLABLE: chain limit',token);
-          if(this.scopedCallAhead())this.i+=2;
-          const args=this.eat('(')?this.argumentsAfterOpen():this.explicitArgs();
+          let args;
+          if(this.scopedCallAhead()){
+            this.i+=2;
+            args=this.virtualArgs(false,root);
+          }else args=this.eat('(')?this.argumentsAfterOpen():this.explicitArgs();
           left={kind:'invokePlan',target:left,args};
           continue;
         }
@@ -2236,11 +2254,8 @@ class Parser {
           if(++stages>64)fail('E_STATIC_CALLABLE: chain limit',token);
           this.i++;
           const name=this.name(),slots=name==='partial'||name==='curry';
-          let args;
           if(this.scopedCallAhead())this.i+=2;
-          if(this.eat('('))args=this.argumentsAfterOpen(null,slots);
-          else if(min===0&&this.invocationAt(this.i))args=this.explicitArgs(slots);
-          else fail('E_STATIC_CALLABLE: group nested transformations or supply parentheses',this.peek());
+          const args=this.virtualArgs(slots,root&&op==='::');
           left={kind:'transform',target:left,name,args};
           continue;
         }
@@ -2592,7 +2607,10 @@ class Parser {
       let receiver={kind:'newClass',name:className,args:this.argumentsAfterOpen()};
       while(this.eat('.')){
         const name=this.callableName();
-        if(this.scopedCallAhead())this.i+=2;
+        if(this.scopedCallAhead()){
+          this.i+=2;
+          return {kind:'methodCall',receiver,name,args:this.virtualArgs(false,explicitRoot)};
+        }
         if(explicitRoot&&this.invocationAt(this.i))
           return {kind:'methodCall',receiver,name,args:this.explicitArgs()};
         if(this.transformationAhead()||[')',',',';'].includes(this.peek().value))
@@ -2627,10 +2645,14 @@ class Parser {
     }
     const token=this.peek();
     if (token.kind !== 'id') fail('expression expected',token);
+    const callRoot=this.invocationRoot===this.i;
     const first=this.name();
     let qualifier=null, symbol=first;
     if(this.eat('.')) {qualifier=first; symbol=this.name();}
-    if(qualifier!==null&&this.scopedCallAhead())this.i+=2;
+    if(qualifier!==null&&this.scopedCallAhead()){
+      this.i+=2;
+      return {kind:'call',qualifier,name:symbol,args:this.virtualArgs(false,callRoot)};
+    }
     // Restrict generic-call lookahead to earlier, admitted root declarations.
     // Do not globally reinterpret a < b > (c) as a generic invocation.
     let genericLabel=null,explicitGeneric=false;
@@ -2671,6 +2693,8 @@ class Parser {
       return {kind:'call',qualifier,name:symbol,...product};
     }
     const args=this.argumentsAfterOpen(null,qualifier!==null&&['partial','curry'].includes(symbol));
+    if(qualifier!==null&&!args.length&&['curry','partial','call'].includes(symbol))
+      return {kind:'call',qualifier,name:symbol,args,emptyParens:true};
     if(explicitGeneric)return {kind:'call',qualifier,name:symbol,args,explicitGeneric,genericLabel};
     // Named integer operations retain their semantics; raw % remains reserved.
     // The binary ops below are internal IR names, never source syntax.
@@ -4063,6 +4087,7 @@ function resolveProgram(parsed, indexLocals) {
            !modules.includes(expr.qualifier)&&!['Integer','Option','Result'].includes(expr.qualifier)){
           const key=(owner.module===null?'@file/':'@module/'+owner.module+'/')+expr.qualifier;
           if(symbolKinds.has(key)){
+            if(expr.emptyParens)fail('E_INVOKE_ZERO: empty virtual call requires !');
             let args=expr.args,product=expr.applyProduct;
             if(expr.name==='apply'&&!product&&args.length===1&&args[0].name===null&&args[0].expr.kind==='variable'){
               const binding=bindings.findLast(b=>b.name===args[0].expr.name);
