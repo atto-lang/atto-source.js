@@ -141,3 +141,31 @@ test('long alternating chains match the independent numeric model',async()=>{
     }
   }
 });
+
+test('500 reproducible mixed chains with partial and curried stages',async()=>{
+  let state=17283;
+  const next=n=>{
+    state=(Math.imul(1664525,state)+1013904223)>>>0;
+    return (state>>>8)%n;
+  };
+  const operands=[...refs,'a','b','u'];
+  const stages=[x=>x+1n,x=>x*2n,x=>x-1n,x=>17n-x,x=>23n-x,x=>x-7n,x=>5n-x];
+  for(let i=0;i<500;i++){
+    let body=local+'const a=o.diff::partial(23,$);const b=sub::partial($,7);'+
+      'const t=o.diff::curry($,$);const u=t(5);';
+    const order=[next(7)],length=1+next(19);
+    let name=operands[order[0]];
+    for(let j=0;j<length;j++){
+      const before=next(2),stage=next(7),operand=operands[stage];
+      const suffix=['('+operand+')','::do '+operand,'.do! '+operand,
+        ' do! '+operand,'::call('+operand+')'][next(5)];
+      body+='const k'+j+'='+name+(next(2)?'.':'::')+
+        (before?'compose':'and_then')+suffix+';';
+      if(before)order.unshift(stage);else order.push(stage);
+      name='k'+j;
+    }
+    const run=await load(src(body+'return '+name+'::do x;'));
+    for(const x of [-471n,-1n,0n,10n,307n])
+      assert.equal(run(x),order.reduce((acc,k)=>stages[k](acc),x),body);
+  }
+});
