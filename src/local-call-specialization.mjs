@@ -73,6 +73,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
         return {arity:family[0].params.length,stages:[{kind:'call',name:e.name,qualifier:null}]};
       }
       if(e.kind!=='transform'&&!operation(e))reject('expected a callable transformation');
+      if(e.emptyParens)fail('E_INVOKE_ZERO: empty virtual call requires !');
       const left=target(e.kind==='transform'?e.target:variable(e.qualifier),d+1);
       if(e.name==='compose'||e.name==='and_then'){
         if(e.args.length!==1||e.args[0].name!==null)
