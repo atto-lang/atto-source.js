@@ -23,7 +23,7 @@ for(const m of markers){
     assert.equal(await run(program('return sub'+m+' copy! 19,5;')),14n);
   });
   test('specialization '+m,async()=>{
-    for(const [slots,x] of [['::,5','19'],['19,::','5']]){
+    for(const [slots,x] of [['$,5','19'],['19,$','5']]){
       const s=program('const f=sub.partial'+m+' '+slots+';return f'+m+' '+x+';');
       assert.deepEqual(ir(s),ir(program('return sub(19,5);')));
       assert.equal(await run(s),14n);
@@ -35,7 +35,7 @@ for(const m of markers){
 }
 test('multiple ordered holes and runtime scalar capture',async()=>{
   const s='fnc digits(int a,int b,int c,int d):int{return a*1000+b*100+c*10+d;} '+
-    'pub fnc main(int n):int{const f=digits.partial(::,n,::,4);return f(1,3);}';
+    'pub fnc main(int n):int{const f=digits.partial($,n,$,4);return f(1,3);}';
   assert.equal(await run(s,2n),1234n);
   assert.equal(await run(s,9n),1934n);
 });
@@ -44,19 +44,19 @@ test('pipeline consumes the completed call',async()=>{
   assert.equal(await run(s),28n);
 });
 for(const expr of ['sub.do(19,5)','sub.do.! 19,5','sub do ! 19,5','sub. ! 19,5',
-  'sub.!19,5','sub do!19,5','sub! 19,5','sub.do 19','sub.! 19,5,0','sub(::,5)',
-  'sub.do sub.do 20,1,5','sub.do 19,','sub do! ::,5','sub.partial(::,5)']){
+  'sub.!19,5','sub do!19,5','sub! 19,5','sub.do 19','sub.! 19,5,0','sub($,5)',
+  'sub.do sub.do 20,1,5','sub.do 19,','sub do! $,5','sub.partial($,5)']){
   test('reject '+expr,()=>assert.throws(()=>compile(program('return '+expr+';'))));
 }
-for(const slots of ['::,::','1,5','::','::,5,::',': :,5',':::,5',':: + 1,5','(::),5',
-  '::,pkg::x','::,imports::x','::,::x','::,x::','::,get()','::,b:5','::,sub(::,1)','::,']){
+for(const slots of ['$,$','1,5','$','$,5,$','::,5','_,5','$$,5','$1,5','$ + 1,5','($),5',
+  '$,pkg::x','$,imports::x','$,$x','$,x::','$,get()','$,b:5','$,sub($,1)','$,']){
   test('no reinterpretation of '+slots,()=>assert.throws(()=>compile(program(
     'const f=sub.partial do! '+slots+';return f.do 19;'))));
 }
 for(const body of ['const f=sub.curry.do 1;return f(1);','const f=sub.curry();return f(19,5);',
   'const f=sub.curry();const g=f(19,5);return g(2);','const f=sub.curry();const f=f(19);return f(5);',
-  'const f=sub.partial(::,5);return f;','const f=sub.partial(::,5);return f(1,2);',
-  'const sub=sub.partial(::,5);return sub(1);']){
+  'const f=sub.partial($,5);return f;','const f=sub.partial($,5);return f(1,2);',
+  'const sub=sub.partial($,5);return sub(1);']){
   test('reject '+body,()=>assert.throws(()=>compile(program(body))));
 }
 test('all proper slot subsets through arity six',async()=>{
@@ -68,7 +68,7 @@ test('all proper slot subsets through arity six',async()=>{
     const expected=ir(prefix+'digits('+digits+');}');
     for(let mask=1;mask<(1<<size)-1;mask++){
       const hole=(_,i)=>Boolean(mask&(1<<i));
-      const slots=digits.map((x,i)=>hole(x,i)?'::':x);
+      const slots=digits.map((x,i)=>hole(x,i)?'$':x);
       const actual=prefix.replace('main():int{return ','main():int{const f=')+
         'digits.partial do! '+slots+';return f.! '+digits.filter(hole)+';}';
       assert.deepEqual(ir(actual),expected);
@@ -81,9 +81,9 @@ test('ordinary do method remains callable',async()=>{
     program('return new C().do();')),7n);
 });
 test('unresolved and malformed slots diagnose explicitly',()=>{
-  assert.throws(()=>compile(program('return sub.partial(::,5);')),/E_PARTIAL_SLOT/);
-  assert.throws(()=>compile(program('const f=sub.partial(::,::);return f(2);')),/E_STATIC_CALLABLE/);
-  assert.throws(()=>compile(program('const f=sub.partial(::x,5);return f(2);')),/E_PARTIAL_SLOT/);
+  assert.throws(()=>compile(program('return sub.partial($,5);')),/E_PARTIAL_SLOT/);
+  assert.throws(()=>compile(program('const f=sub.partial($,$);return f(2);')),/E_STATIC_CALLABLE/);
+  assert.throws(()=>compile(program('const f=sub.partial($x,5);return f(2);')),/E_PARTIAL_SLOT/);
 });
 
 const unary='fnc increment(int x):int{return x+1;} fnc double_value(int x):int{return x*2;} ';
@@ -117,7 +117,7 @@ test('reject virtual curry of a unary operation, keep function curry',async()=>{
   assert.equal(await run(program('const f=sub::curry::do!;const g=f::do 19;return g::do! 5;')),14n);
 });
 test('virtual partial slots are distinct from path and declaration separators',async()=>{
-  assert.equal(await run(program('const f=sub::partial::do ::,5;return f::do 19;')),14n);
+  assert.equal(await run(program('const f=sub::partial::do $,5;return f::do 19;')),14n);
   assert.equal(await run('define class C as pub diff(int a,int b) -> int :: return a-b; end end '+
     program('return new C().diff::do! 19,5;')),14n);
   for(const arg of ['::x',':::','::do','pkg::value','imports::value',': :','(::)'])
@@ -138,4 +138,32 @@ test('both orderings can coexist and be reused',async()=>{
     'const transform=increment.and_then::do! double_value;'+
     'return (composed::do x)*100+(transform.do x)+composed(x);}';
   assert.equal(await run(src,5n),1123n);
+});
+
+test('explicit and inferred curry produce identical code at arities 2 through 32',async()=>{
+  for(let n=2;n<=32;n++){
+    const names=Array.from({length:n},(_,i)=>'p'+i);
+    const source=shape=>'fnc diff('+names.map(x=>'int '+x)+'):int{return '+names.join('-')+
+      ';} pub fnc main():int{const g0=diff::curry'+shape+';'+
+      names.slice(1).map((_,i)=>'const g'+(i+1)+'=g'+i+'('+(i+1)+');').join('')+
+      'return g'+(n-1)+'('+n+');}';
+    const slots=names.map(()=>'$').join(', ');
+    const expected=compile(source('::do!'));
+    for(const shape of ['('+slots+')','::do '+slots,'::do! '+slots]){
+      assert.equal(compile(source(shape)),expected);
+    }
+    assert.equal(await run(source('('+slots+')')),BigInt(2-n*(n+1)/2));
+  }
+});
+test('curry rejects mixed, incomplete and excess shapes',()=>{
+  for(const shape of ['$','5,$',' $,5','$,$,$','1,2']){
+    assert.throws(()=>compile(program('const f=sub::curry('+shape+');const g=f(19);return g(5);')),
+      /curry expects one \$ per parameter/);
+  }
+});
+test('only an immediate slot is a hole',async()=>{
+  for(const expr of ['sub($,5)','sub::call($,5)','sub.do $,5','$','get::curry($)'])
+    assert.throws(()=>compile(program('return '+expr+';')));
+  assert.throws(()=>compile(program('const f=sub::partial(::,5);return f(19);')),/use \$ for a placeholder/);
+  assert.equal(await run(program('const f=sub::partial($,5); // $, ::\nreturn f(19);')),14n);
 });
