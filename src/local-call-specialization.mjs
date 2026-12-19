@@ -80,13 +80,18 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     if(op.name==='partial'){
       const holes=op.args.filter(a=>a.expr.kind==='partialHole').length;
       if(op.args.length!==arity||!holes||holes===arity)
-        reject('partial requires one slot per parameter, at least one :: and one bound value');
+        reject('partial requires one slot per parameter, at least one $ and one bound value');
       remaining-=holes;
       const supplied=invoke(first.body,first.name,holes);
       let index=0;
       args=op.args.map(a=>a.expr.kind==='partialHole'?supplied[index++]:inert(a));
     }else{
-      if(op.args.length)reject('curry takes no arguments');
+      // An explicit curry shape checks the arity without binding a value.
+      if(op.args.length){
+        if(op.args.length!==arity||op.args.some(a=>a.name!==null||a.expr.kind!=='partialHole'))
+          reject('curry expects one $ per parameter or no slots. Use partial to bind values');
+        remaining-=arity;
+      }
       let stage=first;
       for(let k=1;k<arity;k++){
         const next=stage.body;
@@ -98,5 +103,5 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     }
     owner.body={kind:'call',qualifier:null,name:op.qualifier,args};
   }
-  if(remaining!==0)fail('E_PARTIAL_SLOT: unresolved :: outside a supported local specialization');
+  if(remaining!==0)fail('E_PARTIAL_SLOT: unresolved $ outside a supported local specialization');
 }
