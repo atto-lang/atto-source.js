@@ -725,15 +725,22 @@ class Parser {
     if(!prev||!a||!b||!c||prev.line!==a.line||a.line!==b.line||
        a.col+a.value.length!==b.col)return false;
     if(a.value==='do'&&b.value==='!')return a.col>prev.col+prev.value.length;
-    if(a.value!=='.'||!['do','!'].includes(b.value)||a.col!==prev.col+prev.value.length)return false;
+    if(a.col!==prev.col+prev.value.length)return false;
+    if(a.value==='::')return b.value==='do';
+    if(a.value!=='.'||!['do','!'].includes(b.value))return false;
     // Ordinary receivers can have an actual method named do.
     return b.value!=='do'||(c.value!=='.'&&(c.value!=='('||c.col>b.col+2));
   }
   explicitArgs(partial=false) {
-    const marker=this.tokens[this.i+1];
+    let marker=this.tokens[this.i+1];
     this.i+=2;
+    if(marker.value==='do'&&this.peek().value==='!'&&this.peek().line===marker.line&&
+       this.peek().col===marker.col+2)marker=this.tokens[this.i++];
     const next=this.peek();
-    if([';',')','|>'].includes(next.value))return [];
+    if([';',')','|>'].includes(next.value)){
+      if(marker.value!=='!')fail('E_INVOKE_ZERO: use do! for a zero-argument call',marker);
+      return [];
+    }
     if(next.line!==marker.line||next.col<=marker.col+marker.value.length||
        (marker.value==='do'&&next.value==='!'))
       fail('E_INVOKE: separate arguments from the marker',next);
@@ -742,14 +749,38 @@ class Parser {
   bareRootExpression() {
     const t=this.tokens,i=this.i;
     if(t[i].kind==='id'&&!['new','true','false','copy!','copy!!'].includes(t[i].value)){
+      const scoped=t[i+1]?.value==='::';
       const direct=this.invocationAt(i+1);
-      const member=!direct&&t[i+1]?.value==='.'&&t[i+2]?.kind==='id'&&this.invocationAt(i+3);
-      if(direct||member){
+      const member=!direct&&['.','::'].includes(t[i+1]?.value)&&t[i+2]?.kind==='id';
+      const virtual=member&&['compose','and_then','partial','curry','call'].includes(t[i+2].value);
+      // Only consume an explicit virtual path. Never claim a qualified
+      // package/import path or manufacture a hole from a path separator.
+      const chain=virtual&&t[i+3]?.value==='::'&&['call','curry'].includes(t[i+4]?.value);
+      const explicit=member&&this.invocationAt(i+3);
+      if(direct||explicit||chain||(scoped&&virtual&&t[i+3]?.value==='(')){
         const first=this.name(),qualifier=member?first:null;
-        if(member)this.expect('.');
+        const viaScope=scoped||(member&&t[i+3]?.value==='::');
+        if(viaScope&&['pkg','imports'].includes(first))
+          fail('E_VIRTUAL_PATH: qualified namespace requires normal lookup',t[i]);
+        if(member)this.i++;
         const name=member?this.name():first;
-        const args=this.explicitArgs(member&&name==='partial');
-        return this.expression(0,{kind:'call',qualifier,name,args});
+        if(viaScope&&member&&!virtual)
+          fail('E_VIRTUAL_PATH: unsupported virtual operation',t[i+2]);
+        let args;
+        if(chain){
+          this.i++;
+          const operation=this.name();
+          if(operation==='curry')fail('E_VIRTUAL_CURRY: curry requires at least two inputs on the selected operation',t[i+4]);
+          // ::call invokes the selected operation, never its future result.
+        }
+        if((chain||scoped&&member)&&this.eat('('))args=this.argumentsAfterOpen(null,name==='partial');
+        else if(chain&&!this.invocationAt(this.i)){
+          const end=t[this.i-1],next=this.peek();
+          if(next.line!==end.line||next.col<=end.col+4||[';',')','|>'].includes(next.value))
+            fail('E_VIRTUAL_PATH: supply an argument or use ::call()',next);
+          args=this.argumentsAfterOpen(end.line,name==='partial',true);
+        }else args=this.explicitArgs(member&&name==='partial');
+        return this.expression(0,{kind:'call',qualifier,name,args,...(viaScope?{virtualPath:true}:{})});
       }
     }
     if(t[i].value==='new'){
@@ -3481,6 +3512,12 @@ function resolveProgram(parsed, indexLocals) {
   }
   function resolve(expr,owner,depth=0,bindings=[]) {
     if(++nodeCount>MAX_TOKENS || depth>MAX_DEPTH) fail('IR node/depth budget exceeded');
+    if(expr.virtualPath){
+      if(expr.qualifier!==null&&expr.name!=='call')
+        fail('E_VIRTUAL_PATH: unsupported or unresolved callable transformation');
+      // Use the checked static fnc dispatch gate, including shadow checks.
+      expr={kind:'call',qualifier:expr.qualifier??expr.name,name:'call',args:expr.args,bareIntrinsic:true};
+    }
     switch(expr.kind) {
       case 'conditionalReturn':{
         // Restrict to regular checked root callables. Do not infer ownership,
