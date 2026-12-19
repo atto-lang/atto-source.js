@@ -1,3 +1,4 @@
+import {specializeLocalCalls} from './local-call-specialization.mjs';
 import {hasPipeTemplateOpener,scanPipeTemplate} from './pipe-template-v1.mjs';
 import {instantiateSharedReturnV1} from './shared-return-lifetime-v1.mjs';
 import {selectCheckedI64KernelsV1} from './wasm-i64-kernel-v1.mjs';
@@ -718,7 +719,47 @@ class Parser {
   // Only standalone roots and explicit groups may acquire bare call commas.
   // Program-v2 does not admit ordinary numeric module/member properties in
   // this expression path; never grant a nominal/module receiver bare dispatch.
+  // Marker recognition uses token locations, never overload arity.
+  invocationAt(i) {
+    const [prev,a,b,c]=this.tokens.slice(i-1,i+3);
+    if(!prev||!a||!b||!c||prev.line!==a.line||a.line!==b.line||
+       a.col+a.value.length!==b.col)return false;
+    if(a.value==='do'&&b.value==='!')return a.col>prev.col+prev.value.length;
+    if(a.value!=='.'||!['do','!'].includes(b.value)||a.col!==prev.col+prev.value.length)return false;
+    // Ordinary receivers can have an actual method named do.
+    return b.value!=='do'||(c.value!=='.'&&(c.value!=='('||c.col>b.col+2));
+  }
+  explicitArgs(partial=false) {
+    const marker=this.tokens[this.i+1];
+    this.i+=2;
+    const next=this.peek();
+    if([';',')','|>'].includes(next.value))return [];
+    if(next.line!==marker.line||next.col<=marker.col+marker.value.length||
+       (marker.value==='do'&&next.value==='!'))
+      fail('E_INVOKE: separate arguments from the marker',next);
+    return this.argumentsAfterOpen(marker.line,partial,true);
+  }
   bareRootExpression() {
+    const t=this.tokens,i=this.i;
+    if(t[i].kind==='id'&&!['new','true','false','copy!','copy!!'].includes(t[i].value)){
+      const direct=this.invocationAt(i+1);
+      const member=!direct&&t[i+1]?.value==='.'&&t[i+2]?.kind==='id'&&this.invocationAt(i+3);
+      if(direct||member){
+        const first=this.name(),qualifier=member?first:null;
+        if(member)this.expect('.');
+        const name=member?this.name():first;
+        const args=this.explicitArgs(member&&name==='partial');
+        return this.expression(0,{kind:'call',qualifier,name,args});
+      }
+    }
+    if(t[i].value==='new'){
+      const saved=this.invocationRoot;
+      this.invocationRoot=i;
+      try{return this.expression();}finally{this.invocationRoot=saved;}
+    }
+    return this.legacyRootExpression();
+  }
+  legacyRootExpression() {
     const [receiver,dot,member,first]=this.tokens.slice(this.i,this.i+4);
     if(receiver?.kind!=='id'||dot?.value!=='.'||!['call','apply'].includes(member?.value)||
        !first||first.line!==member.line||first.col<=member.col+member.value.length||
@@ -748,7 +789,7 @@ class Parser {
         fail('E_BARE_INTRINSIC: group pipeline or multiline argument',token);
     }
   }
-  argumentsAfterOpen(bareLine=null) {
+  argumentsAfterOpen(bareLine=null,partial=false,explicit=false) {
     const args=[];let namedSeen=false;
     if(bareLine!==null||!this.eat(')')) {
       do {
@@ -756,6 +797,13 @@ class Parser {
         if(bareLine!==null&&this.peek().line!==bareLine)fail('E_BARE_INTRINSIC: same-line argument required',this.peek());
         const start=this.i;
         let name=null;
+        if(partial&&this.eat('::')){
+          if(![',',')',...(bareLine===null?[]:[';'])].includes(this.peek().value))
+            fail('E_PARTIAL_SLOT: :: must occupy a whole slot',this.peek());
+          this.partialSlots=(this.partialSlots??0)+1;
+          args.push({name:null,expr:{kind:'partialHole'}});
+          continue;
+        }
         // A leading colon at an immediate argument boundary is a name pun.
         // Parse the ordinary lexical read, not a Record or an extra ABI slot.
         if(this.peek().kind==='sym'&&this.eat(':')){
@@ -776,7 +824,7 @@ class Parser {
             fail('Pair expressions are unsupported in scalar call arguments',this.peek());
           name=this.name();this.i++;namedSeen=true;
         }else if(namedSeen)fail('positional argument cannot follow a named argument',this.peek());
-        args.push({name,expr:this.expression()});
+        args.push({name,expr:this.expression(explicit?1:0)});
         if(bareLine!==null)this.bareRegion(start,this.i,bareLine);
       } while(this.eat(','));
       if(bareLine===null)this.expect(')');
@@ -1523,7 +1571,7 @@ class Parser {
           statements.push({kind:'branch',condition,yes,no});
         }
        } else if(this.peek().kind==='id'||this.peek().kind==='int'||this.peek().value==='('){
-        const expr=this.expression();
+        const expr=this.bareRootExpression();
         if(this.takeDirection('>')){
           if(depth!==0)fail('LOCAL_BRANCH_SCOPE_UNSUPPORTED',this.peek());
           const isConst=this.eat('const');
@@ -1760,7 +1808,7 @@ class Parser {
         if(total>MAX_TOKENS)fail('expanded conditional IR node budget exceeded');
       }
       switch(expr.kind){
-        case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'caughtTypeTest':case 'stageArg':break;
+        case 'partialHole':case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'caughtTypeTest':case 'stageArg':break;
         case 'pipeString':for(const hole of expr.holes)add(hole);break;
         case 'stageSelf':add(expr.inner);break;
         case 'closedNamedStage':add(expr.input);add(expr.body);break;
@@ -2125,10 +2173,10 @@ class Parser {
     if(!this.atDirection(op))return false;
     this.i+=2;return true;
   }
-  expression(min=0) {
+  expression(min=0,seed=null) {
     if (++this.depth > MAX_DEPTH || ++this.expressions > MAX_TOKENS) fail('expression budget exceeded',this.peek());
     try {
-      let left = this.primary();
+      let left = seed??this.primary();
       let stages=0;
       while (true) {
         const token=this.peek();
@@ -2475,11 +2523,14 @@ class Parser {
       fail('E_SUSPEND: await requires a susp/suspends callable',this.peek());
     if(this.eat('!')||this.eat('¬')||this.eat('not'))return {kind:'not',inner:this.expression(30)};
     if(this.eat('new')){
+      const explicitRoot=this.invocationRoot===this.i-1;
       const className=this.name();
       this.expect('(');
       let receiver={kind:'newClass',name:className,args:this.argumentsAfterOpen()};
       while(this.eat('.')){
         const name=this.callableName();
+        if(explicitRoot&&this.invocationAt(this.i))
+          return {kind:'methodCall',receiver,name,args:this.explicitArgs()};
         this.expect('(');
         receiver={kind:'methodCall',receiver,name,args:this.argumentsAfterOpen()};
       }
@@ -2548,7 +2599,7 @@ class Parser {
       // receiver resolution until the ordinary semantic checker has scope.
       return {kind:'call',qualifier,name:symbol,...product};
     }
-    const args=this.argumentsAfterOpen();
+    const args=this.argumentsAfterOpen(null,qualifier!==null&&symbol==='partial');
     if(explicitGeneric)return {kind:'call',qualifier,name:symbol,args,explicitGeneric,genericLabel};
     // Named integer operations retain their semantics; raw % remains reserved.
     // The binary ops below are internal IR names, never source syntax.
@@ -4929,7 +4980,10 @@ export function compileToProgramIRV2(source, options) {
   const linked=lowerCompilerOwnedTestingImports(core.rootTokens);
   const onWarning=options?.onWarning??(warning=>console.warn(
     'warning['+warning.code+']: '+warning.message+' at '+warning.line+':'+warning.column));
-  const parsed=bindCompilerOwnedTestingImports(new Parser(linked.rootTokens,core.aliases,onWarning,options?.trapOptionalV2===true).parse(),linked.locals);
+  const parser=new Parser(linked.rootTokens,core.aliases,onWarning,options?.trapOptionalV2===true);
+  const parsed=bindCompilerOwnedTestingImports(parser.parse(),linked.locals);
+  specializeLocalCalls(parsed,fail,parser.partialSlots??0,
+    name=>GENERATOR_RESERVED.has(name)||CLASS_METHOD_RESERVED.has(name)||isProtectedPreludeIdentity(name));
   const program=resolveProgram(parsed,options?.indexLocals);
   return validateProgramIRV2({
     schemaVersion:PROGRAM_IR_VERSION,
