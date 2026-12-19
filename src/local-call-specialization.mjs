@@ -1,107 +1,174 @@
-// Fuse a nonescaping chain of immutable scalar bindings into one checked
-// direct call before resolution. Never reorder an effect or duplicate a read.
-// Keep ordinary receiver members and namespaces on their existing path.
+// Specialize nonescaping, fixed-int callables before ordinary checked resolution.
+// Only immutable scalar captures and identity-free fieldless receivers qualify.
+// Plans store stages in evaluation order. Bound both composition and expansion.
 export function specializeLocalCalls(program,fail,remaining,reserved){
-  const roots=new Map(),occupied=new Set(program.modules);
+  const roots=new Map(),classes=new Map(),occupied=new Set(program.modules);
   for(const f of program.functions)if(f.module===null){
     if(!roots.has(f.name))roots.set(f.name,[]);
     roots.get(f.name).push(f);
   }
+  for(const c of program.classes)classes.set(c.name,c);
   for(const c of [...program.classes,...program.generators])occupied.add(c.name);
+  const operation=e=>e?.kind==='call'&&['partial','curry','compose','and_then'].includes(e.name);
+  const scalar=f=>f.kind==='fnc'&&f.genericParameter===undefined&&
+    f.throws===undefined&&f.paramTypes===undefined&&f.returnType===undefined;
+  const reject=reason=>fail('E_STATIC_CALLABLE: '+reason);
+  const variable=name=>({kind:'variable',name});
+  const arg=expr=>({name:null,expr});
+  let budget=30000;
   for(const owner of program.functions){
-    const first=owner.body,op=first?.init;
-    if(owner.module!==null||first?.kind!=='local'||op?.kind!=='call'||
-       !['partial','curry','compose','and_then'].includes(op.name)||!roots.has(op.qualifier)||
-       occupied.has(op.qualifier)||owner.params.includes(op.qualifier))continue;
-    const reject=reason=>fail('E_STATIC_CALLABLE: '+reason);
-    const family=roots.get(op.qualifier);
-    const scalar=f=>f.kind==='fnc'&&f.genericParameter===undefined&&
-      f.throws===undefined&&f.paramTypes===undefined&&f.returnType===undefined;
-    if(family.length!==1||!scalar(family[0])||!scalar(owner))
-      reject('requires a unique fixed int signature');
-    const arity=family[0].params.length;
-    const used=new Set(owner.params);
+    const first=owner.body;
+    if(owner.module!==null)continue;
+    let start=first;
+    while(start?.kind==='local'){
+      const op=start.init;
+      if(['newClass','methodRef','transform','invokePlan'].includes(op.kind)||
+        (operation(op)&&roots.has(op.qualifier)&&!occupied.has(op.qualifier)&&
+          !owner.params.includes(op.qualifier)))break;
+      start=start.body;
+    }
+    if(!start||!['local','invokePlan'].includes(start.kind))continue;
+    if(!scalar(owner))reject('requires a unique fixed int signature');
+    const values=new Set(owner.params),used=new Set(owner.params),plans=new Map(),instances=new Map();
     function binding(n){
-      if(n.kind!=='local'||!n.constPairAlias||n.localType!=='inferredInt'||
-         used.has(n.name)||roots.has(n.name)||occupied.has(n.name)||reserved(n.name)||n.name==='_')
+      if(!n.constPairAlias||n.localType!=='inferredInt'||used.has(n.name)||
+         roots.has(n.name)||occupied.has(n.name)||reserved(n.name)||n.name==='_')
         reject('requires fresh const bindings');
       used.add(n.name);
     }
     function inert(a){
       if(a.name!==null||!(a.expr.kind==='int'||
-        (a.expr.kind==='variable'&&owner.params.includes(a.expr.name))))
-        reject('only positional int literals and immutable parameters can be fused');
+        (a.expr.kind==='variable'&&values.has(a.expr.name))))
+        reject('only positional int literals and immutable scalar values can be fused');
       return a;
     }
-    function invoke(call,name,count){
-      if(call?.kind!=='call'||call.qualifier!==null||call.name!==name||
-         call.args.length!==count)reject('expected immediate use with '+count+' arguments');
-      return call.args.map(inert);
+    function instance(e){
+      const obj=e.kind==='variable'?instances.get(e.name):e;
+      if(obj?.kind!=='newClass'||obj.args.length||!classes.has(obj.name))
+        reject('requires a fieldless class with an empty constructor');
+      return obj;
     }
-    binding(first);
-    if(op.name==='compose'||op.name==='and_then'){
-      // Consecutive composition declarations are pure. Expand each use
-      // independently without copying the input subtree or the definitions.
-      const plans=new Map();
-      let node=first;
-      while(node?.kind==='local'){
-        if(node!==first)binding(node);
-        const init=node.init;
-        if(init.kind!=='call'||!['compose','and_then'].includes(init.name)||
-           init.args.length!==1||init.args[0].name!==null||init.args[0].expr.kind!=='variable')
-          reject('composition requires exactly one function operand');
-        const left=init.qualifier,right=init.args[0].expr.name;
-        for(const id of [left,right]){
-          const targets=roots.get(id);
-          if(targets?.length!==1||!scalar(targets[0])||targets[0].params.length!==1||
-             occupied.has(id)||used.has(id))
-            reject('composition requires two unshadowed unary integer functions');
-        }
-        plans.set(node.name,init.name==='compose'?[left,right]:[right,left]);
-        node=node.body;
-      }
-      const call=(name,expr)=>({kind:'call',qualifier:null,name,args:[{name:null,expr}]});
-      function expand(e,depth=0){
-        if(depth>64)reject('composition nesting limit');
-        if(e.kind==='binary'&&['+','-','*'].includes(e.op))
-          return {...e,left:expand(e.left,depth+1),right:expand(e.right,depth+1)};
-        if(e.kind==='int'||(e.kind==='variable'&&owner.params.includes(e.name)))return e;
-        if(e.kind!=='call'||e.qualifier!==null||!plans.has(e.name)||
-           e.args.length!==1||e.args[0].name!==null)
-          reject('expected a unary invocation of a local composition');
-        const [outer,inner]=plans.get(e.name);
-        return call(outer,call(inner,expand(e.args[0].expr,depth+1)));
-      }
-      owner.body=expand(node);
-      continue;
+    function method(e){
+      const receiver=instance(e.receiver);
+      const family=classes.get(receiver.name).methods.filter(m=>m.name===e.name);
+      const m=family[0];
+      if(family.length!==1||!m.pub||m.returnType!=='int'||m.paramTypes.some(t=>t!=='int'))
+        reject('requires a unique public integer method');
+      return {arity:m.params.length,stages:[{kind:'methodCall',receiver,name:e.name}]};
     }
-    if(arity<2||arity>32)reject('requires 2..32 parameters');
-    let args=[];
-    if(op.name==='partial'){
-      const holes=op.args.filter(a=>a.expr.kind==='partialHole').length;
-      if(op.args.length!==arity||!holes||holes===arity)
-        reject('partial requires one slot per parameter, at least one $ and one bound value');
-      remaining-=holes;
-      const supplied=invoke(first.body,first.name,holes);
+    function fill(stage,positions){
       let index=0;
-      args=op.args.map(a=>a.expr.kind==='partialHole'?supplied[index++]:inert(a));
-    }else{
-      // An explicit curry shape checks the arity without binding a value.
-      if(op.args.length){
-        if(op.args.length!==arity||op.args.some(a=>a.name!==null||a.expr.kind!=='partialHole'))
-          reject('curry expects one $ per parameter or no slots. Use partial to bind values');
-        remaining-=arity;
-      }
-      let stage=first;
-      for(let k=1;k<arity;k++){
-        const next=stage.body;
-        binding(next);
-        args.push(...invoke(next.init,stage.name,1));
-        stage=next;
-      }
-      args.push(...invoke(stage.body,stage.name,1));
+      const slots=stage.slots?stage.slots.map(x=>x??positions[index++]):positions;
+      return {...stage,slots};
     }
-    owner.body={kind:'call',qualifier:null,name:op.qualifier,args};
+    function target(e,d=0){
+      if(d>64)reject('chain limit');
+      if(e.kind==='methodRef')return method(e);
+      if(e.kind==='variable'){
+        if(plans.has(e.name))return plans.get(e.name);
+        const family=roots.get(e.name);
+        if(used.has(e.name)||occupied.has(e.name)||!family)
+          reject('requires unshadowed unary integer functions or bound methods');
+        if(family.length!==1||!scalar(family[0]))reject('requires a unique fixed int signature');
+        return {arity:family[0].params.length,stages:[{kind:'call',name:e.name,qualifier:null}]};
+      }
+      if(e.kind!=='transform'&&!operation(e))reject('expected a callable transformation');
+      const left=target(e.kind==='transform'?e.target:variable(e.qualifier),d+1);
+      if(e.name==='compose'||e.name==='and_then'){
+        if(e.args.length!==1||e.args[0].name!==null)
+          reject('composition requires exactly one function operand');
+        const right=target(e.args[0].expr,d+1);
+        if(left.arity!==1||right.arity!==1||left.curry||right.curry)
+          reject('requires unshadowed unary integer functions or bound methods');
+        if(left.stages.length+right.stages.length>64)reject('chain limit');
+        return {arity:1,stages:e.name==='compose'?
+          right.stages.concat(left.stages):left.stages.concat(right.stages)};
+      }
+      const n=left.arity;
+      if(n<2||n>32||left.curry||left.stages.length!==1)
+        reject('requires a fixed target with 2..32 parameters');
+      const holes=e.args.filter(a=>a.expr.kind==='partialHole').length;
+      if(e.name==='partial'){
+        if(e.args.length!==n||!holes||holes===n)
+          reject('partial requires one slot per parameter, at least one $ and one bound value');
+        const slots=e.args.map(a=>a.expr.kind==='partialHole'?null:inert(a));
+        remaining-=holes;
+        return {arity:holes,stages:[fill(left.stages[0],slots)]};
+      }
+      if(e.args.length&&(holes!==n||e.args.length!==n))
+        reject('curry expects one $ per parameter or no slots. Use partial to bind values');
+      remaining-=holes;
+      return {...left,curry:[]};
+    }
+    function advance(prior,args){
+      if(!prior?.curry||prior.arity<=1||args.length!==1)reject('expected one curry argument');
+      const prefix=[...prior.curry,inert(args[0])];
+      if(prior.arity===2)return {arity:1,stages:[fill(prior.stages[0],[...prefix,null])]};
+      return {...prior,arity:prior.arity-1,curry:prefix};
+    }
+    function execution(e){
+      if(e.kind==='invokePlan'){
+        const base=e.target;
+        if(base.kind==='transform'||operation(base)&&!instances.has(base.qualifier))
+          return target(base);
+        return advance(execution(base),base.args);
+      }
+      if(e.kind!=='call')return null;
+      if(e.qualifier===null)return plans.get(e.name);
+      if(instances.has(e.qualifier))return method({receiver:variable(e.qualifier),name:e.name});
+      if(e.name==='call')return plans.get(e.qualifier);
+      return null;
+    }
+    const locals=[];
+    let node=first;
+    while(node?.kind==='local'){
+      binding(node);
+      const init=node.init;
+      if(init.kind==='newClass')instances.set(node.name,instance(init));
+      else{
+        const prior=execution(init);
+        if(prior?.curry)plans.set(node.name,advance(prior,init.args));
+        else if(init.kind==='methodRef'||init.kind==='transform'||
+          (operation(init)&&!instances.has(init.qualifier))||
+          (init.kind==='variable'&&(plans.has(init.name)||roots.has(init.name))))
+          plans.set(node.name,target(init));
+        else{
+          // Keep scalar temporaries in source order, including unused traps.
+          locals.push({...node,init:expand(init)});
+          values.add(node.name);
+        }
+      }
+      node=node.body;
+    }
+    function expand(e,depth=0){
+      if(depth>128||--budget<0)reject('composition expansion limit');
+      if(e.kind==='binary'&&['+','-','*'].includes(e.op))
+        return {...e,left:expand(e.left,depth+1),right:expand(e.right,depth+1)};
+      if(e.kind==='neg'||e.kind==='scalarCopy')return {...e,inner:expand(e.inner,depth+1)};
+      if(e.kind==='int'||(e.kind==='variable'&&values.has(e.name)))return e;
+      const plan=execution(e);
+      if(!plan){
+        if((e.kind==='call'&&e.qualifier===null&&roots.has(e.name)&&!used.has(e.name))||
+           (e.kind==='methodCall'&&e.receiver.kind==='newClass'))
+          return {...e,args:e.args.map(a=>({...a,expr:expand(a.expr,depth+1)}))};
+        reject('expected a supported direct invocation');
+      }
+      if(e.args.length!==plan.arity||plan.curry||e.args.some(a=>a.name!==null))
+        reject('wrong positional argument count');
+      const stages=plan.stages;
+      if((budget-=stages.length)<0)reject('composition expansion limit');
+      let args=e.args.map(a=>arg(expand(a.expr,depth+stages.length)));
+      let value;
+      for(const {slots,...stage} of stages){
+        let i=0;
+        value={...stage,args:slots?slots.map(slot=>slot??args[i++]):args};
+        args=[arg(value)];
+      }
+      return value;
+    }
+    let result=expand(node);
+    for(let i=locals.length-1;i>=0;i--)result={...locals[i],body:result};
+    owner.body=result;
   }
   if(remaining!==0)fail('E_PARTIAL_SLOT: unresolved $ outside a supported local specialization');
 }
