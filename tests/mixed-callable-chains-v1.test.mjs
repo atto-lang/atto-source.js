@@ -94,8 +94,8 @@ for(const body of [
   'const f=inc::compose(inc);const f=twice::compose(inc);return f(x);',
   'const f=new Ops().dec;return f;',
   'const f=new Ops().dec;return f(x,x);',
-  'const f=new Ops().diff::curry();return f(x)(1)(2);',
-  'const f=new Ops().diff::curry();return f(1,2);',
+  'const f=new Ops().diff::curry!;return f(x)(1)(2);',
+  'const f=new Ops().diff::curry!;return f(1,2);',
   'const f=inc::and_then(twice);return f.do;',
   'const f=inc::and_then(twice);return f::do!;',
   'const o=new Ops();return o.hidden::do x;',
@@ -116,7 +116,7 @@ test('partial on partial and curry of partial fill only the remaining slots',asy
   const p=local+'const p=o.digits::partial($,2,$);';
   await equivalent(p+'const g=p::partial(1,$);return g(x);','new Ops().digits(1,2,x)');
   await equivalent(p+'const g=p::curry($,$);return g(1)(x);','new Ops().digits(1,2,x)');
-  await equivalent(p+'const g=p::curry();const h=g(1);const j=h::and_then(inc);return j(x)+h(x);',
+  await equivalent(p+'const g=p::curry!;const h=g(1);const j=h::and_then(inc);return j(x)+h(x);',
     'inc(new Ops().digits(1,2,x))+new Ops().digits(1,2,x)');
 });
 test('scoped call on a method, its virtual operation, and its result',async()=>{
@@ -167,5 +167,22 @@ test('500 reproducible mixed chains with partial and curried stages',async()=>{
     const run=await load(src(body+'return '+name+'::do x;'));
     for(const x of [-471n,-1n,0n,10n,307n])
       assert.equal(run(x),order.reduce((acc,k)=>stages[k](acc),x),body);
+  }
+});
+
+test('short virtual operations on functions, methods and their derived stages',async()=>{
+  await equivalent(local+'const p=o.diff::partial $, 5;const f=p::and_then o.reflect;return f(x);',
+    'new Ops().reflect(new Ops().diff(x,5))');
+  await equivalent('const c=new Ops().diff::curry $, $;return c(19)(x);','new Ops().diff(19,x)');
+  await equivalent('const a=inc::compose twice;const b=a::and_then new Ops().dec;return b(x);',
+    'new Ops().dec(inc(twice(x)))');
+  await equivalent('const f=inc::and_then(twice)::compose new Ops().dec;return f(x);',
+    'twice(inc(new Ops().dec(x)))');
+});
+test('scoped calls on fresh and locally bound receivers share zero-argument rules',async()=>{
+  for(const [prefix,receiver] of [['','new Ops()'],[local,'o']]){
+    await equivalent(prefix+'return '+receiver+'.blank::call!;','new Ops().blank()');
+    await equivalent(prefix+'return '+receiver+'.diff::call x, 2;','new Ops().diff(x,2)');
+    assert.throws(()=>compile(src(prefix+'return '+receiver+'.blank::call();')),/E_INVOKE_ZERO/);
   }
 });
