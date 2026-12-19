@@ -461,7 +461,7 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
       emit('sym','^^',start); advance(); advance();
     } else if (c==='@' && (metadataProfile===true || localConstSigil===true)) {
       emit('sym',c,start); advance();
-    } else if ('(){}[]:,;+-*/=.<>!¬?^&|'.includes(c)) {
+    } else if ('(){}[]:,;+-*/=.<>!¬?^&|$'.includes(c)) {
       emit('sym',c,start); advance();
     } else fail('unsupported character',start);
   }
@@ -731,7 +731,7 @@ class Parser {
     // Ordinary receivers can have an actual method named do.
     return b.value!=='do'||(c.value!=='.'&&(c.value!=='('||c.col>b.col+2));
   }
-  explicitArgs(partial=false) {
+  explicitArgs(allowSlots=false) {
     let marker=this.tokens[this.i+1];
     this.i+=2;
     if(marker.value==='do'&&this.peek().value==='!'&&this.peek().line===marker.line&&
@@ -744,7 +744,7 @@ class Parser {
     if(next.line!==marker.line||next.col<=marker.col+marker.value.length||
        (marker.value==='do'&&next.value==='!'))
       fail('E_INVOKE: separate arguments from the marker',next);
-    return this.argumentsAfterOpen(marker.line,partial,true);
+    return this.argumentsAfterOpen(marker.line,allowSlots,true);
   }
   bareRootExpression() {
     const t=this.tokens,i=this.i;
@@ -773,13 +773,13 @@ class Parser {
           if(operation==='curry')fail('E_VIRTUAL_CURRY: curry requires at least two inputs on the selected operation',t[i+4]);
           // ::call invokes the selected operation, never its future result.
         }
-        if((chain||scoped&&member)&&this.eat('('))args=this.argumentsAfterOpen(null,name==='partial');
+        if((chain||scoped&&member)&&this.eat('('))args=this.argumentsAfterOpen(null,['partial','curry'].includes(name));
         else if(chain&&!this.invocationAt(this.i)){
           const end=t[this.i-1],next=this.peek();
           if(next.line!==end.line||next.col<=end.col+4||[';',')','|>'].includes(next.value))
             fail('E_VIRTUAL_PATH: supply an argument or use ::call()',next);
-          args=this.argumentsAfterOpen(end.line,name==='partial',true);
-        }else args=this.explicitArgs(member&&name==='partial');
+          args=this.argumentsAfterOpen(end.line,['partial','curry'].includes(name),true);
+        }else args=this.explicitArgs(member&&['partial','curry'].includes(name));
         return this.expression(0,{kind:'call',qualifier,name,args,...(viaScope?{virtualPath:true}:{})});
       }
     }
@@ -820,7 +820,7 @@ class Parser {
         fail('E_BARE_INTRINSIC: group pipeline or multiline argument',token);
     }
   }
-  argumentsAfterOpen(bareLine=null,partial=false,explicit=false) {
+  argumentsAfterOpen(bareLine=null,allowSlots=false,explicit=false) {
     const args=[];let namedSeen=false;
     if(bareLine!==null||!this.eat(')')) {
       do {
@@ -828,11 +828,13 @@ class Parser {
         if(bareLine!==null&&this.peek().line!==bareLine)fail('E_BARE_INTRINSIC: same-line argument required',this.peek());
         const start=this.i;
         let name=null;
-        if(partial&&this.eat('::')){
+        if(allowSlots&&this.peek().value==='::')
+          fail('E_PARTIAL_SLOT: use $ for a placeholder, keeping :: for qualified paths',this.peek());
+        if(allowSlots&&this.eat('$')){
           if(![',',')',...(bareLine===null?[]:[';'])].includes(this.peek().value))
-            fail('E_PARTIAL_SLOT: :: must occupy a whole slot',this.peek());
+            fail('E_PARTIAL_SLOT: $ must occupy a whole slot',this.peek());
           this.partialSlots=(this.partialSlots??0)+1;
-          args.push({name:null,expr:{kind:'partialHole'}});
+          args.push({name:null,expr:{kind:'partialHole',at:this.tokens[start]}});
           continue;
         }
         // A leading colon at an immediate argument boundary is a name pun.
@@ -2630,7 +2632,7 @@ class Parser {
       // receiver resolution until the ordinary semantic checker has scope.
       return {kind:'call',qualifier,name:symbol,...product};
     }
-    const args=this.argumentsAfterOpen(null,qualifier!==null&&symbol==='partial');
+    const args=this.argumentsAfterOpen(null,qualifier!==null&&['partial','curry'].includes(symbol));
     if(explicitGeneric)return {kind:'call',qualifier,name:symbol,args,explicitGeneric,genericLabel};
     // Named integer operations retain their semantics; raw % remains reserved.
     // The binary ops below are internal IR names, never source syntax.
