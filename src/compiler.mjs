@@ -1757,7 +1757,30 @@ export class IncrementalSession {
     return {code:result.code,emitted:result.emitted,reused:result.reused};
   }
 }
+import {emitOpaqueNewtypes} from './opaque-newtype-emitter.mjs';
+
+function compileNominalTokens(tokens) {
+  rejectSuspension(tokens);
+  try {
+    return emitOpaqueNewtypes(tokens, AGGREGATE_RESERVED_WORDS);
+  } catch (error) {
+    if (!(error instanceof SyntaxError) || !error.code) throw error;
+    throw Object.assign(new CompileError(error.message, tokens[error.index]), {code:error.code});
+  }
+}
+export function compileOpaqueNewtypes(source) {
+  return compileNominalTokens(checkedSourceTokens(source));
+}
+
 export function compile(source) {
+  // Match real declarations only. Keep scalar IR and untrusted entry points
+  // closed until they can represent and meter nominal Result operations.
+  if (typeof source === 'string' && source.includes('newtype')) {
+    const ts = checkedSourceTokens(source, true);
+    if (ts[0]?.kind === 'id' && ts[0].value === 'define' &&
+        ts[1]?.kind === 'id' && ts[1].value === 'newtype')
+      return compileNominalTokens(ts);
+  }
   // Never reinterpret an unsupported lambda as a scalar expression. The
   // dedicated closed-call v1 profile is validated before any JS emission;
   // all other | source remains fail-closed until typed closure lowering.
