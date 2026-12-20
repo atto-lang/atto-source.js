@@ -68,7 +68,7 @@ function runTracked(node, fn) {
   } finally {
     tracking = prevTracking;
     for (const src of prevSources.keys()) if (!node.sources.has(src)) src.observers.delete(node);
-    for (const src of node.sources.keys()) src.observers.add(node);
+    if (!node.disposed) for (const src of node.sources.keys()) src.observers.add(node);
   }
 }
 
@@ -135,29 +135,123 @@ function runEffect(e) {
   const cleanup = e.cleanup;
   e.cleanup = undefined;
   if (typeof cleanup === 'function') untracked(cleanup);
-  e.cleanup = runTracked(e, e.fn);
+  if (e.disposed) return;
+  const nextCleanup = runTracked(e, e.fn);
+  if (e.disposed) {
+    if (typeof nextCleanup === 'function') untracked(nextCleanup);
+    return;
+  }
+  e.cleanup = nextCleanup;
   // Writes during an initial run or a newly tracked read must not be lost.
   if (sourcesChanged(e)) pending.add(e);
 }
 
+// The views restrict cell operations. Object payloads retain JS identity.
 export function signal(initial) {
   const node = { kind: 'signal', value: initial, version: 0, observers: new Set() };
+  function get() {
+    track(node);
+    return node.value;
+  }
+  function set(next) {
+    if (computing > 0) throw new ReactiveError('E_REACTIVE_WRITE_IN_COMPUTED', 'computed values must be pure');
+    if (Object.is(next, node.value)) return;
+    if (node.version === Number.MAX_SAFE_INTEGER)
+      throw new ReactiveError('E_REACTIVE_VERSION', 'signal version exhausted');
+    node.value = next;
+    node.version++;
+    notify(node);
+    flush();
+  }
+  const read = Object.freeze({
+    get, peek: () => node.value, version: () => node.version,
+    subscribe(observer) {
+      return effect(() => {
+        const value = get();
+        untracked(() => observer(value));
+      });
+    },
+    wait_until: (predicate, options) => waitUntil(get, predicate, options),
+  });
+  const write = Object.freeze({ set });
   return Object.freeze({
-    get() {
-      track(node);
-      return node.value;
+    ...read, set, read_only: () => read, write_only: () => write,
+    update(f) { set(f(node.value)); },
+    replace(next) {
+      const previous = node.value;
+      set(next);
+      return previous;
     },
-    peek: () => node.value,
-    set(next) {
-      if (computing > 0) throw new ReactiveError('E_REACTIVE_WRITE_IN_COMPUTED', 'computed values must be pure');
-      if (Object.is(next, node.value)) return;
-      node.value = next;
-      node.version++;
-      notify(node);
-      flush();
+  });
+}
+
+// Registration and the first check share one synchronous turn. The initial
+// effect can settle before effect() returns its disposer.
+function waitUntil(get, predicate, { signal: abort } = {}) {
+  return new Promise((resolve, reject) => {
+    let stop;
+    let done = false;
+    const cancel = () => finish(reject, abort.reason);
+    function finish(settle, value) {
+      if (done) return;
+      done = true;
+      abort?.removeEventListener('abort', cancel);
+      stop?.();
+      settle(value);
+    }
+    if (abort?.aborted) return cancel();
+    abort?.addEventListener('abort', cancel, { once: true });
+    try {
+      stop = effect(() => {
+        if (done) return;
+        const value = get();
+        try {
+          const matches = untracked(() => predicate(value));
+          if (typeof matches !== 'boolean') throw new TypeError('expected synchronous boolean predicate');
+          if (matches) finish(resolve, value);
+        } catch (error) {
+          finish(reject, error);
+        }
+      });
+      if (done) stop();
+    } catch (error) {
+      finish(reject, error);
+    }
+  });
+}
+
+// Own subscriptions and outstanding waits for one component or actor turn owner.
+export function reactive_scope() {
+  const owned = new Set();
+  const controller = new AbortController();
+  function check() {
+    if (controller.signal.aborted) throw new ReactiveError('E_REACTIVE_DISPOSED', 'scope already disposed');
+  }
+  function own(start) {
+    check();
+    const dispose = start();
+    if (controller.signal.aborted) dispose();
+    else owned.add(dispose);
+    return () => { if (owned.delete(dispose)) dispose(); };
+  }
+  return Object.freeze({
+    effect: fn => own(() => effect(fn)),
+    subscribe: (source, fn) => own(() => source.subscribe(fn)),
+    wait_until(source, predicate) {
+      check();
+      return source.wait_until(predicate, { signal: controller.signal });
     },
-    update(f) {
-      this.set(f(node.value));
+    dispose() {
+      if (controller.signal.aborted) return;
+      const failures = [];
+      batch(() => {
+        controller.abort();
+        for (const dispose of [...owned].reverse()) {
+          if (!owned.delete(dispose)) continue;
+          try { dispose(); } catch (error) { failures.push(error); }
+        }
+      });
+      if (failures.length) throw new AggregateError(failures, 'reactive scope cleanup failed');
     },
   });
 }
