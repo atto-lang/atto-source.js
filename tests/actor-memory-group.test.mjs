@@ -82,3 +82,16 @@ test('only Memory is available, backing bytes are distinct and fixed',async t=>{
     assert.throws(()=>m.grow(1),RangeError);
   }
 });
+
+test('equal slot IDs on separate worker endpoints have independent lifetimes',async t=>{
+  const [left,right] = await Promise.all([worker(t,counter),worker(t,counter)]);
+  const start = () => ({id:1,op:'start'});
+  await Promise.all([left(start()),right(start())]);
+  const values = await Promise.all([left(route(1,7n)),right(route(1,13n))]);
+  assert.deepEqual(values.map(r=>r.stdout),['7\n','13\n']);
+  await left({id:1,op:'stop'});
+  await assert.rejects(left(route(1,1n)),/INACTIVE/);
+  await assert.rejects(left(start()),/ALREADY_STARTED/);
+  assert.equal((await right(route(1,2n))).stdout,'15\n');
+  await right({id:1,op:'stop'});
+});
