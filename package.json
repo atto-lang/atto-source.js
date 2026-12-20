@@ -14,6 +14,7 @@
     "./package-admission": "./src/package-admission.mjs",
     "./load-trusted-package.node": "./src/load-trusted-package.node.mjs",
     "./scalar-ir": "./src/scalar-ir.mjs",
+    "./opaque-newtypes-v1": "./src/opaque-newtypes-v1.mjs",
     "./program-v2": "./src/program-v2.mjs",
     "./checked-u64-scalar-v1": "./src/checked-u64-scalar-v1.mjs",
     "./checked-i32-guarded-v1": "./src/checked-i32-guarded-v1.mjs",
