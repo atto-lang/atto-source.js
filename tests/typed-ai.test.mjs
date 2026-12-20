@@ -69,3 +69,24 @@ test('assurance and capability, duplicate effects',async()=>{
   await assert.rejects(invoke(grant,'b',token),/capacity/);
   grant.live=false;await assert.rejects(invoke(grant,'a',token),/denied/);
 });
+test('distinct plan identity blocks cross-domain tokens',async()=>{
+  const another=buildPlan(schema,identity,'Extract {text}',{text:'string'},{suspends:true,inference:true});
+  assert.equal(another.canonical,plan.canonical);
+  const policy=()=>true,grant={live:true};
+  const token=validate(await infer(another,input,[provider([good])]),policy);
+  const invoke=tool(plan,grant,policy,async()=>{throw Error('must not execute')});
+  await assert.rejects(invoke(grant,'a',token),/denied/);
+});
+test('uncertain external effect cannot be retried automatically',async()=>{
+  const policy=()=>true,grant={live:true};
+  const token=validate(await infer(plan,input,[provider([good])]),policy);
+  let calls=0;
+  const invoke=tool(plan,grant,policy,async()=>{calls++;throw Error('unknown outcome')});
+  await assert.rejects(invoke(grant,'a',token),/unknown outcome/);
+  await assert.rejects(invoke(grant,'a',token),/uncertain_or_conflict/);
+  assert.equal(calls,1);
+});
+test('fallback does not replenish byte credit',async()=>{
+  const p={local:true,open(){let first=true;return {async next(){if(first){first=false;return {value:'{',done:false}}throw retryable},close(){}}}};
+  await assert.rejects(infer(plan,input,[p,provider([good])],{attempts:2,limit:good.length}),/budget/);
+});
