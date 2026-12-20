@@ -16,7 +16,7 @@ function tokens(source){
     if((m=/^[ \t\r\n]+/.exec(rest))){i+=m[0].length;continue}
     if(rest.startsWith('//')){i+=2;while(i<source.length&&!/[\r\n]/.test(source[i]))i++;continue}
     if(rest.startsWith('/*')){i+=2;let d=1;while(i<source.length&&d){if(source.startsWith('/*',i)){demand(++d<=64,'comment depth');i+=2}else if(source.startsWith('*/',i)){d--;i+=2}else i++}demand(!d,'unterminated comment');continue}
-    m=/^(?:copy!(?=[ \t\r\n])|[A-Za-z_][A-Za-z0-9_]*|[0-9]+|->|<-|&&|\|\||==|!=|<=|>=|[{}\[\]().,;:=+*\-<>•])/.exec(rest);
+    m=/^(?:copy!(?=[ \t\r\n])|[A-Za-z_][A-Za-z0-9_]*|[0-9]+|::|->|<-|&&|\|\||==|!=|<=|>=|[{}\[\]().,;:=+*\-<>•])/.exec(rest);
     demand(m,'unsupported token at '+i);demand(m[0].length<=128,'token length');out.push(m[0]);i+=m[0].length;
     demand(out.length<=8192,'token budget');
   }
@@ -337,7 +337,10 @@ class Reader{
       demand(!copy,'copy operand');const made=this.makeValue(annotation);type=made.type;code=made.code;
     }
     else if(!explicitMake&&prior&&this.t[this.i+1]!=='.'){this.i++;type=prior.type;code=prior.code+'.slice()'}
-    else{demand(!copy,'copy operand');if(explicitMake)this.need('make');type=this.name();const o=this.owners.get(type);demand(o,'unknown owner');this.need('(');const arity=this.constructorArity(),args=[];if(!this.eat(')')){do{demand(args.length<8,'argument limit');args.push(this.constructorOperand(o,args,arity))}while(this.eat(','));this.need(')')}const c=o.ctors.find(c=>c.formals.length===args.length&&c.formals.every((x,i)=>x.type===args[i].type));demand(c,'constructor identity');code=c.id+'('+args.map(a=>a.code).join(',')+')'}
+    else{demand(!copy,'copy operand');if(explicitMake)this.need('make');type=this.name();const o=this.owners.get(type);demand(o,'unknown owner');
+      // S::make uses the same nominal constructor set as make S.
+      if(!explicitMake&&this.eat('::'))this.need('make');
+      this.need('(');const arity=this.constructorArity(),args=[];if(!this.eat(')')){do{demand(args.length<8,'argument limit');args.push(this.constructorOperand(o,args,arity))}while(this.eat(','));this.need(')')}const c=o.ctors.find(c=>c.formals.length===args.length&&c.formals.every((x,i)=>x.type===args[i].type));demand(c,'constructor identity');code=c.id+'('+args.map(a=>a.code).join(',')+')'}
     return {type,code};
   }
   reassign(){
