@@ -49,7 +49,7 @@ This README describes the repository's intended responsibilities. Feature suppor
 
 **Belongs in this repository:** AttoLang-to-JavaScript lowering, JS runtime/interop boundaries and browser/Node worker scheduling adapters with capability-scoped messaging.
 
-**Belongs elsewhere:** Rust-to-Wasm compiler internals (atto-source.rs), Wasm backend ABI (atto-source.wasm), or static playground deployment (atto-playground).
+**Belongs elsewhere:** Rust-to-Wasm compiler internals (atto-source.rs), Wasm backend ABI (atto-runtime.wasm), or static playground deployment (atto-playground).
 
 **Safety and verification boundary:** Web Workers and Node worker_threads are hosts, not hardware tenant sandboxes; reject unsupported semantics, bound workers/mailboxes/output, and keep guest data separate from host capabilities.
 
@@ -155,3 +155,30 @@ The opt-in `--core-linked` profile supports canonical `atto.core/numeric` and `a
 ### Checked scalar compatibility API
 
 The `./atto-scalar-v1` package entrypoint exposes `compileToAttoScalarIRV1`, `compileAttoScalarV1` and `checkAttoScalarV1`. These use the production checked scalar admission path; no separate lexer or unchecked fallback. Run `npm run test:atto-scalar-v1` for the portable arithmetic and bounded signed-i64 oracle corpus.
+
+### Opt-in checked JavaScript/Wasm kernel pilot
+
+The Program V2 ESM API accepts `compileProgramV2(source, {wasmKernels: ['kernel_add']})`
+(and the same emission option on `compileProgramIRV2`). For example:
+
+```atto
+pub fnc kernel_add(int a, int b): int { return a + b; }
+pub fnc main(): int { return kernel_add(20, 22); }
+```
+
+Selection occurs after the ordinary source/serialized IR validator. It is
+limited to unique public root two-int functions returning direct parameter
+addition or subtraction. The compiler emits import-free Wasm binary bytes
+inside the ESM and routes both internal and exported calls through them.
+The normal JS parameter checks prevent Wasm argument wrapping, and a Wasm
+overflow flag feeds the existing branded checked-i64 error path. No runtime
+source evaluation, ambient imports, or default-path changes are introduced.
+
+Unsupported explicit selections fail compilation with
+`E_WASM_KERNEL_PROFILE`; there is no silent JS fallback. This pilot requires
+a trusted host supporting WebAssembly i64 and multi-value results. It does
+not qualify general WASM offload, cancellation, memory ownership/transfer,
+actor isolation, floating-point kernels, DSP loops, native AOT, browser
+parity, or performance. Execute `node --test tests/wasm-i64-kernel-v1.test.mjs`
+and the normal full suite on the exact candidate; do not infer guest
+execution from the isolated Wasm lowerer tests alone.

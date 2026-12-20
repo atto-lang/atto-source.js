@@ -283,9 +283,20 @@ export function compileIntConstLambdaDirect(tokens) {
     return args;
   };
   const renderArgs = args => args.map(arg => arg.type === 'int' && typeof arg.value === 'bigint' ? `${arg.value}n` : String(arg.value)).join(',');
-  const directCall = args => {
+  const directCall = (args, nested = false) => {
     if (++calls > 16) fail('E_UNSUPPORTED', 'too many direct invocations');
-    return `_lambda(${renderArgs(normalizeArgs(args))})`;
+    const actual = renderArgs(normalizeArgs(args));
+    const body = binding.body;
+    // Inline only a single-use parameter with a constant RHS. The argument
+    // stays in place, evaluated once, with a checked result at each boundary.
+    // Keep the outer worker for the entry call and all other body shapes.
+    if (nested && binding.params.length === 1 && binding.params[0].type === 'int' &&
+        body.kind === 'param' && body.index === 0 && body.rhsIndex === -1) {
+      computedArithmetic = true;
+      const op = body.times ? '*' : body.subtract ? '-' : '+';
+      return `_checked((${actual})${op}(${body.operand}n))`;
+    }
+    return `_lambda(${actual})`;
   };
   let computedArithmetic = false;
   let argumentOps = 0;
@@ -300,7 +311,7 @@ export function compileIntConstLambdaDirect(tokens) {
       // nested calls. No inference from an unfinished outer invocation.
       if (!explicitlyTyped || !binding.leadingResult) fail('E_UNSUPPORTED','nested call requires explicit types');
       i++;
-      left=directCall(parseArgs(false,true,depth+1));
+      left=directCall(parseArgs(false,true,depth+1), true);
     } else left=`${number()}n`;
     while (true) {
       const bp=has('*')?20:has('+')||has('-')?10:-1;

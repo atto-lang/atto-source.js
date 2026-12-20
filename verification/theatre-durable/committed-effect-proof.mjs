@@ -19,9 +19,38 @@ export function verifyEffect(resource,epoch,delta,proof){
  }
  return true;
 }
+// The Raft fixture transports exactly three records from voters 3, 4, 5.
+// The general quorum verifier still accepts other valid voter subsets.
+function acceptFrame(resource, delta, frame) {
+ if (!Buffer.isBuffer(frame) || frame.length !== 195) return false;
+ const proof = [];
+ for (let off = 0; off < frame.length; off += 65) {
+  proof.push({id: frame[off], sig: frame.subarray(off + 1, off + 65)});
+ }
+ return verifyEffect(resource, 1n, delta, proof);
+}
+
+const raftDigests = [
+ '3f8ac2c086d65c3e8b6b9e07e9ea3efee1964c52865eb12b87ad7f1fda3c720d',
+ '06a02143214095152c72cc8bc98c6beaf511edf329aadd629b8741a17af65f43',
+ '59f6920e9431d9bf89c18cdbbab89adad462a3241d4c7b1ba8b6d80b60326c93'
+];
 for(let resource=1;resource<=3;resource++){
  const delta=deltaFor(resource),all=keys.map((k,j)=>({id:j+1,sig:sign(null,msg(resource,1n,delta,j+1),k)}));
  assert.equal(msg(resource,1n,delta,1).length,115);
+ 
+ const frame = Buffer.concat(all.slice(2).flatMap(v => [Buffer.of(v.id), v.sig]));
+ assert.equal(createHash('sha256').update(frame).digest('hex'), raftDigests[resource-1]);
+ assert(acceptFrame(resource, delta, frame));
+ for (let n = 0; n < frame.length; n++) assert(!acceptFrame(resource, delta, frame.subarray(0, n)));
+ assert(!acceptFrame(resource, delta, Buffer.concat([frame, Buffer.of(0)])));
+ for (let offset = 0; offset < frame.length; offset++) {
+  const changed = Buffer.from(frame);
+  changed[offset] ^= 1;
+  assert(!acceptFrame(resource, delta, changed));
+ }
+ assert(!acceptFrame(resource, delta, Buffer.concat([frame.subarray(0,65),frame.subarray(0,130)])));
+ assert(acceptFrame(resource, delta, frame));
  if(resource===1)assert.equal(all[0].sig.toString('hex'),'68006438130ef21b608ea4d859988705f497e47520a09e9ba811063d490cfb1f90d1bb2e39d4d6b40416b3d47504fe008bdff254a89b021f5effafd5c2481006');
  for(let mask=0;mask<32;mask++){const p=all.filter((_,i)=>mask&(1<<i));assert.equal(verifyEffect(resource,1n,delta,p),p.length>=3)}
  const p=all.slice(0,3);assert(verifyEffect(resource,1n,delta,p.slice().reverse()));
