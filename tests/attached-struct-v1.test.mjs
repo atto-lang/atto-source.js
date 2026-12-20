@@ -183,6 +183,9 @@ test('virtual struct make shares checked overloads and replacement semantics',as
     assert.equal(await run(code),42n);
   }
   assert.equal(await run(build('Point::make(0,0); p = Point::make()')),42n);
+  assert.throws(()=>build('Point::new()'),/identity class/);
+  assert.throws(()=>build('make Point::make()'),/cannot combine/);
+  assert.equal(await run(build('Point :: make (40,2)')),42n);
   for(const expr of ['Point::new()','Missing::make()','Point::make(1)','Point::make(true,2)','Point::make','Point: :make()','make Point::make()'])
     assert.throws(()=>build(expr),expr);
   assert.throws(()=>compileAttachedStruct(source.replace('self.y=2;','').replace('Point(40,2)','Point::make()')),/missing initialization/);
