@@ -330,7 +330,8 @@ class Reader{
     const copy=this.eat('copy!');let type,code;
     // Contextual make before an explicit nominal owner and parenthesized arguments.
     // Keep make(...) as an ordinary owner spelling and make {...} as the legacy profile.
-    const explicitMake=this.peek()==='make'&&/^[A-Za-z_][A-Za-z0-9_]*$/.test(this.t[this.i+1]??'')&&this.t[this.i+2]==='(';
+    const explicitMake=this.peek()==='make'&&/^[A-Za-z_][A-Za-z0-9_]*$/.test(this.t[this.i+1]??'')&&
+      ['(','::'].includes(this.t[this.i+2]);
     const prior=this.values.get(this.peek());
     if(this.peek()==='new')fail('reference construction cannot initialize an attached value struct');
     if(this.peek()==='make' && (this.t[this.i+1]==='{' || this.t[this.i+2]==='{')){
@@ -339,7 +340,11 @@ class Reader{
     else if(!explicitMake&&prior&&this.t[this.i+1]!=='.'){this.i++;type=prior.type;code=prior.code+'.slice()'}
     else{demand(!copy,'copy operand');if(explicitMake)this.need('make');type=this.name();const o=this.owners.get(type);demand(o,'unknown owner');
       // S::make uses the same nominal constructor set as make S.
-      if(!explicitMake&&this.eat('::'))this.need('make');
+      if(this.eat('::')){
+        demand(!explicitMake,'cannot combine prefix and qualified construction');
+        demand(this.peek()!=='new','::new requires an identity class');
+        this.need('make');
+      }
       this.need('(');const arity=this.constructorArity(),args=[];if(!this.eat(')')){do{demand(args.length<8,'argument limit');args.push(this.constructorOperand(o,args,arity))}while(this.eat(','));this.need(')')}const c=o.ctors.find(c=>c.formals.length===args.length&&c.formals.every((x,i)=>x.type===args[i].type));demand(c,'constructor identity');code=c.id+'('+args.map(a=>a.code).join(',')+')'}
     return {type,code};
   }
