@@ -4,36 +4,110 @@ import {SelectableI64Channel} from './selectable-i64-channel.mjs';
 const LIMIT = 256;
 const PENDING_LIMIT = 64;
 
-/**
- * Trusted, single-isolate host reference for immutable homogeneous i64 read
- * plans. Not a source compiler feature, not a cross-worker capability and
- * not a dynamic plan. Each invocation registers fresh subscriptions. FAIR
- * state belongs to this descriptor generation, not the invocation.
- */
+// Use the native private-field check before reading a possibly forged prototype.
+const channelSize = Object.getOwnPropertyDescriptor(SelectableI64Channel.prototype, 'size').get;
+function requireChannel(channel) {
+  channelSize.call(channel);
+  if (Object.getPrototypeOf(channel) !== SelectableI64Channel.prototype)
+    throw new TypeError('read plan requires a concrete i64 channel');
+}
+
+function requireKey(key) {
+  if (typeof key !== 'string' && !Number.isSafeInteger(key))
+    throw new TypeError('read plan key must be a string or safe integer');
+}
+
+/** Immutable host plan. Existing ordinal-only receipts are unchanged. */
 export class ReusableI64ReadPlan {
-  #channels;
-  #cursor = 0;
-  #pending = 0;
-  #maxPending;
+  #engine;
 
   constructor(channels, maxPending = PENDING_LIMIT) {
     if (!Array.isArray(channels) || channels.length < 1 || channels.length > LIMIT)
       throw new RangeError('read plan requires 1..256 channels');
-    if (!Number.isSafeInteger(maxPending) || maxPending < 1 || maxPending > PENDING_LIMIT)
-      throw new RangeError('read plan pending limit must be 1..64');
     const copy = [];
     for (let i = 0; i < channels.length; i++) {
       const d = Object.getOwnPropertyDescriptor(channels, String(i));
-      if (!d || !Object.hasOwn(d, 'value') || !(d.value instanceof SelectableI64Channel) ||
-          Object.getPrototypeOf(d.value) !== SelectableI64Channel.prototype)
+      if (!d || !Object.hasOwn(d, 'value'))
         throw new TypeError('read plan requires dense own concrete channel entries');
+      requireChannel(d.value);
       copy.push(d.value);
     }
-    this.#channels = Object.freeze(copy);
+    this.#engine = new ReadEngine(maxPending);
+    this.#engine.publish(copy, null, 0);
+  }
+
+  get size() { return this.#engine.size; }
+  get pending() { return this.#engine.pending; }
+  select() { return this.#engine.select(); }
+  trySelect() { return this.#engine.trySelect(); }
+}
+
+/**
+ * Single-isolate host plan. put adds or replaces in insertion order.
+ * A pending call keeps its original arms, keys and FAIR cursor. To change
+ * an active wait, cancel it and check whether it already committed first.
+ * An empty plan can be edited but cannot be selected.
+ */
+export class DynamicI64ReadPlan {
+  #engine;
+  #entries = new Map();
+  #version = 0;
+
+  constructor(maxPending = PENDING_LIMIT) {
+    this.#engine = new ReadEngine(maxPending);
+  }
+
+  get size() { return this.#entries.size; }
+  get version() { return this.#version; }
+  get pending() { return this.#engine.pending; }
+  keys() { return Array.from(this.#entries.keys()); }
+  select() { return this.#engine.select(); }
+  trySelect() { return this.#engine.trySelect(); }
+
+  put(key, channel) {
+    requireKey(key);
+    requireChannel(channel);
+    if (this.#entries.size >= LIMIT && !this.#entries.has(key))
+      throw new RangeError('read plan exceeds 256 channels');
+    this.#publish(new Map(this.#entries).set(key, channel));
+  }
+
+  remove(key) {
+    requireKey(key);
+    if (!this.#entries.has(key)) return false;
+    const next = new Map(this.#entries);
+    next.delete(key);
+    this.#publish(next);
+    return true;
+  }
+
+  #publish(next) {
+    if (this.#version === Number.MAX_SAFE_INTEGER)
+      throw new RangeError('read plan version exhausted');
+    this.#engine.publish([...next.values()], [...next.keys()], this.#version + 1);
+    this.#entries = next;
+    this.#version++;
+  }
+}
+
+// One admission budget spans all generations. Only the captured generation
+// receives FAIR updates, including when an old subscription fires late.
+class ReadEngine {
+  #generation = null;
+  #pending = 0;
+  #maxPending;
+
+  constructor(maxPending) {
+    if (!Number.isSafeInteger(maxPending) || maxPending < 1 || maxPending > PENDING_LIMIT)
+      throw new RangeError('read plan pending limit must be 1..64');
     this.#maxPending = maxPending;
   }
 
-  get size() { return this.#channels.length; }
+  publish(channels, keys, version) {
+    this.#generation = {channels, keys, version, cursor: this.#generation?.cursor ?? 0};
+  }
+
+  get size() { return this.#generation?.channels.length ?? 0; }
   get pending() { return this.#pending; }
 
   /** Immediate non-consuming miss; no live registration escapes. */
@@ -49,14 +123,23 @@ export class ReusableI64ReadPlan {
   select() {
     let resolve;
     const future = new Promise(r => { resolve = r; });
-    const invocation = this.#begin(resolve);
-    return Object.freeze({future, cancel: invocation.cancel});
+    // A retained receipt must not pin old descriptors and notification
+    // buffers after settlement. Only retain the delegate while pending.
+    const handle = cancellationHandle();
+    const invocation = this.#begin(receipt => {
+      handle.delegate = null;
+      resolve(receipt);
+    });
+    if (invocation.result === null) handle.delegate = invocation.cancel;
+    return Object.freeze({future, cancel: handle.cancel});
   }
 
   #begin(resolve) {
     if (this.#pending >= this.#maxPending)
       throw new RangeError('read plan pending capacity exhausted');
-    const channels = this.#channels;
+    if (!this.size) throw new RangeError('cannot select from an empty read plan');
+    const generation = this.#generation;
+    const {channels, keys, version} = generation;
     const arbiter = new SelectArbiter(channels.length);
     const slots = channels.map((channel, i) => ({
       channel,
@@ -85,7 +168,7 @@ export class ReusableI64ReadPlan {
       polling = true;
       try {
         // Take the cursor at arbitration, not at invocation creation.
-        const start = this.#cursor;
+        const start = generation.cursor;
         for (let offset = 0; offset < slots.length; offset++) {
           const i = (start + offset) % slots.length;
           const slot = slots[i];
@@ -94,9 +177,11 @@ export class ReusableI64ReadPlan {
           if (!won) continue;
           // Winner is irrevocable; loser subscriptions have been revoked.
           // Update generation-local FAIR state before notifying other waiters.
-          this.#cursor = (i + 1) % slots.length;
+          generation.cursor = (i + 1) % slots.length;
           result = Object.freeze(slot.cell.eof ? {kind:'eof', index:i} :
             {kind:'value', index:i, value:slot.cell.value});
+          if (keys !== null)
+            result = Object.freeze({...result, key: keys[i], version});
           finish(result);
           slot.notifications.dispatch();
           return;
@@ -122,4 +207,9 @@ export class ReusableI64ReadPlan {
     }
     return {get result(){return result;}, cancel};
   }
+}
+
+function cancellationHandle() {
+  const handle = {delegate: null, cancel: () => handle.delegate?.() ?? false};
+  return handle;
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ReusableI64ReadPlan as Plan} from '../src/reusable-i64-read-plan.mjs';
+import {ReusableI64ReadPlan as Plan, DynamicI64ReadPlan as Dynamic} from '../src/reusable-i64-read-plan.mjs';
 import {SelectableI64Channel as Channel} from '../src/selectable-i64-channel.mjs';
 
 const hit=(index,value)=>({kind:'value',index,value:BigInt(value)});
@@ -123,4 +123,137 @@ test('256-arm distinct-channel boundary preserves FAIR and retires every registr
   for(let i=0;i<256;i++)assert(channels[i].tryWrite(BigInt(i)));
   for(let i=0;i<256;i++)assert.deepEqual(p.trySelect(),hit(i,i));
   empty(...channels);assert.equal(p.pending,0);
+});
+
+test('removed and reused keys cannot redirect old waits or rotate the new generation', async () => {
+  const p = new Dynamic(), old = new Channel(1), a = new Channel(1), b = new Channel(1);
+  p.put('jobs', old);
+  p.put('stop', b);
+  const first = p.select();
+  assert(p.remove('jobs'));
+  p.put('jobs', a);
+  assert.deepEqual(p.keys(), ['stop', 'jobs']);
+  assert(a.tryWrite(0n));
+  assert.equal(p.pending, 1);
+  assert(old.tryWrite(-8n));
+  assert.deepEqual(await first.future, {...hit(0,-8), key:'jobs', version:2});
+  assert.equal(first.cancel(), false);
+  assert(b.tryWrite(9n));
+  assert.deepEqual(p.trySelect(), {...hit(0,9), key:'stop', version:4});
+  assert.deepEqual(await p.select().future, {...hit(1,0), key:'jobs', version:4});
+  empty(a,b,old);
+});
+
+test('overlapping aliases share FAIR credit within each generation only', async () => {
+  const p = new Dynamic(), a = new Channel(2), b = new Channel(2);
+  p.put(0,a);
+  p.put('0',a);
+  const x = p.select(), y = p.select();
+  p.put(0,b);
+  assert.deepEqual(p.keys(), [0,'0']);
+  const z = p.select();
+  assert(b.tryWrite(1n));
+  assert.deepEqual(await z.future, {...hit(0,1), key:0, version:3});
+  assert(a.tryWrite(2n));
+  assert(a.tryWrite(3n));
+  assert.deepEqual(await x.future, {...hit(0,2), key:0, version:2});
+  assert.deepEqual(await y.future, {...hit(1,3), key:'0', version:2});
+  assert(b.tryWrite(4n));
+  assert(a.close());
+  assert.deepEqual(p.trySelect(), {kind:'eof', index:1, key:'0', version:3});
+  assert.deepEqual(p.trySelect(), {...hit(0,4), key:0, version:3});
+  empty(a,b);
+});
+
+test('pending limit spans edits, removal to empty and cancellation', async () => {
+  const p = new Dynamic(1), a = new Channel(1), b = new Channel(1);
+  assert.throws(() => p.select(), /empty/);
+  p.put('a',a);
+  const x = p.select();
+  assert(p.remove('a'));
+  p.put('b',b);
+  assert(b.tryWrite(5n));
+  assert.throws(() => p.trySelect(), /pending capacity/);
+  assert.equal(b.size,1);
+  assert(x.cancel());
+  assert.equal(x.cancel(),false);
+  assert.deepEqual(await x.future,{kind:'cancelled'});
+  assert.equal(p.pending,0);
+  assert.deepEqual(p.trySelect(), {...hit(0,5), key:'b', version:3});
+  assert(p.remove('b'));
+  assert.throws(() => p.trySelect(), /empty/);
+  empty(a,b);
+});
+
+test('invalid edits, missing keys and quota failure preserve order, cursor and version', () => {
+  const p = new Dynamic(), a = new Channel(2), b = new Channel(1);
+  p.put('a',a);
+  p.put('b',b);
+  assert(a.tryWrite(1n));
+  assert.equal(p.trySelect().key,'a');
+  p.keys().reverse();
+  assert.equal(p.remove('absent'),false);
+  for (const k of [null,{},NaN,1.2,2**53]) {
+    assert.throws(() => p.put(k,a),TypeError);
+    assert.throws(() => p.remove(k),TypeError);
+  }
+  assert.throws(() => p.put('a',Object.create(Channel.prototype)),TypeError);
+  assert.deepEqual(p.keys(),['a','b']);
+  assert.equal(p.version,2);
+  assert(a.tryWrite(2n));
+  assert(b.tryWrite(3n));
+  assert.deepEqual(p.trySelect(), {...hit(1,3), key:'b', version:2});
+  for(let i=2;i<256;i++) p.put(i,a);
+  assert.throws(() => p.put(256,b), /256/);
+  assert.equal(p.version,256);
+  p.put(255,b);
+  assert.equal(p.version,257);
+  assert.equal(p.size,256);
+  empty(a,b);
+});
+
+test('dynamic edits and probes agree with an independent ordered FIFO model', () => {
+  // put A, put B, delete A, delete B, write left, write right, probe
+  const traces = 7**5;
+  for (let trace = 0; trace < traces; trace++) {
+    const p = new Dynamic(), channels = [new Channel(2), new Channel(2)];
+    const keys = [], queues = [[],[]];
+    let code = trace, version = 0, cursor = 0;
+    for (let step = 0; step < 5; step++) {
+      const op = code % 7, key = op % 2;
+      code = Math.floor(code / 7);
+      if (op < 2) {
+        p.put(key, channels[key]);
+        if (!keys.includes(key)) keys.push(key);
+        version++;
+      } else if (op < 4) {
+        const index = keys.indexOf(key);
+        assert.equal(p.remove(key), index >= 0);
+        if (index >= 0) {
+          keys.splice(index,1);
+          version++;
+        }
+      } else if (op < 6) {
+        const value = BigInt(step-2);
+        const room = queues[key].length < 2;
+        assert.equal(channels[key].tryWrite(value),room);
+        if (room) queues[key].push(value);
+      } else if (keys.length) {
+        let expected = null;
+        for (let n = 0; n < keys.length; n++) {
+          const i = (cursor+n) % keys.length, k = keys[i];
+          if (!queues[k].length) continue;
+          expected = {...hit(i,queues[k].shift()),key:k,version};
+          cursor = (i+1) % keys.length;
+          break;
+        }
+        assert.deepEqual(p.trySelect(),expected);
+      }
+      assert.equal(p.version,version);
+      assert.deepEqual(p.keys(),keys);
+      assert.equal(p.pending,0);
+      empty(...channels);
+      for (const k of [0,1]) assert.equal(channels[k].size,queues[k].length);
+    }
+  }
 });
