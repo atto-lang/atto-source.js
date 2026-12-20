@@ -2474,8 +2474,14 @@ class Parser {
     if(this.peek().value==='await')
       fail('E_SUSPEND: await requires a susp/suspends callable',this.peek());
     if(this.eat('!')||this.eat('¬')||this.eat('not'))return {kind:'not',inner:this.expression(30)};
-    if(this.eat('new')){
+    // Both construction spellings enter the checked newClass path.
+    const qualified=this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='::';
+    if(qualified&&this.tokens[this.i+2]?.value==='make')
+      fail('::make requires a value struct',this.peek());
+    const virtualNew=qualified&&this.tokens[this.i+2]?.value==='new';
+    if(virtualNew||this.eat('new')){
       const className=this.name();
+      if(virtualNew){this.expect('::');this.expect('new');}
       this.expect('(');
       let receiver={kind:'newClass',name:className,args:this.argumentsAfterOpen()};
       while(this.eat('.')){

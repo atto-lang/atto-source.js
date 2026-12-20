@@ -173,3 +173,20 @@ test('seeded direct storage matches an independent physical oracle over layout a
     assert.throws(()=>compileAttachedStruct(source.replace('return X.size;',`return particles.columns.x[${count}];`)),/E_ATTACHED_STRUCT/,label);
   }
 });
+
+test('virtual struct make shares checked overloads and replacement semantics',async()=>{
+  const source=example.replace('constructor(int','constructor(){self.x=40;self.y=2;} constructor(int');
+  const build=expr=>compileAttachedStruct(source.replace('Point(40,2)',expr));
+  for(const args of ['()','(40,2)']){
+    const code=build('Point::make'+args);
+    assert.equal(code,build('make Point'+args));
+    assert.equal(await run(code),42n);
+  }
+  assert.equal(await run(build('Point::make(0,0); p = Point::make()')),42n);
+  assert.throws(()=>build('Point::new()'),/identity class/);
+  assert.throws(()=>build('make Point::make()'),/cannot combine/);
+  assert.equal(await run(build('Point :: make (40,2)')),42n);
+  for(const expr of ['Point::new()','Missing::make()','Point::make(1)','Point::make(true,2)','Point::make','Point: :make()','make Point::make()'])
+    assert.throws(()=>build(expr),expr);
+  assert.throws(()=>compileAttachedStruct(source.replace('self.y=2;','').replace('Point(40,2)','Point::make()')),/missing initialization/);
+});
