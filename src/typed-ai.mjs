@@ -94,11 +94,11 @@ function parse(plan, text, eof, recover) {
   return Object.freeze({value:Object.freeze(data),repaired});
 }
 
-const predictions = new WeakSet(), validated = new WeakMap();
+const predictions = new WeakMap(), validated = new WeakMap();
 export function validate(result, policy) {
   requireThat(predictions.has(result) && policy(result.value) === true,'predicate');
   const token = Object.freeze({value:result.value, schema:result.schema});
-  validated.set(token,policy);
+  validated.set(token,{policy,plan:predictions.get(result)});
   return token;
 }
 
@@ -108,7 +108,7 @@ export function tool(plan, grant, policy, execute, capacity=64) {
   const receipts = new Map();
   return async (authority, key, token) => {
     requireThat(authority === grant && grant.live === true && validated.has(token) &&
-      validated.get(token) === policy && token.schema === plan.canonical && typeof key === 'string' && bounded(key.length,128),'denied');
+      validated.get(token).policy === policy && validated.get(token).plan === plan && token.schema === plan.canonical && typeof key === 'string' && bounded(key.length,128),'denied');
     if (receipts.has(key)) {
       const r = receipts.get(key);
       requireThat(r.token === token && r.done,'uncertain_or_conflict');
@@ -172,7 +172,7 @@ export async function infer(plan, input, providers, {
             const parsed = parse(plan,text,true,recover);
             check();
             const result=Object.freeze({...parsed,schema:plan.canonical,attempt:i+1,used,count});
-            predictions.add(result);
+            predictions.set(result,plan);
             return result;
           }
           const s=event.value;
