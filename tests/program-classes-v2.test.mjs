@@ -229,6 +229,8 @@ test('virtual class construction shares checked newClass IR and method dispatch'
   const mod=await load(input,'virtual-new');
   assert.equal(mod.main(),42n);
   assert.equal(Object.hasOwn(mod.Box,'new'),false);
+  assert.throws(()=>compileProgramV2(source('Box::make()')),/value struct/);
+  assert.equal(compileProgramV2(source('Box :: new ()')),compileProgramV2(input));
   for(const expr of ['Box::make()','Missing::new()','Box::new(1)','Box::new','Box: :new()'])
     assert.throws(()=>compileProgramV2(source(expr)),expr);
 });
