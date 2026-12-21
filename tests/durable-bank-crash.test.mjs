@@ -63,8 +63,11 @@ function inspect(dir,expected,receipts) {
   } finally {db.close();}
 }
 
+const adapter = process.env.ATTO_BANK_ADAPTER;
+if (adapter && process.env.ATTO_BANK_LLVM_BUILD) throw Error('select one backend');
+const backend = adapter ? 'external' : process.env.ATTO_BANK_LLVM_BUILD ? 'LLVM' : 'JS';
 for (const cut of ['after-write','before-commit','after-commit','handoff']) {
-  test((process.env.ATTO_BANK_LLVM_BUILD?'LLVM':'JS')+' bank recovery at '+cut,{timeout:15000},async t=>{
+  test(backend+' bank recovery at '+cut,{timeout:45000},async t=>{
     const dir = mkdtempSync(join(tmpdir(),'atto-bank-'));
     t.workers = [];
     t.after(async()=>{
@@ -77,7 +80,11 @@ for (const cut of ['after-write','before-commit','after-commit','handoff']) {
     const sender = emit(dir,'count');
     emit(dir,'balance');
     let issue;
-    if (process.env.ATTO_BANK_LLVM_BUILD) {
+    if (adapter) {
+      const guest = await import(pathToFileURL(adapter));
+      guest.build(dir);
+      issue = guest.load(dir,'count');
+    } else if (process.env.ATTO_BANK_LLVM_BUILD) {
       execFileSync('bash',[process.env.ATTO_BANK_LLVM_BUILD,dir],{timeout:10000});
       issue = createRequire(import.meta.url)(join(dir,'count.node'));
       assert.throws(()=>issue(1n<<64n,1n,1n),TypeError);
