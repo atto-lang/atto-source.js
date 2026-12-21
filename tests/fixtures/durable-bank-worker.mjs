@@ -7,7 +7,9 @@ import {createRequire} from 'node:module';
 import {join} from 'node:path';
 
 const [dir, cut] = process.argv.slice(2);
-const credit = process.env.ATTO_BANK_LLVM_BUILD
+const credit = process.env.ATTO_BANK_ADAPTER
+  ? (await import(pathToFileURL(process.env.ATTO_BANK_ADAPTER))).load(dir,'balance')
+  : process.env.ATTO_BANK_LLVM_BUILD
   ? createRequire(import.meta.url)(join(dir,'balance.node'))
   : (await import(pathToFileURL(join(dir,'balance.mjs')))).atto_durable_transition_v1;
 const db = new DatabaseSync(join(dir,'bank.db'));
