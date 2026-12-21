@@ -57,3 +57,12 @@ test('existing admission and source limits remain effective', async () => {
   ]) assert.throws(()=>compile(source),re);
   assert.equal(await run('// define newtype Misleading(i64);\npub fnc main(): int { return 42; }'),42n);
 });
+
+test('nominal declarations cannot reinterpret built-in types as integers',async()=>{
+  for(const id of ['bool','u64','string','f64','i32','String','Option','Array','Pointer','Arc','Mutex']) {
+    const source = `define newtype ${id}(i64); fnc main() -> i64 {
+      val ${id} x = ${id}.from_const(7); return x.to_base(); }`;
+    for(const entry of [check,compile]) assert.throws(()=>entry(source),{code:'E_SYNTAX'});
+  }
+  assert.equal(await run('define newtype ArrayId(i64); fnc main() -> i64 { val ArrayId x = ArrayId.from_const(7); return x.to_base(); }'),7n);
+});

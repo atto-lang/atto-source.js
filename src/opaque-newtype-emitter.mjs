@@ -5,6 +5,16 @@ const MIN = -(1n << 63n), MAX = (1n << 63n) - 1n;
 const base = Object.freeze({name: 'i64'});
 const reserved = new Set('define newtype i64 where value gte lte and end fnc val return match over on Ok Err Result RangeError _ int Future TaskFuture ActorFuture RawPointer'.split(' '));
 
+// This closed profile has no module qualifiers to disambiguate built-ins.
+// Restrict declaration names only. Ordinary variables keep their existing rules.
+const builtins = new Set([
+  'bool boolean float f32 f64 string String byte char bigint decimal complex complex64 complex128',
+  'i8 i16 i32 u8 u16 u32 u64 uint usize isize Symbol Option Array List Vector Slice Tuple',
+  'FixedArray FixedList Map Set Pointer ActorRef Atomic AtomicRef AtomicBool AtomicInt AtomicLong',
+  'AtomicI8 AtomicI16 AtomicI32 AtomicI64 AtomicU8 AtomicU16 AtomicU32 AtomicU64',
+  'Arc Weak Box Rc Mutex RwLock MutexGuard RwLockReadGuard RwLockWriteGuard UnsafeCell'
+].join(' ').split(' '));
+
 export function emitOpaqueNewtypes(input, keywords) {
   const tokens = [];
   let index = 0;
@@ -55,6 +65,7 @@ export function emitOpaqueNewtypes(input, keywords) {
   const output = [];
   while (eat('define')) {
     need('newtype');
+    if (builtins.has(peek())) fail('E_SYNTAX', 'newtype shadows a built-in type');
     const id = name();
     if (types.has(id)) fail('E_NEWTYPE_DUPLICATE', id);
     need('('); need('i64'); need(')');
