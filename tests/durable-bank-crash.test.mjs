@@ -5,7 +5,7 @@ import {createRequire} from 'node:module';
 import {once} from 'node:events';
 import {createConnection} from 'node:net';
 import {DatabaseSync} from 'node:sqlite';
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {readFileSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
@@ -66,7 +66,33 @@ function inspect(dir,expected,receipts) {
 const adapter = process.env.ATTO_BANK_ADAPTER;
 if (adapter && process.env.ATTO_BANK_LLVM_BUILD) throw Error('select one backend');
 const backend = adapter ? 'external' : process.env.ATTO_BANK_LLVM_BUILD ? 'LLVM' : 'JS';
-for (const cut of ['after-write','before-commit','after-commit','handoff']) {
+// Pin the complete external profile so a missing case cannot silently pass.
+const pinned = {
+  "profile": "theatre.bank.recovery.v1",
+  "domain": "single-store-fixed-account-pair",
+  "initial": [1000, 0],
+  "operation": {"id": 1, "amount": 70},
+  "cases": [
+    {"cut": "after-write", "observation": "unknown", "beforeRetry": [1000, 0, 0]},
+    {"cut": "before-commit", "observation": "unknown", "beforeRetry": [1000, 0, 0]},
+    {"cut": "after-commit", "observation": "unknown", "beforeRetry": [930, 70, 1]},
+    {"cut": "handoff", "observation": "fenced", "beforeRetry": [1000, 0, 0]}
+  ],
+  "steps": [
+    {"id": 1, "amount": 70, "reply": "ok 70"},
+    {"id": 1, "amount": 71, "reply": "conflict"},
+    {"id": 3, "amount": 931, "reply": "insufficient"},
+    {"id": 2, "amount": 30, "concurrentAttempts": 2, "reply": "ok 100"},
+    {"id": 1, "amount": 70, "reply": "ok 70"},
+    {"id": 4, "amount": 900, "reply": "ok 1000"},
+    {"id": 5, "amount": 1, "reply": "insufficient"}
+  ],
+  "final": [0, 1000, 3]
+};
+const profile = process.env.ATTO_BANK_VECTORS
+  ? JSON.parse(readFileSync(process.env.ATTO_BANK_VECTORS,'utf8')) : pinned;
+assert.deepEqual(profile,pinned);
+for (const {cut,beforeRetry,observation} of profile.cases) {
   test(backend+' bank recovery at '+cut,{timeout:45000},async t=>{
     const dir = mkdtempSync(join(tmpdir(),'atto-bank-'));
     t.workers = [];
@@ -97,33 +123,31 @@ for (const cut of ['after-write','before-commit','after-commit','handoff']) {
     assert.deepEqual([first,second],[1n,2n]);
     const op = Number(first);
     let receiver = await start(t,dir,cut);
-    const reply = await receiver.send(op,70);
+    inspect(dir,profile.initial[1],0);
+    const reply = await receiver.send(op,profile.operation.amount);
     let epoch = 1;
-    if (cut==='handoff') {
+    if (observation==='fenced') {
       assert.equal(reply,'fenced');
-      inspect(dir,0,0);
+      inspect(dir,beforeRetry[1],beforeRetry[2]);
       epoch = 2;
       receiver = await start(t,dir,'normal');
       assert.equal(await receiver.send(op,70,1),'fenced');
     } else {
       assert.equal(reply,'');
       assert.deepEqual(await receiver.exit,[null,'SIGKILL']);
-      const committed = cut==='after-commit';
-      inspect(dir,committed?70:0,committed?1:0);
+      inspect(dir,beforeRetry[1],beforeRetry[2]);
       receiver = await start(t,dir,'normal');
     }
     const {send} = receiver;
-    assert.equal(await send(op,70,epoch),'ok 70');
-    assert.equal(await send(op,71,epoch),'conflict');
     for (const size of [15,17]) assert.equal(await send(3,11,epoch,size),'invalid');
-    assert.equal(await send(3,931,epoch),'insufficient');
     const peer = await start(t,dir,'normal');
-    const retry = target=>target(Number(second),30,epoch);
-    assert.deepEqual(await Promise.all([retry(send),retry(peer.send)]),['ok 100','ok 100']);
-    assert.equal(await send(op,70,epoch),'ok 70');
-    inspect(dir,100,2);
-    assert.equal(await peer.send(3,900,epoch),'ok 1000');
-    assert.equal(await send(4,1,epoch),'insufficient');
-    inspect(dir,1000,3);
+    for (const step of profile.steps) {
+      const id = step.id===1 ? op : step.id===2 ? Number(second) : step.id;
+      const targets = step.concurrentAttempts===2 ? [send,peer.send] : [send];
+      const replies = await Promise.all(targets.map(target=>target(id,step.amount,epoch)));
+      assert.deepEqual(replies,targets.map(()=>step.reply));
+      if (step.concurrentAttempts===2) inspect(dir,100,2);
+    }
+    inspect(dir,profile.final[1],profile.final[2]);
   });
 }
