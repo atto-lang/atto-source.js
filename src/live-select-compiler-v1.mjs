@@ -93,6 +93,7 @@ export function compileLiveSelectV1(source) {
     const live = eat('live');
     need('from');
     const plan = ref('SelectPlan');
+    if (!live && !plan.widths.size) fail('empty snapshot plan');
     return '_start('+plan.id+','+live+')';
   }
   function join(expected) {
@@ -154,7 +155,10 @@ export function compileLiveSelectV1(source) {
     else if (type === 'Selection' || peek().value==='await') code = join(type);
     else code = integer();
     const id = '_s'+slots.size;
-    slots.set(key,{id,type,result,used:false});
+    // Straight-line profile: membership and widths are exactly known
+    // here. Charge physical endpoints, even for a single logical arm.
+    const widths = type==='SelectPlan' ? new Map() : null;
+    slots.set(key,{id,type,result,used:false,widths});
     return 'const '+id+'='+code;
   }
   function statement() {
@@ -165,13 +169,13 @@ export function compileLiveSelectV1(source) {
       need(',');
       return 'if (!'+ch.id+'.tryWrite('+integer()+')) throw Error("E_LIVE_WRITE_WOULD_BLOCK")';
     }
-    const p = ref('SelectPlan').id;
+    const {id:p,widths} = ref('SelectPlan');
     need('.');
     const method = ['put','remove','put_after','add_all','add_any','add_quorum'].find(eat);
     if (!method) fail('unsupported plan method');
     need('(');
     const key = literal(0n,9007199254740991n);
-    let code;
+    let code, width=1;
     if (method === 'remove') code = '_remove('+p+','+key+')';
     else if (method.startsWith('add_')) {
       const mode=method.slice(4), channels=[];
@@ -185,6 +189,7 @@ export function compileLiveSelectV1(source) {
       } while (peek().value===',');
       if (channels.length<2 || channels.length>64 || count>channels.length)
         fail('invalid combination size');
+      width=channels.length;
       code='_group('+p+','+key+',"'+mode+'",'+count+',['+channels.join(',')+'])';
     }
     else {
@@ -193,6 +198,11 @@ export function compileLiveSelectV1(source) {
         : '_after('+p+','+key+','+literal(0n,60000n)+'n)';
     }
     need(')');
+    if (method==='remove') widths.delete(key);
+    else widths.set(key,width);
+    let total=0;
+    for (const n of widths.values()) total+=n;
+    if (total>256) fail('plan exceeds 256 physical endpoints');
     return code;
   }
 
@@ -267,6 +277,7 @@ export async function main() {
       else if (ticket.timers.size) await new Promise(resolve=>{wake=resolve;});
       else throw Error('E_LIVE_SELECT_NO_PRODUCER');
     }
+    if (ticket.result.kind==='failed') throw ticket.result.error;
     if (ticket.failure) throw ticket.failure;
     return ticket.value ?? ticket.result;
   }

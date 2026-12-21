@@ -162,3 +162,13 @@ test('CLI rejects aliases, impossible quotas and reads from maybe-unselected bin
     'await select<int> { case<all>(a >> val x,a >> val y) -> x; };'
   ]) assert.throws(()=>compileLiveSelectV1(base+inputs+statement+pending+done),/duplicate endpoint|invalid combination|expected available/);
 });
+
+test('compiler tracks the physical plan size through edits and rejects empty snapshots',()=>{
+  const prefix=base+inputs;
+  const end='const Selection<int> r = await select from p; return r.key; }';
+  const full=Array.from({length:85},(_,i)=>'p.add_all('+i+',a,b,c);').join(' ');
+  assert.throws(()=>compileLiveSelectV1(prefix+'p.put(1,a); p.remove(1); '+end),/empty snapshot/);
+  assert.throws(()=>compileLiveSelectV1(prefix+full+'p.add_any(85,a,b); '+end),/256 physical/);
+  assert.doesNotThrow(()=>compileLiveSelectV1(prefix+full+'p.put(0,a); p.add_any(85,a,b); '+end));
+  assert.doesNotThrow(()=>compileLiveSelectV1(prefix+full+'p.remove(0); p.add_all(85,a,b,c); '+end));
+});

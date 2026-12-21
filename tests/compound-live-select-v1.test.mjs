@@ -117,3 +117,129 @@ test('aliases, invalid quorum, accessors and physical endpoint overflow fail bef
   assert.throws(()=>p.put(5,a),/physical/);
   assert.equal(p.version,4);
 });
+
+test('spent group releases every physical slot while preserving logical index',async()=>{
+  const [a,b,c]=channels(3,1), p=new Plan();
+  p.putCombination(10,[a,b],'all',undefined,{limit:1n});
+  p.put(20,c);
+  a.tryWrite(1n); b.tryWrite(2n);
+  assert.equal(p.trySelect().key,10);
+  const w=p.selectLive();
+  empty([a,b]);
+  p.put(30,a);
+  assert.equal(a.pendingReaders,1);
+  a.tryWrite(0n);
+  assert.deepEqual(await w.future,{kind:'value',index:2,key:30,version:3,value:0n});
+  empty([a,b,c]);
+});
+
+test('impossible ALL detaches after close and never reuses a retired registration',async()=>{
+  const [a,b,c]=channels(3,1), p=new Plan();
+  p.putCombination(1,[a,b],'all');
+  p.put(2,c);
+  const w=p.selectLive();
+  b.close();
+  empty([a,b]);
+  p.put(3,a);
+  assert.equal(a.pendingReaders,1);
+  a.tryWrite(-1n);
+  assert.equal((await w.future).key,3);
+  empty([a,b,c]);
+});
+
+test('unrepresentable policy deadline fails explicitly before another ready arm consumes',()=>{
+  const [a,b,c]=channels(), p=new Plan();
+  p.putCombination(1,[a,b],'any',undefined,{cooldown:(1n<<63n)-1n});
+  p.put(2,c);
+  a.tryWrite(1n);
+  assert.equal(p.trySelect().key,1);
+  c.tryWrite(42n);
+  const result=p.trySelect();
+  assert.equal(result.kind,'failed');
+  assert.match(result.error.message,/out_of_range/);
+  assert.equal(c.size,1);
+  assert.equal(p.pending,0);
+  empty([a,b,c]);
+});
+
+test('probe never schedules, and initial policy timer rejection rolls back admission',()=>{
+  const [a,b]=channels(2,1), p=new Plan(1);
+  p.putCombination(1,[a,b],'any',undefined,{cooldown:10000n});
+  a.tryWrite(1n);
+  assert.equal(p.trySelect().key,1);
+  const schedule=globalThis.setTimeout;
+  let calls=0;
+  try {
+    globalThis.setTimeout=()=>{calls++; throw Error('timer admission denied');};
+    assert.equal(p.trySelect(),null);
+    p.putDeadline(2,BigInt(Math.floor(performance.now()))+10000n);
+    assert.equal(p.trySelect(),null);
+    assert.equal(calls,0);
+    p.remove(2);
+    assert.throws(()=>p.selectLive(),/timer admission denied/);
+    assert.equal(calls,1);
+    assert.equal(p.pending,0);
+    empty([a,b]);
+  } finally {globalThis.setTimeout=schedule;}
+});
+
+test('failed chunk re-arm settles the correct edited wait and detaches all readers',async()=>{
+  const [a,b]=channels(),p=new Plan();
+  const schedule=globalThis.setTimeout;
+  let deliver;
+  try {
+    globalThis.setTimeout=fn=>{
+      if (deliver) throw Error('chunk admission denied');
+      deliver=fn;
+      return 1;
+    };
+    p.putDeadline(1,BigInt(Math.floor(performance.now()))+5000000000n);
+    p.put(2,a);
+    const w=p.selectLive();
+    p.put(2,b);
+    deliver(); deliver();
+    const r=await w.future;
+    assert.equal(r.kind,'failed');
+    assert.equal(r.version,3);
+    assert.match(r.error.message,/chunk admission denied/);
+    assert.equal(w.cancel(),false);
+    assert.equal(p.pending,0);
+    empty([a,b]);
+  } finally {globalThis.setTimeout=schedule;}
+});
+
+test('clear failure is observable and cannot erase winner or strand siblings',async()=>{
+  const [a,b]=channels(),p=new Plan();
+  const schedule=globalThis.setTimeout, clear=globalThis.clearTimeout;
+  try {
+    globalThis.setTimeout=()=>1;
+    globalThis.clearTimeout=()=>{throw Error('clear failed');};
+    p.putDeadline(1,BigInt(Math.floor(performance.now()))+60000n);
+    p.put(2,a); p.put(3,b);
+    const w=p.selectLive();
+    a.tryWrite(9n);
+    assert.equal((await w.future).value,9n);
+    assert.match(p.cleanupFailure.message,/clear failed/);
+    assert.equal(p.pending,0);
+    empty([a,b]);
+  } finally { globalThis.setTimeout=schedule; globalThis.clearTimeout=clear; }
+});
+
+test('live timer staging failure preserves old wait, FIFO and cancellation handle',async()=>{
+  const [a,b]=channels(2,1),p=new Plan();
+  p.putCombination('pair',[a,b],'all');
+  const w=p.selectLive();
+  assert(a.tryWrite(6n));
+  const schedule=globalThis.setTimeout;
+  try {
+    globalThis.setTimeout=()=>{throw Error('no timer slot');};
+    assert.throws(()=>p.putDeadline('deadline',BigInt(Math.floor(performance.now()))+20000n),/no timer slot/);
+  } finally {globalThis.setTimeout=schedule;}
+  assert.equal(p.version,1);
+  assert.equal(a.size,1);
+  assert.equal(b.pendingReaders,1);
+  assert(b.tryWrite(7n));
+  assert.deepEqual((await w.future).values.map(x=>x.value),[6n,7n]);
+  assert.equal(w.cancel(),false);
+  empty([a,b]);
+});

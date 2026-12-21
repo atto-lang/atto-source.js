@@ -1,3 +1,4 @@
+import {normalizeSelectFailure} from './select-failure.mjs';
 import {ReadyPolicyState} from './ready-policy-state-v1.mjs';
 import {SelectableI64Future} from './selectable-i64-future.mjs';
 import {Mailbox} from './actor-adt-mailbox-v1.mjs';
@@ -45,6 +46,7 @@ export class ReusableI64ReadPlan {
 
   get size() { return this.#engine.size; }
   get pending() { return this.#engine.pending; }
+  get cleanupFailure() { return this.#engine.cleanupFailure; }
   select() { return this.#engine.select(); }
   trySelect() { return this.#engine.trySelect(); }
 }
@@ -68,6 +70,7 @@ export class DynamicI64ReadPlan {
   get size() { return this.#entries.size; }
   get version() { return this.#version; }
   get pending() { return this.#engine.pending; }
+  get cleanupFailure() { return this.#engine.cleanupFailure; }
   keys() { return Array.from(this.#entries.keys()); }
   select() { return this.#engine.select(); }
   trySelect() { return this.#engine.trySelect(); }
@@ -171,14 +174,14 @@ const clock = () => BigInt(Math.floor(performance.now()));
 
 // The callback retains only this revocable binding. During reconfiguration
 // unchanged sources keep their physical waiter and FIFO position.
-function subscribe({kind,source}, version, index) {
+function subscribe({kind,source}, version, index, probe) {
   const binding = {owner:null};
   const wake = () => binding.owner?.poll();
   if (kind === 'deadline') {
     const timer = new PolicyTimer({clock});
-    if (clock() < source)
+    if (!probe && clock() < source)
       timer.arm({generation:version,version,registration:index+1,deadline:source},
-        () => queueMicrotask(wake));
+        () => queueMicrotask(wake), error => binding.owner?.fail(error));
     binding.sub = timer;
   } else if (kind === 'mailbox') {
     binding.cell = {};
@@ -197,9 +200,7 @@ function subscribe({kind,source}, version, index) {
 function commit({kind,source,value}, {sub,cell,notifications}) {
   switch (kind) {
     case 'deadline':
-      if (clock() < source) return false;
-      sub.close();
-      return true;
+      return clock() >= source;
     case 'mailbox':
       cell.result = source.poll();
       if (cell.result.kind === 'open_empty') return false;
@@ -224,7 +225,19 @@ function outcome(kind, cell) {
   }
 }
 
+// Closed, drained channels cannot contribute to any later quorum. An
+// exhausted group keeps its ordinal but must not reserve waiter capacity.
+function unavailable(arm,gate) {
+  if (gate.kind === 'exhausted') return true;
+  let possible = 0;
+  for (const source of arm.sources) {
+    if ((!source.closed || source.size) && ++possible >= arm.quorum) return false;
+  }
+  return true;
+}
+
 class ReadEngine {
+  cleanupFailure = null;
   #generation = {arms:[],keys:[],version:0,cursor:0};
   #live = new Set();
   #pending = 0;
@@ -280,7 +293,7 @@ class ReadEngine {
     if (this.#pending >= this.#maxPending)
       throw new RangeError('read plan pending capacity exhausted');
     if (!live && !this.size) throw new RangeError('cannot select from an empty read plan');
-    const wait = {current:null,result:null};
+    const wait = {current:null,result:null,probe:deliver===null};
     wait.finish = receipt => {
       wait.result = Object.freeze(receipt);
       wait.current = null;
@@ -310,6 +323,11 @@ class ReadEngine {
     const stage = {
       slots,
       retire: () => arbiter.cancel(),
+      fail(error) {
+        if (wait.current !== stage) return;
+        stage.retire();
+        wait.finish({kind:'failed',version,error:normalizeSelectFailure(error)});
+      },
       install() {
         for (const entry of physical) entry.binding.owner = stage;
         wait.current = stage;
@@ -320,24 +338,41 @@ class ReadEngine {
       poll() {
         if (wait.current !== stage) return;
         let exhausted = 0;
+        const now = clock();
+        // Check every group before committing a sibling. A bad deadline
+        // cannot masquerade as an ordinary miss or spend a FAIR turn.
+        for (const slot of slots) {
+          if (slot.arm.kind !== 'group') continue;
+          if (!slot.disabled) {
+            const gate = slot.arm.policy.next_eligible(now);
+            if (gate.kind === 'invalid' || gate.kind === 'out_of_range') {
+              stage.fail(new RangeError('policy deadline '+gate.kind));
+              return;
+            }
+            slot.gate = gate;
+            if (unavailable(slot.arm,gate)) {
+              slot.disabled = true;
+              slot.retire();
+            }
+            // Late admission (another invocation used the shared credit)
+            // is fallible and must finish before any commit callback.
+            if (!slot.disabled && gate.kind === 'future' && !slot.timer.pending) {
+              try { schedule(slot.timer,slot.index,gate.tick); }
+              catch (error) { stage.fail(error); return; }
+            }
+          }
+          if (slot.disabled) exhausted++;
+        }
         for (let n=0; n<slots.length; n++) {
           const index = (generation.cursor+n) % slots.length;
           const slot = slots[index];
+          if (slot.disabled) continue;
           const {reg,arm,parts} = slot;
           const binding = parts[0];
           let group;
           if (!reg.tryWin(() => {
             if (arm.kind !== 'group') return commit(arm,binding);
-            const now = clock();
-            const eligible = arm.policy.next_eligible(now);
-            if (eligible.kind === 'future') {
-              if (!slot.timer.pending) {
-                slot.timer.arm({generation:version,version,registration:index+1,deadline:eligible.tick},
-                  () => queueMicrotask(stage.poll));
-              }
-              return false;
-            }
-            if (eligible.kind !== 'ready') { exhausted++; return false; }
+            if (slot.gate.kind === 'future') return false;
             group = SelectableI64Channel.tryReadCombinationDeferred(arm.sources,arm.quorum);
             if (group.kind === 'exhausted') exhausted++;
             if (group.kind !== 'value') return false;
@@ -364,7 +399,17 @@ class ReadEngine {
     };
     // Borrow unchanged physical subscriptions across regrouping. New
     // subscriptions stay inert until every live invocation has staged.
-    const available = new Set(previous?.physical);
+    const available = new Set(previous?.physical.filter(x => x.binding.owner === previous));
+    function schedule(timer,index,deadline) {
+      if (!wait.probe) timer.arm({generation:version,version,registration:index+1,deadline},
+        () => queueMicrotask(stage.poll),stage.fail);
+    }
+    // Cleanup errors are observable but cannot strand siblings or erase
+    // an irrevocable winner (e.g. a failing host clearTimeout).
+    const release = ticket => {
+      try { ticket.close(); }
+      catch (error) { this.cleanupFailure ??= normalizeSelectFailure(error); }
+    };
     function acquire(kind,source,index) {
       let binding;
       for (const old of available) {
@@ -374,7 +419,7 @@ class ReadEngine {
           break;
         }
       }
-      binding ??= subscribe({kind,source},version,index);
+      binding ??= subscribe({kind,source},version,index,wait.probe);
       physical.push({kind,source,binding});
       return binding;
     }
@@ -384,19 +429,24 @@ class ReadEngine {
         const parts = [];
         const timer = arm.kind === 'group' ? new PolicyTimer({clock}) : null;
         const retire = () => {
-          timer?.close();
           for (const binding of parts) {
             if (binding.owner !== null && binding.owner !== stage) continue;
             binding.owner = null;
-            binding.sub.close();
+            release(binding.sub);
           }
+          if (timer) release(timer);
         };
         // Arm cleanup first so partial admission of a group is reversible.
         reg.arm(retire);
+        let disabled = false;
         if (arm.kind === 'group') {
-          for (const source of arm.sources) parts.push(acquire('read',source,index));
+          const gate = arm.policy.next_eligible(clock());
+          disabled = gate.kind === 'exhausted' ||
+            ((gate.kind === 'ready' || gate.kind === 'future') && unavailable(arm,gate));
+          if (!disabled && gate.kind==='future') schedule(timer,index,gate.tick);
+          if (!disabled) for (const source of arm.sources) parts.push(acquire('read',source,index));
         } else parts.push(acquire(arm.kind,arm.source,index));
-        slots.push({arm,parts,reg,timer,retire});
+        slots.push({index,arm,parts,reg,timer,retire,disabled});
       }
     } catch (error) {
       stage.retire();

@@ -95,3 +95,32 @@ Time units are monotonic milliseconds. Unrelated edits retain the group
 history. Replacing the group creates a new activation. When every arm
 is permanently exhausted the wait returns an exhausted receipt. An
 empty live plan keeps waiting. This policy configuration remains host-only.
+
+## Retirement and failure behavior
+
+A group whose lifetime limit is spent or which can no longer reach quorum
+retains its logical index. Its physical registrations are released. A sibling
+can continue waiting, and a later live edit can reuse that capacity. A
+temporary rate limit preserves the group and its history. An invalid or
+unrepresentable policy deadline fails the invocation before another arm
+consumes data. It does not mean all inputs have been exhausted.
+
+Timer admission is part of staging. If admission throws, the old live
+waits remain installed. A later timer delivery or re-arm failure produces
+a failed receipt and retires the wait. The emitted guest propagates that
+failure at await. Immediate probes do not schedule timers. Cleanup failures
+are observable through the plan's cleanupFailure getter and cannot erase
+a committed result.
+
+The straight-line compiler counts physical endpoints across keyed edits.
+It diagnoses an empty snapshot or more than 256 endpoints before emission.
+A live wait may start empty. Per-channel and per-lane capacity still depend
+on outstanding runtime registrations.
+
+Run `z3 verification/compound-select-safety-v1.smt2` and expect
+`unsat unsat unsat sat sat unsat`. The model checks ordered candidate
+counts, exact quorum, rejection of partial consumption and one terminal
+charge under serialized decisions. Two satisfiable controls exercise a
+winning quorum and a deliberately incorrect partial commit. Endpoint
+distinctness and serialized decisions are assumptions. This does not
+establish scheduler progress or a refinement proof for either backend.
