@@ -136,3 +136,29 @@ test('live wait agrees with a single-key model through every five-action history
   }
   assert(held.close());
 });
+
+const inputs = ['a','b','c'].map(c=>'val Channel<int> '+c+' = Channel.new<int>(1); ').join('');
+test('CLI contextual case, when, upon and atomic ALL use only the winning projection',async()=>{
+  const selection='const Future<int> f = select<int> { '+
+    'when<all>(a >> val x,b >> val y) -> x + y; '+
+    'case c >> val stop -> stop; upon b >> val z -> z + 1; }; ';
+  for (const writes of ['writech a,2; writech b,40;', 'writech c,42;', 'writech b,41;']) {
+    await guest(base+inputs+selection+writes+' const int n = await f; return n; }',
+      async main=>assert.equal(await main(),42n));
+  }
+});
+test('CLI live quorum reports source ordinals, losing channel remains available',async()=>{
+  await guest(base+inputs+pending+
+    'writech a,20; writech b,30; writech c,21; p.add_quorum(7,2,a,c,b); '+
+    'const Selection<int> r = await f; p.remove(7); p.add_any(8,a,b,c); '+
+    'const Selection<int> s = await select from p; '+
+    'return r.value_at(0) + r.value_at(1) + s.ordinal_at(0); }',async main=>assert.equal(await main(),42n));
+});
+test('CLI rejects aliases, impossible quotas and reads from maybe-unselected bindings',()=>{
+  for(const statement of [
+    'p.add_all(1,a,a);','p.add_quorum(1,3,a,b);',
+    'await select<int> { when<any>(a >> val x,b >> val y) -> x; };',
+    'await select<int> { upon<quorum=2>(a >> val x,b >> val y,c >> val z) -> z; };',
+    'await select<int> { case<all>(a >> val x,a >> val y) -> x; };'
+  ]) assert.throws(()=>compileLiveSelectV1(base+inputs+statement+pending+done),/duplicate endpoint|invalid combination|expected available/);
+});

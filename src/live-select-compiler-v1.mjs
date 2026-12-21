@@ -39,18 +39,67 @@ export function compileLiveSelectV1(source) {
     return String(n);
   }
   function generic() { need('<'); need('int'); need('>'); }
-  function start() {
+  // Arm words are contextual. The existing lexer emits two > tokens
+  // for receive. Each logical arm owns one projection and one FAIR slot.
+  function scalarArms() {
+    generic();
+    const end = eat('{') ? '}' : (need('over'), 'end');
+    const arms = [], projections = [];
+    let endpoints = 0;
+    while (!eat(end)) {
+      if (!['case','when','upon','ready','once'].find(eat)) fail('expected select arm');
+      let mode = null, quorum;
+      if (eat('<')) {
+        mode = ['all','any','quorum'].find(eat);
+        if (!mode) fail('expected all, any or quorum');
+        if (mode === 'quorum') { need('='); quorum=Number(literal(1n,64n)); }
+        need('>'); need('(');
+      }
+      const channels = [], bindings = [];
+      do {
+        const ch = ref('Channel').id;
+        if (channels.includes(ch)) fail('duplicate endpoint');
+        if (++endpoints>256 || channels.length>=64) fail('arm capacity');
+        channels.push(ch);
+        need('>'); need('>'); need('val');
+        const local = name();
+        if (slots.has(local) || bindings.includes(local)) fail('duplicate arm binding');
+        bindings.push(local);
+      } while (mode && eat(','));
+      if (mode) {
+        need(')');
+        if (channels.length<2 || quorum>channels.length) fail('invalid combination size');
+      }
+      need('->');
+      // An ANY or partial quorum cannot expose unselected bindings.
+      const total = !mode || mode==='all' || quorum===channels.length;
+      if (total) bindings.forEach((local,j) => slots.set(local,{
+        type:'int',id:mode ? '_r.values['+j+'].value' : '_r.value'
+      }));
+      projections.push('(_r)=>'+integer());
+      for (const local of bindings) slots.delete(local);
+      need(';');
+      arms.push(mode ? '["'+mode+'",'+quorum+',['+channels.join(',')+']]' : channels[0]);
+    }
+    if (!arms.length) fail('empty select');
+    return '_arms(['+arms.join(',')+'],['+projections.join(',')+'])';
+  }
+  function start(expected) {
     need('select');
+    selections++;
+    const scalar = peek().value === '<';
+    if (expected && scalar !== (expected==='int')) fail('select result type mismatch');
+    if (scalar) return scalarArms();
     const live = eat('live');
     need('from');
     const plan = ref('SelectPlan');
-    selections++;
     return '_start('+plan.id+','+live+')';
   }
-  function join() {
+  function join(expected) {
     need('await');
-    if (peek().value === 'select') return 'await _join('+start()+')';
+    if (peek().value === 'select') return 'await _join('+start(expected)+')';
     const f = ref('Future');
+    if (expected && f.result!==expected) fail('await result type mismatch');
     f.used = true;
     return 'await _join('+f.id+')';
   }
@@ -60,6 +109,11 @@ export function compileLiveSelectV1(source) {
     if (slots.get(peek().value)?.type === 'int') return ref('int').id;
     const s = ref('Selection');
     need('.');
+    if (eat('value_at') || eat('ordinal_at')) {
+      const value = tokens[i-1].value==='value_at';
+      need('('); const rank=literal(0n,63n); need(')');
+      return '_part('+s.id+','+rank+','+value+')';
+    }
     for (const field of ['value','key','index','version'])
       if (eat(field)) return '_field('+s.id+',"'+field+'")';
     fail('unknown selection field');
@@ -78,7 +132,13 @@ export function compileLiveSelectV1(source) {
     if (!mutable) { need('const'); mutable = eat('mut'); }
     const type = ['Channel','SelectPlan','Future','Selection','int'].find(eat);
     if (!type) fail('unsupported type');
-    if (type === 'Future') { need('<'); need('Selection'); generic(); need('>'); }
+    let result;
+    if (type === 'Future') {
+      need('<');
+      if (eat('int')) result='int';
+      else { need('Selection'); generic(); result='Selection'; }
+      need('>');
+    }
     else if (type !== 'int') generic();
     if ((type === 'SelectPlan' || type === 'Channel') && !mutable)
       fail('mutable plan and channel storage requires val');
@@ -90,11 +150,11 @@ export function compileLiveSelectV1(source) {
       need(type); need('.'); need('new'); generic(); need('(');
       code = type === 'Channel' ? 'new _Channel('+literal(1n,256n)+')' : '_plan()';
       need(')');
-    } else if (type === 'Future') code = start();
-    else if (type === 'Selection') code = join();
+    } else if (type === 'Future') code = start(result);
+    else if (type === 'Selection' || peek().value==='await') code = join(type);
     else code = integer();
     const id = '_s'+slots.size;
-    slots.set(key,{id,type,used:false});
+    slots.set(key,{id,type,result,used:false});
     return 'const '+id+'='+code;
   }
   function statement() {
@@ -107,12 +167,26 @@ export function compileLiveSelectV1(source) {
     }
     const p = ref('SelectPlan').id;
     need('.');
-    const method = ['put','remove','put_after'].find(eat);
+    const method = ['put','remove','put_after','add_all','add_any','add_quorum'].find(eat);
     if (!method) fail('unsupported plan method');
     need('(');
     const key = literal(0n,9007199254740991n);
     let code;
     if (method === 'remove') code = '_remove('+p+','+key+')';
+    else if (method.startsWith('add_')) {
+      const mode=method.slice(4), channels=[];
+      let count;
+      if (mode==='quorum') { need(','); count=Number(literal(1n,64n)); }
+      do {
+        need(',');
+        const id=ref('Channel').id;
+        if (channels.includes(id)) fail('duplicate endpoint');
+        channels.push(id);
+      } while (peek().value===',');
+      if (channels.length<2 || channels.length>64 || count>channels.length)
+        fail('invalid combination size');
+      code='_group('+p+','+key+',"'+mode+'",'+count+',['+channels.join(',')+'])';
+    }
     else {
       need(',');
       code = method === 'put' ? '_put('+p+','+key+','+ref('Channel').id+')'
@@ -148,6 +222,14 @@ function _field(result,field) {
   if (field==='value' && result.kind!=='value') throw Error('E_SELECTION_NO_VALUE');
   return BigInt(result[field]);
 }
+function _part(r,rank,value) {
+  if (r.kind!=='combination' || rank>=r.values.length) throw Error('E_SELECTION_MISSING_PART');
+  return value ? r.values[rank].value : BigInt(r.values[rank].index);
+}
+function _group(p,k,mode,count,channels) {
+  p.plan.putCombination(k,channels,mode,count);
+  p.timers.delete(k);
+}
 function _plan() { return {plan:new _Plan(),timers:new Set()}; }
 function _put(p,k,c) { p.plan.put(k,c); p.timers.delete(k); }
 function _remove(p,k) { p.plan.remove(k); p.timers.delete(k); }
@@ -158,9 +240,23 @@ function _after(p,k,ms) {
 export async function main() {
   let wake;
   const _lane = new _Lane(64, () => { const f=wake; wake=null; f?.(); });
-  function _start(p,live) {
+  function _arms(arms,projections) {
+    const p=_plan();
+    arms.forEach((arm,i)=>{
+      if (Array.isArray(arm)) _group(p,i,...arm);
+      else _put(p,i,arm);
+    });
+    return _start(p,false,projections);
+  }
+  function _start(p,live,projections) {
     const ticket={result:null,timers:live?p.timers:new Set(p.timers)};
-    _lane.park(p.plan,r=>{ticket.result=r;},live);
+    _lane.park(p.plan,r=>{
+      ticket.result=r;
+      if (projections) {
+        try { ticket.value=projections[r.index](r); }
+        catch (error) { ticket.failure=error; }
+      }
+    },live);
     return ticket;
   }
   // All channels belong to this single straight-line main. Once it awaits,
@@ -171,7 +267,8 @@ export async function main() {
       else if (ticket.timers.size) await new Promise(resolve=>{wake=resolve;});
       else throw Error('E_LIVE_SELECT_NO_PRODUCER');
     }
-    return ticket.result;
+    if (ticket.failure) throw ticket.failure;
+    return ticket.value ?? ticket.result;
   }
   try {
 `;

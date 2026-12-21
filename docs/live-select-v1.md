@@ -45,3 +45,53 @@ wins within n successful FAIR decisions if decisions keep occurring.
 A cursor inherited after shrink is normalized modulo n before the first scan.
 The argument makes no claim about wall-clock latency, perpetual edits,
 scheduler progress or fairness between different callers.
+
+## Compound reads
+
+The experimental CLI accepts a group of 2–64 distinct buffered integer
+channels as one logical arm. Up to 256 physical endpoints can be admitted
+per plan. A pending live wait sees the group as one edit. A snapshot keeps
+the old arm. A failed edit rolls back the new subscriptions across every
+affected wait before a ready channel can be consumed.
+
+```atto
+const Future<int> pending = select<int> {
+  when<all>(orders >> val order, payments >> val payment) -> order + payment;
+  case shutdown >> val reason -> reason;
+  upon alarm >> val code -> code;
+};
+```
+
+The experimental profile treats bare case, when, ready and upon as
+readiness arms. The upon spelling is provisional. It has no implied
+edge-trigger, broadcast or replay behavior. A once arm in this single-use
+expression can commit at most once. Loop activations and general guards
+are outside the profile. Each arm ends with a semicolon. A projection
+can reference all bound inputs for ALL, or for quorum equal to arity.
+For a partial quorum or ANY, use the dynamic result to inspect proven
+winners. An unselected binding cannot be read.
+
+```atto
+val SelectPlan<int> votes = SelectPlan.new<int>();
+const Future<Selection<int>> waiting = select live from votes;
+votes.add_quorum(7, 2, replica_a, replica_b, replica_c);
+const Selection<int> vote = await waiting;
+const int first_source = vote.ordinal_at(0);
+const int second_value = vote.value_at(1);
+```
+
+The methods add_all(key, ...), add_any(key, ...) and add_quorum(key, n, ...)
+insert or replace an arm in the same namespace as put. remove(key) removes
+all its constituents. ANY commits one receive. QUORUM commits exactly n.
+ALL commits every receive. Chosen payloads are ordered by zero-based
+source ordinal. Each winning group spends one FAIR turn. Selection
+among eligible constituents within a group uses source order. Access
+outside the chosen subset fails with E_SELECTION_MISSING_PART.
+
+At the JS host API, putCombination(key, channels, mode, quorum, config)
+accepts ReadyPolicyState limits, rates, periods, bursts and cooldowns.
+Use undefined quorum for all or any and limit of 1n for one commitment.
+Time units are monotonic milliseconds. Unrelated edits retain the group
+history. Replacing the group creates a new activation. When every arm
+is permanently exhausted the wait returns an exhausted receipt. An
+empty live plan keeps waiting. This policy configuration remains host-only.

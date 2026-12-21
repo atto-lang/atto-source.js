@@ -1,3 +1,4 @@
+import {ReadyPolicyState} from './ready-policy-state-v1.mjs';
 import {SelectableI64Future} from './selectable-i64-future.mjs';
 import {Mailbox} from './actor-adt-mailbox-v1.mjs';
 import {PolicyTimer} from './policy-timer-v1.mjs';
@@ -78,6 +79,32 @@ export class DynamicI64ReadPlan {
     this.#put(key, {kind:'read',source});
   }
 
+  // One arm and one policy history, regardless of constituent count.
+  putCombination(key, channels, mode, quorum, config = {}) {
+    if (!Array.isArray(channels) || channels.length < 2 || channels.length > 64)
+      throw new RangeError('combination requires 2..64 reads');
+    const sources = [];
+    for (let i=0; i<channels.length; i++) {
+      const d = Object.getOwnPropertyDescriptor(channels,i);
+      if (!d || !Object.hasOwn(d,'value')) throw new TypeError('dense channels required');
+      requireChannel(d.value);
+      if (sources.includes(d.value)) throw new TypeError('duplicate combination endpoint');
+      sources.push(d.value);
+    }
+    if (mode === 'all' && quorum === undefined) quorum = sources.length;
+    else if (mode === 'any' && quorum === undefined) quorum = 1;
+    else if (mode !== 'quorum' || !Number.isSafeInteger(quorum) || quorum<1 || quorum>sources.length)
+      throw new RangeError('invalid combination mode or quorum');
+    const params = {rate:0n,period:0n,limit:0n,burst:0n,cooldown:0n};
+    for (const k of Reflect.ownKeys(config)) {
+      const d = Object.getOwnPropertyDescriptor(config,k);
+      if (!Object.hasOwn(params,k) || !Object.hasOwn(d,'value')) throw new TypeError('invalid arm policy');
+      params[k] = d.value;
+    }
+    const policy = new ReadyPolicyState(params,256);
+    this.#put(key,{kind:'group',sources,quorum,mode,policy});
+  }
+
   putMailbox(key, source) {
     mailboxReaders.call(source);
     if (Object.getPrototypeOf(source) !== Mailbox.prototype)
@@ -127,6 +154,9 @@ export class DynamicI64ReadPlan {
   #publish(next) {
     if (this.#version === Number.MAX_SAFE_INTEGER)
       throw new RangeError('read plan version exhausted');
+    let total = 0;
+    for (const arm of next.values()) total += arm.sources?.length ?? 1;
+    if (total > LIMIT) throw new RangeError('read plan exceeds 256 physical endpoints');
     const activate = this.#engine.publish([...next.values()], [...next.keys()], this.#version + 1);
     this.#entries = next;
     this.#version++;
@@ -276,12 +306,12 @@ class ReadEngine {
     const {arms,keys,version} = generation;
     const arbiter = new SelectArbiter(Math.max(1,arms.length));
     let previous = wait.current;
-    const slots = [];
+    const slots = [], physical = [];
     const stage = {
       slots,
       retire: () => arbiter.cancel(),
       install() {
-        for (const slot of slots) slot.binding.owner = stage;
+        for (const entry of physical) entry.binding.owner = stage;
         wait.current = stage;
         previous?.retire();
         previous = null;
@@ -289,41 +319,84 @@ class ReadEngine {
       },
       poll() {
         if (wait.current !== stage) return;
+        let exhausted = 0;
         for (let n=0; n<slots.length; n++) {
           const index = (generation.cursor+n) % slots.length;
-          const {reg,arm,binding} = slots[index];
-          if (!reg.tryWin(() => commit(arm,binding))) continue;
-          binding.owner = null;
+          const slot = slots[index];
+          const {reg,arm,parts} = slot;
+          const binding = parts[0];
+          let group;
+          if (!reg.tryWin(() => {
+            if (arm.kind !== 'group') return commit(arm,binding);
+            const now = clock();
+            const eligible = arm.policy.next_eligible(now);
+            if (eligible.kind === 'future') {
+              if (!slot.timer.pending) {
+                slot.timer.arm({generation:version,version,registration:index+1,deadline:eligible.tick},
+                  () => queueMicrotask(stage.poll));
+              }
+              return false;
+            }
+            if (eligible.kind !== 'ready') { exhausted++; return false; }
+            group = SelectableI64Channel.tryReadCombinationDeferred(arm.sources,arm.quorum);
+            if (group.kind === 'exhausted') exhausted++;
+            if (group.kind !== 'value') return false;
+            // Same trusted turn and tick. No callback can intervene.
+            if (!arm.policy.try_commit(now,true)) throw Error('policy commit invariant');
+            return true;
+          })) continue;
+          slot.retire();
           generation.cursor = (index+1) % slots.length;
-          const receipt = {...outcome(arm.kind,binding.cell),index};
+          const receipt = group ? {kind:'combination',mode:arm.mode,values:group.values,index}
+            : {...outcome(arm.kind,binding.cell),index};
           if (keys !== null) Object.assign(receipt,{key:keys[index],version});
           wait.finish(receipt);
-          binding.notifications?.dispatch();
+          if (group) group.publish();
+          else binding.notifications?.dispatch();
           return;
         }
-      }
+        if (slots.length && exhausted === slots.length) {
+          stage.retire();
+          wait.finish({kind:'exhausted',version});
+        }
+      },
+      physical
     };
-    // Match by physical subscription type and endpoint, including aliases.
-    // Staged revokers leave borrowed registrations alone until ownership moves.
-    const available = new Set(previous?.slots);
+    // Borrow unchanged physical subscriptions across regrouping. New
+    // subscriptions stay inert until every live invocation has staged.
+    const available = new Set(previous?.physical);
+    function acquire(kind,source,index) {
+      let binding;
+      for (const old of available) {
+        if (old.kind === kind && old.source === source) {
+          binding = old.binding;
+          available.delete(old);
+          break;
+        }
+      }
+      binding ??= subscribe({kind,source},version,index);
+      physical.push({kind,source,binding});
+      return binding;
+    }
     try {
       for (const [index,arm] of arms.entries()) {
         const reg = arbiter.registerCase(index);
-        let binding;
-        for (const old of available) {
-          if (old.arm.kind === arm.kind && old.arm.source === arm.source) {
-            binding = old.binding;
-            available.delete(old);
-            break;
+        const parts = [];
+        const timer = arm.kind === 'group' ? new PolicyTimer({clock}) : null;
+        const retire = () => {
+          timer?.close();
+          for (const binding of parts) {
+            if (binding.owner !== null && binding.owner !== stage) continue;
+            binding.owner = null;
+            binding.sub.close();
           }
-        }
-        binding ??= subscribe(arm,version,index);
-        slots.push({arm,binding,reg});
-        reg.arm(() => {
-          if (binding.owner !== null && binding.owner !== stage) return;
-          binding.owner = null;
-          binding.sub.close();
-        });
+        };
+        // Arm cleanup first so partial admission of a group is reversible.
+        reg.arm(retire);
+        if (arm.kind === 'group') {
+          for (const source of arm.sources) parts.push(acquire('read',source,index));
+        } else parts.push(acquire(arm.kind,arm.source,index));
+        slots.push({arm,parts,reg,timer,retire});
       }
     } catch (error) {
       stage.retire();
