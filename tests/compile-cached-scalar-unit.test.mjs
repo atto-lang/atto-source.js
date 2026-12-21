@@ -42,9 +42,12 @@ test('complete compiler closure and old fingerprint rejection',()=>{
  while(pending.length){const n=pending.pop();if(seen.has(n))continue;seen.add(n);
    for(const m of read(n).toString('utf8').matchAll(/^\s*(?:import|export)\s+.*?from\s+['"]\.\/([^'"]+)['"]/gm))pending.push(m[1]);}
  const entries=[...seen].sort().map(n=>[n,hash(read(n))]);
- assert.equal(entries.length,19);
+ assert.equal(entries.length,20);
+ assert.ok(seen.has('opaque-newtype-emitter.mjs'));
  const expected=hash(JSON.stringify(['atto-js-scalar-install-v3',entries]));
  assert.equal(scalarCompilerClosureSha256(),expected);
+ const incomplete=hash(JSON.stringify(['atto-js-scalar-install-v3',entries.filter(([n])=>n!=='opaque-newtype-emitter.mjs')]));
+ assert.notEqual(incomplete,expected);
  for(let i=0;i<entries.length;i++){
    const changed=entries.map(([n,h],j)=>[n,i===j?hash(Buffer.concat([read(n),Buffer.from('\\n// mutation')])):h]);
    assert.notEqual(hash(JSON.stringify(['atto-js-scalar-install-v3',changed])),expected);
@@ -55,6 +58,7 @@ test('complete compiler closure and old fingerprint rejection',()=>{
  const root=mkdtempSync(join(tmpdir(),'atto-cache-input-'));
  try{
    assert.throws(()=>compileCachedScalarUnit({...config,root,expectedCompilerSha256:old}),/E_CACHE_COMPILER/);
+   assert.throws(()=>compileCachedScalarUnit({...config,root,expectedCompilerSha256:incomplete}),/E_CACHE_COMPILER/);
    for(const cold of ['false',0,null,{}])assert.throws(()=>compileCachedScalarUnit({...config,root,cold}),/E_CACHE_INPUT/);
    assert.throws(()=>compileCachedScalarUnit({...config,root:''}),/E_CACHE_PATH/);
    const a=compileCachedScalarUnit({...config,root});assert.equal(a.emitted,1);

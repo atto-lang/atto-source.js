@@ -7,7 +7,7 @@ import {compile} from './compiler.mjs';
 import {encodeCacheKey,admitLedgerRecord} from './compiler-cache-envelope.node.mjs';
 import {TrustedArtifactStore} from './compiler-artifact-store.node.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
-const files=Object.freeze(['compiler.mjs','scalar-ir.mjs','execution-domain-admission.mjs',
+const files=Object.freeze(['compiler.mjs','opaque-newtype-emitter.mjs','scalar-ir.mjs','execution-domain-admission.mjs',
  'http-actor-admission.mjs','string-literal-syntax.mjs','core-future-ownership.mjs',
  'bang-keyword-separator.mjs',
  'architecture-declarations-v1.mjs','schema-body-v1.mjs','schema-header-resolution-v1.mjs','portable-unicode-identifier-v1.mjs','ir-data-snapshot.mjs','entry-metering-v1.mjs','pipe-template-v1.mjs','void-lambda-v1.mjs','int-const-lambda-v1.mjs',
