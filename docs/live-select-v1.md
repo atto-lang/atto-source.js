@@ -124,3 +124,30 @@ charge under serialized decisions. Two satisfiable controls exercise a
 winning quorum and a deliberately incorrect partial commit. Endpoint
 distinctness and serialized decisions are assumptions. This does not
 establish scheduler progress or a refinement proof for either backend.
+
+## Typed static receives
+
+Static arms in this profile can combine Channel<int> and Channel<bool>.
+A Boolean channel accepts Boolean writes only. The backend privately
+encodes false and true as zero and one and checks the encoding before
+exposing a Boolean binding. No implicit source conversions are admitted.
+For example, a typed projection may branch on an acquired flag.
+
+```atto
+when<all>(amount >> val n, approved >> val ok) -> {
+  if ok then return n + 1; fi
+  return n - 1;
+};
+```
+
+The conditional projection here is a bounded form with two integer
+returns. Both branches are type checked. Only the selected branch runs.
+Partial quorums and ANY can ignore the acquired inputs but cannot read
+unproven bindings. Runtime-keyed SelectPlan<int> still accepts integer
+channels only. This extension does not admit noncopyable payloads.
+
+compileLiveSelectUnit returns the ESM plus the typed receive descriptors
+and lowered operations for static sites. The stable CLI continues to use
+compileLiveSelectV1 with the explicit experimental flag. To test the
+shared corpus from this backend's root, run Node on the conformance
+checkout's fixtures/select-plans/typed-v1/run-js.mjs.

@@ -172,3 +172,41 @@ test('compiler tracks the physical plan size through edits and rejects empty sna
   assert.doesNotThrow(()=>compileLiveSelectV1(prefix+full+'p.put(0,a); p.add_any(85,a,b); '+end));
   assert.doesNotThrow(()=>compileLiveSelectV1(prefix+full+'p.remove(0); p.add_all(85,a,b,c); '+end));
 });
+
+import {compileLiveSelectUnit} from '../src/live-select-compiler-v1.mjs';
+const mixedPrefix=base+'val Channel<int> amount = Channel.new<int>(1); '+
+  'val Channel<bool> approved = Channel.new<bool>(1); ';
+const mixedArm='when<all>(approved >> val ok, amount >> val n) -> { if ok then return n + 1; fi return n - 1; };';
+const mixed=mixedPrefix+'const Future<int> f = select<int> { '+mixedArm+' }; '+
+  'writech amount, 43; writech approved, false; const int answer = await f; return answer; }';
+
+test('typed receive lowering retains lexical slot order and checked payload decoders',async()=>{
+  const {sites}=compileLiveSelectUnit(mixed);
+  assert.deepEqual(sites,[[{
+    hir:{introducer:'when',mode:'all',required:2,shape:'product',inputs:[
+      {slot:2,ordinal:0,payload:'bool',transfer:'copy'},
+      {slot:1,ordinal:1,payload:'int',transfer:'copy'}
+    ]},
+    mir:{op:'select_receive',sources:[2,1],take:2,mode:'all',decode:['bool01','i64']}
+  }]]);
+  await guest(mixed,async main=>assert.equal(await main(),42n));
+  await guest(mixed.replace('43','41').replace('false','true').replace('when<all>','case<quorum=2>'),
+    async main=>assert.equal(await main(),42n));
+});
+
+test('partial selection exposes no unproven payload and retains the losing value',async()=>{
+  const source=mixedPrefix+'writech amount,41; writech approved,false; '+
+    'const int count = await select<int> { when<any>(approved >> val ok,amount >> val n) -> 1; }; '+
+    'const int rest = await select<int> { case amount >> val n -> n; }; return count + rest; }';
+  const arm=compileLiveSelectUnit(source).sites[0][0];
+  assert.equal(arm.hir.shape,'alternatives');
+  assert.equal(arm.mir.take,1);
+  await guest(source,async main=>assert.equal(await main(),42n));
+  for(const src of [
+    mixed.replace('when<all>','when<any>'),mixed.replace('when<all>','when<quorum=1>'),
+    mixed.replace('if ok','if n'),mixed.replace('n + 1','ok + 1'),
+    mixed.replace('false','0'),mixed.replace('43','true'),
+    mixed.replace('new<bool>','new<int>'),mixed.replace('return answer','return n'),
+    mixed.replace('const Future','p.put(1,approved); const Future')
+  ]) assert.throws(()=>compileLiveSelectV1(src),/E_LIVE_SELECT_PROFILE/);
+});
