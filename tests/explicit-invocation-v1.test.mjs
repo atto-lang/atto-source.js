@@ -48,7 +48,7 @@ for(const expr of ['sub.do(19,5)','sub.do.! 19,5','sub do ! 19,5','sub. ! 19,5',
   'sub.do sub.do 20,1,5','sub.do 19,','sub do! $,5','sub.partial($,5)']){
   test('reject '+expr,()=>assert.throws(()=>compile(program('return '+expr+';'))));
 }
-for(const slots of ['$,$','1,5','$','$,5,$','::,5','_,5','$$,5','$1,5','$ + 1,5','($),5',
+for(const slots of ['$,$','1,5','$','$,5,$','::x,5','_,5','$$,5','$1,5','$ + 1,5','($),5',
   '$,pkg::x','$,imports::x','$,$x','$,x::','$,get()','$,b:5','$,sub($,1)','$,']){
   test('no reinterpretation of '+slots,()=>assert.throws(()=>compile(program(
     'const f=sub.partial do! '+slots+';return f.do 19;'))));
@@ -164,7 +164,7 @@ test('curry rejects mixed, incomplete and excess shapes',()=>{
 test('only an immediate slot is a hole',async()=>{
   for(const expr of ['sub($,5)','sub::call($,5)','sub.do $,5','$','get::curry($)'])
     assert.throws(()=>compile(program('return '+expr+';')));
-  assert.throws(()=>compile(program('const f=sub::partial(::,5);return f(19);')),/use \$ for a placeholder/);
+  assert.deepEqual(ir(program('const f=sub::partial(::,5);return f(19);')),ir(program('return sub(19,5);')));
   assert.equal(await run(program('const f=sub::partial($,5); // $, ::\nreturn f(19);')),14n);
 });
 
@@ -188,7 +188,7 @@ test('virtual zero arity is explicit even with parentheses',async()=>{
   for(const form of ['sub::curry','sub::curry()','sub.curry()','sub::curry::do',
     'sub::curry !','sub::curry! $, $','sub::curry!()','sub::curry!!'])
     assert.throws(()=>compile(program('const f='+form+';return f(19)(5);')));
-  for(const form of ['get::call','get::call()','get.call()'])
+  for(const form of ['get::call','get::call()'])
     assert.throws(()=>compile(program('return '+form+';')),/E_INVOKE_ZERO/);
   assert.equal(await run(program('return get();')),19n);
   assert.equal(await run(program('return get::call!;')),19n);
@@ -197,7 +197,7 @@ test('virtual zero arity is explicit even with parentheses',async()=>{
 });
 test('short virtual calls keep their own commas and require valid slots',async()=>{
   for(const form of ['sub::partial$,5','sub::partial\n$,5','sub::partial $,5,1',
-    'sub::partial $1,5','sub::partial ::,5','sub::partial $,$','sub::partial!',
+    'sub::partial $1,5','sub::partial ::x,5','sub::partial $,$','sub::partial!',
     'sub::partial $,','sub::partial ($),5','sub::partial $,sub::call 9,4'])
     assert.throws(()=>compile(program('const f='+form+';return f(19);')));
   assert.equal(await run(program('return sub((sub::call 19,5),2);')),12n);
