@@ -40,12 +40,17 @@ function track(node) {
 }
 
 function notify(node) {
-  for (const obs of node.observers) {
-    if (obs.kind === 'effect') {
-      if (!obs.disposed) pending.add(obs);
-    } else if (!obs.notified) {
-      obs.notified = true;
-      notify(obs);
+  // Dirtiness can survive a failed refresh. Deduplicate per write, so the
+  // next valid write still reaches every previously failed subscriber.
+  const queue = new Set([node]);
+  for (const current of queue) {
+    for (const obs of current.observers) {
+      if (obs.kind === 'effect') {
+        if (!obs.disposed) pending.add(obs);
+      } else {
+        obs.notified = true;
+        queue.add(obs);
+      }
     }
   }
 }
@@ -176,7 +181,13 @@ export function signal(initial) {
   const write = Object.freeze({ set });
   return Object.freeze({
     ...read, set, read_only: () => read, write_only: () => write,
-    update(f) { set(f(node.value)); },
+    update(f) {
+      let next;
+      computing++;
+      try { next = f(node.value); }
+      finally { computing--; }
+      set(next);
+    },
     replace(next) {
       const previous = node.value;
       set(next);
@@ -271,6 +282,7 @@ export function computed(fn) {
 }
 
 export function effect(fn) {
+  if (computing) throw new ReactiveError('E_REACTIVE_EFFECT_IN_COMPUTED', 'cannot subscribe in a pure computation');
   const node = { kind: 'effect', fn, sources: new Map(), cleanup: undefined, disposed: false, seq: effectSeq++ };
   batchDepth++;
   try {
