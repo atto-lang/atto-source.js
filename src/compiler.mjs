@@ -1337,7 +1337,7 @@ class Parser {
       this.expect('return');
       const body=this.expr();this.expect(';');this.expect(braced?'}':'end');
       functions.push({name,params,body,pub,...(writtenPrivate?{writtenPrivate:true}:{})});
-      for(const [marker,token] of markers)this.guarantees.push({marker,token});
+      for(const [marker,token] of markers)this.guarantees.push({marker,token,slot:functions.length-1});
     }
     if(module)this.expect('end');
     if(this.peek().kind!=='eof')throw new CompileError('trailing tokens',this.peek());
@@ -1606,6 +1606,36 @@ function rejectSuspension(tokens) {
   const suspension=tokens.find(t=>t.kind==='id'&&t.value==='suspends');
   if(suspension)throw new CompileError('E_SUSPENDS_UNSUPPORTED: scalar-v1 has no callable continuation lowering',suspension);
 }
+// Only proven scalar moves and resolved direct calls qualify. Follow each
+// edge once, including nested argument expressions. The scalar IR validator
+// has already rejected unknown targets, malformed slots and eager cycles.
+function verifyScalarCopyEffects(functions,guarantees) {
+  const queue=[], via=new Map();
+  function enqueue(slot,parent,token) {
+    if (via.has(slot)) return;
+    via.set(slot,{parent,token});
+    queue.push(slot);
+  }
+  for (const {marker,slot,token} of guarantees)
+    if (marker==='nocopy') enqueue(slot,null,token);
+  for (let i=0;i<queue.length;i++) {
+    const slot=queue[i], {token}=via.get(slot);
+    const work=[functions[slot].body];
+    while (work.length) {
+      const e=work.pop();
+      if (e.kind==='int'||e.kind==='param') continue;
+      if (e.kind==='call') {
+        enqueue(e.target,slot,token);
+        for(const arg of e.args) work.push(arg);
+        continue;
+      }
+      const path=[];
+      for(let j=slot;j!==null;j=via.get(j).parent) path.push(functions[j].name);
+      throw new CompileError('E_NOCOPY: unproven payload-copy effects in '+path.reverse().join(' -> '),token);
+    }
+  }
+}
+
 export function compileToIR(source) {
   const tokens=checkedSourceTokens(source);
   if(tokens.some(t=>t.kind==='id'&&t.value==='RawPointer'))
@@ -1619,15 +1649,7 @@ export function compileToIR(source) {
     // controlled by this ESM backend. Never silently accept @noalloc.
     const allocation=parser.guarantees.find(x=>x.marker==='noalloc');
     if(allocation)throw new CompileError('E_NOALLOC: JS engine allocation effects are unverified',allocation.token);
-    const copy=parser.guarantees.find(x=>x.marker==='nocopy');
-    if(copy){
-      // Whole-module, closed scalar proof. No aggregate projections, host
-      // calls, arithmetic helpers or dynamic dispatch admitted in v1.
-      const scalar=e=>e.kind==='int'||e.kind==='param'||
-        (e.kind==='call'&&e.args.every(scalar));
-      if(!ir.functions.every(f=>scalar(f.body)))
-        throw new CompileError('E_NOCOPY: unproven payload-copy effects in scalar module',copy.token);
-    }
+    verifyScalarCopyEffects(ir.functions,parser.guarantees);
     return ir;
   } catch (error) {
     // Keep the source frontend's stable diagnostics while preserving
@@ -1757,7 +1779,30 @@ export class IncrementalSession {
     return {code:result.code,emitted:result.emitted,reused:result.reused};
   }
 }
+import {emitOpaqueNewtypes} from './opaque-newtype-emitter.mjs';
+
+function compileNominalTokens(tokens) {
+  rejectSuspension(tokens);
+  try {
+    return emitOpaqueNewtypes(tokens, AGGREGATE_RESERVED_WORDS);
+  } catch (error) {
+    if (!(error instanceof SyntaxError) || !error.code) throw error;
+    throw Object.assign(new CompileError(error.message, tokens[error.index]), {code:error.code});
+  }
+}
+export function compileOpaqueNewtypes(source) {
+  return compileNominalTokens(checkedSourceTokens(source));
+}
+
 export function compile(source) {
+  // Match real declarations only. Keep scalar IR and untrusted entry points
+  // closed until they can represent and meter nominal Result operations.
+  if (typeof source === 'string' && source.includes('newtype')) {
+    const ts = checkedSourceTokens(source, true);
+    if (ts[0]?.kind === 'id' && ts[0].value === 'define' &&
+        ts[1]?.kind === 'id' && ts[1].value === 'newtype')
+      return compileNominalTokens(ts);
+  }
   // Never reinterpret an unsupported lambda as a scalar expression. The
   // dedicated closed-call v1 profile is validated before any JS emission;
   // all other | source remains fail-closed until typed closure lowering.
