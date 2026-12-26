@@ -1,0 +1,4 @@
+pub fnc twice(int x): int { return x * 2; }
+pub fnc triple(int x): int { return x * 3; }
+pub fnc combine(int a, int b): int { return a + b; }
+pub fnc parity(int x): int { return Integer.rem(x, 2); }
