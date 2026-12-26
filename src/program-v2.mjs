@@ -773,7 +773,7 @@ class Parser {
       const scoped=t[i+1]?.value==='::';
       const direct=this.invocationAt(i+1);
       const member=!direct&&['.','::'].includes(t[i+1]?.value)&&t[i+2]?.kind==='id';
-      const virtual=member&&['compose','and_then','partial','curry','call'].includes(t[i+2].value);
+      const virtual=member&&['compose','and_then','partial','curry','call','arity'].includes(t[i+2].value);
       // Only consume an explicit virtual path. Never claim a qualified
       // package/import path or manufacture a hole from a path separator.
       const chain=virtual&&t[i+3]?.value==='::'&&['call','curry'].includes(t[i+4]?.value);
@@ -794,7 +794,7 @@ class Parser {
           if(operation==='curry')fail('E_VIRTUAL_CURRY: curry requires at least two inputs on the selected operation',t[i+4]);
           // ::call invokes the selected operation, never its future result.
         }
-        const slots=member&&['partial','curry'].includes(name);
+        const slots=member&&['partial','curry'].includes(name)&&name;
         args=chain||scoped&&member?this.virtualArgs(slots,true):this.explicitArgs(slots);
         return this.expression(0,{kind:'call',qualifier,name,args,...(viaScope?{virtualPath:true}:{})},true);
       }
@@ -844,9 +844,7 @@ class Parser {
         if(bareLine!==null&&this.peek().line!==bareLine)fail('E_BARE_INTRINSIC: same-line argument required',this.peek());
         const start=this.i;
         let name=null;
-        if(allowSlots&&this.peek().value==='::')
-          fail('E_PARTIAL_SLOT: use $ for a placeholder, keeping :: for qualified paths',this.peek());
-        if(allowSlots&&this.eat('$')){
+        if(allowSlots&&(this.eat('$')||(allowSlots==='partial'&&this.eat('::')))){
           if(![',',')',...(bareLine===null?[]:[';'])].includes(this.peek().value))
             fail('E_PARTIAL_SLOT: $ must occupy a whole slot',this.peek());
           this.partialSlots=(this.partialSlots??0)+1;
@@ -2253,7 +2251,7 @@ class Parser {
         if(this.transformationAhead()){
           if(++stages>64)fail('E_STATIC_CALLABLE: chain limit',token);
           this.i++;
-          const name=this.name(),slots=name==='partial'||name==='curry';
+          const name=this.name(),slots=['partial','curry'].includes(name)&&name;
           if(this.scopedCallAhead())this.i+=2;
           const args=this.virtualArgs(slots,root&&op==='::');
           left={kind:'transform',target:left,name,args};
@@ -2692,7 +2690,7 @@ class Parser {
       // receiver resolution until the ordinary semantic checker has scope.
       return {kind:'call',qualifier,name:symbol,...product};
     }
-    const args=this.argumentsAfterOpen(null,qualifier!==null&&['partial','curry'].includes(symbol));
+    const args=this.argumentsAfterOpen(null,qualifier!==null&&['partial','curry'].includes(symbol)&&symbol);
     if(qualifier!==null&&!args.length&&['curry','partial','call'].includes(symbol))
       return {kind:'call',qualifier,name:symbol,args,emptyParens:true};
     if(explicitGeneric)return {kind:'call',qualifier,name:symbol,args,explicitGeneric,genericLabel};
@@ -3578,6 +3576,14 @@ function resolveProgram(parsed, indexLocals) {
     if(++nodeCount>MAX_TOKENS || depth>MAX_DEPTH) fail('IR node/depth budget exceeded');
     if(['methodRef','transform','invokePlan'].includes(expr.kind))
       fail('E_STATIC_CALLABLE: callable must be consumed in a supported local chain');
+    if(expr.virtualPath&&expr.name==='arity'&&expr.qualifier!==null){
+      const name=expr.qualifier;
+      const family=functions.filter(f=>f.module===owner.module&&f.name===name);
+      if(expr.args.length||family.length!==1||family[0].kind!=='fnc'||family[0].genericParameter!==undefined||
+         owner.params.includes(name)||bindings.some(b=>b.name===name)||modules.includes(name))
+        fail('E_VIRTUAL_ARITY: requires a unique unshadowed function and no operands');
+      return {kind:'int',value:String(family[0].params.length)};
+    }
     if(expr.virtualPath){
       if(expr.qualifier!==null&&expr.name!=='call')
         fail('E_VIRTUAL_PATH: unsupported or unresolved callable transformation');
@@ -4087,7 +4093,6 @@ function resolveProgram(parsed, indexLocals) {
            !modules.includes(expr.qualifier)&&!['Integer','Option','Result'].includes(expr.qualifier)){
           const key=(owner.module===null?'@file/':'@module/'+owner.module+'/')+expr.qualifier;
           if(symbolKinds.has(key)){
-            if(expr.emptyParens)fail('E_INVOKE_ZERO: empty virtual call requires !');
             let args=expr.args,product=expr.applyProduct;
             if(expr.name==='apply'&&!product&&args.length===1&&args[0].name===null&&args[0].expr.kind==='variable'){
               const binding=bindings.findLast(b=>b.name===args[0].expr.name);
