@@ -85,7 +85,7 @@ test('bounded reuse of a plan, expansion beyond 64 fails before emission',async(
 for(const expr of ['new Ops().hidden','new Ops().flag','new Ops().alt','new Ops().blank',
   'new Ops().diff','new Ops().dec()','new Ops(1).dec','new Missing().dec','new Ops().absent',
   'inc::compose(inc,twice)','inc::and_then($)','inc::and_then(inc)::curry($,$)',
-  'new Ops().diff::partial($,$)','new Ops().diff::partial(::,5)','new Ops().diff::curry($,5)',
+  'new Ops().diff::partial($,$)','new Ops().diff::partial(::x,5)','new Ops().diff::curry($,5)',
   'new Ops().diff::curry($,$)','new Ops().diff::partial($,inc(x))','pkg::inc','x','f'])
   test('reject unsuitable stage '+expr,()=>assert.throws(()=>compile(src(
     'const f=inc::compose('+expr+');return f(x);'))));
