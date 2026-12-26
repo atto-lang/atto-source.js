@@ -1,0 +1,29 @@
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {createHash} from 'node:crypto';
+import {compileProgramV2 as compile} from '../src/program-v2.mjs';
+
+test('shared scalar callable registry',async()=>{
+  const data=readFileSync(new URL('./callable-v1/cases.tsv',import.meta.url),'utf8');
+  assert.equal(createHash('sha256').update(data).digest('hex'),
+    '7d772745fec8af8e1830cf9ddd66a1d62684a30029e1924dc399cfdf798557ef');
+  const seen=new Set();
+  for(const row of data.trimEnd().split('\n')){
+    const [id,value,s]=row.split('\t');
+    assert(!seen.has(id));seen.add(id);
+    if(value==='reject')assert.throws(()=>compile(s),e=>e.name==='ProgramCompileError',id);
+    else{
+      const m=await import('data:text/javascript,'+encodeURIComponent(compile(s)));
+      assert.equal(m.main(),BigInt(value),id);
+    }
+  }
+  assert.equal(seen.size,102);
+});
+
+test('nominal and dotted zero calls stay independent of scoped metadata',async()=>{
+  const pre='fnc get():int{return 3;} pub fnc main():int{return ';
+  const m=await import('data:text/javascript,'+encodeURIComponent(compile(pre+'get.call();}')));
+  assert.equal(m.main(),3n);
+  assert.throws(()=>compile(pre+'get::call();}'),/E_INVOKE_ZERO/);
+});
