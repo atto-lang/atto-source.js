@@ -107,7 +107,9 @@ export function emitOpaqueNewtypes(input, keywords) {
   if (types.size === 1) fail('E_NEWTYPE_SYNTAX', 'expected newtype declaration');
   while (index < tokens.length) {
     if (functions.size >= 512) fail('E_NEWTYPE_LIMIT', 'function limit');
-    if (eat('@')) {
+    let nocopy=false;
+    while (eat('@')) {
+      if (!nocopy && eat('nocopy')) { nocopy=true; continue; }
       if (eat('noalloc')) fail('E_NOALLOC', 'JS allocation effects unverified');
       fail('E_ANNOTATION', 'unsupported guarantee');
     }
@@ -133,17 +135,27 @@ export function emitOpaqueNewtypes(input, keywords) {
     if (id === 'main' && (param || result !== base)) fail('E_NEWTYPE_MAIN', 'expected main() -> i64');
     need('{');
     const body = [];
+    // Only earlier helpers are callable. Their summaries therefore already
+    // include all transitive calls. Keep Result materialization conservative.
+    let copyUnknown=false;
+    const returns=[];
+    function returned(expr) {
+      returns.push(expr.range);
+      return check(expr,result);
+    }
     function expression(depth = 0) {
       if (depth > 64) fail('E_NEWTYPE_DEPTH', 'expression too deep');
-      if (peek() === '-' || /^[0-9]/.test(peek()))
-        return {type: base, js: integer() + 'n'};
+      if (peek() === '-' || /^[0-9]/.test(peek())) {
+        const n=integer();
+        return {type:base,js:n+'n',range:{low:n,high:n}};
+      }
       const key = name();
       if (locals.has(key)) {
         const local = locals.get(key);
         if (!eat('.')) return local;
         need('to_base'); need('('); need(')');
         if (!local.type.result) fail('E_NEWTYPE_MISMATCH', 'expected newtype');
-        return {type: base, js: local.js};
+        return {type: base, js: local.js, range: local.type};
       }
       if (types.has(key)) {
         const type = types.get(key);
@@ -155,6 +167,7 @@ export function emitOpaqueNewtypes(input, keywords) {
           if (value < type.low || value > type.high) fail('E_RANGE_INVALID', key);
           return {type, js: value + 'n'};
         }
+        copyUnknown=true;
         need('try_from'); need('(');
         const operand = expression(depth + 1);
         const raw = check(operand, base);
@@ -171,14 +184,17 @@ export function emitOpaqueNewtypes(input, keywords) {
       need('(');
       const argument = callee.param ? check(expression(depth + 1), callee.param) : '';
       need(')');
-      return {type: callee.result, js: callee.fn + '(' + argument + ')'};
+      if (callee.copyUnknown) copyUnknown=true;
+      return {type: callee.result, range: callee.range, js: callee.fn + '(' + argument + ')'};
     }
     while (eat('val')) {
       const type = scalar(), key = name();
       need('=');
-      const rhs = check(expression(), type);
+      const init=expression();
+      const rhs = check(init, type);
       need(';');
       body.push('const ' + bind(key, type) + '=' + rhs + ';');
+      if (type===base && init.range) locals.get(key).range=init.range;
     }
     function terminal() {
       need('return');
@@ -201,14 +217,14 @@ export function emitOpaqueNewtypes(input, keywords) {
             locals.get(key).js = 'r.value';
           }
           need(')'); need('->');
-          arms.set(tag, check(expression(), result));
+          arms.set(tag, returned(expression()));
           if (key) locals.delete(key);
           if (!eat(',')) break;
         }
         if (arms.size !== 2) fail('E_NEWTYPE_MATCH', 'missing Result arm');
         need('end');
         body.push('return r.ok ? ' + arms.get('Ok') + ' : ' + arms.get('Err') + ';');
-      } else body.push('return ' + check(expression(), result) + ';');
+      } else body.push('return ' + returned(expression()) + ';');
       need(';');
     }
     if (eat('if')) {
@@ -233,7 +249,17 @@ export function emitOpaqueNewtypes(input, keywords) {
       body.push('}');
     } else terminal();
     need('}');
-    functions.set(id, {param, result, fn});
+    if (nocopy && copyUnknown)
+      fail('E_NOCOPY','unproven Result payload effects reachable from '+id);
+    // A summary must hold for every return, including both match arms.
+    // Any unknown return invalidates the whole summary.
+    let range;
+    if (result===base && returns.length && returns.every(Boolean)) {
+      range=returns.reduce((x,y)=>({
+        low:x.low<y.low?x.low:y.low, high:x.high>y.high?x.high:y.high
+      }));
+    }
+    functions.set(id, {param, result, fn, copyUnknown, range});
     output.push('function ' + fn + '(' + arg + '){' + body.join('') + '}');
   }
   if (index !== tokens.length) fail('E_NEWTYPE_SYNTAX', 'unexpected trailing input');
