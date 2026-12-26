@@ -213,8 +213,67 @@ export function transpile_actor_group(source, {capacity = 64} = {}) {
     module_source:guest.module_source + handler};
 }
 
+// Closed, nonescaping receiver. Only checked i64 data reaches scalar emission.
+function lower_impl(tokens) {
+  let i=0;
+  const fail=code=>{throw new TranspileError(code);};
+  const eat=t=>tokens[i]===t && (++i,true);
+  const need=(...ts)=>{for(const t of ts)if(!eat(t))fail('E_IMPL_SYNTAX');};
+  const name=()=>{
+    const n=tokens[i++];
+    if(!/^[a-z][a-z_0-9]*$/.test(n??'') ||
+       /^(self|pub|mtd|return|fnc|val|let|new|int|bool|true|false|impl|class|struct|define|declare|end|as|actor|init|constructor|mut|static|await|spawn|if|else|match|void)$/.test(n))
+      fail('E_IMPL_NAME');
+    return n;
+  };
+  const literal=()=>{
+    if(!/^[0-9]+$/.test(tokens[i]??''))fail('E_IMPL_INTEGER');
+    return checked_decimal(tokens[i++]).toString();
+  };
+  const valueType=eat('define');
+  if(valueType)need('struct');else need('declare','class');
+  const owner=tokens[i++];
+  if(!/^[A-Z][A-Za-z0-9_]*$/.test(owner??'') ||
+     /^(String|Int|Bool|ActorRef|Future|Option|Result|Map|Array)$/.test(owner))fail('E_IMPL_OWNER');
+  let field;
+  if(valueType){need('as','pub');field=name();need(':','int',';','end');}
+  else need(';');
+  const methods=new Map();
+  do {
+    need('impl');
+    if(!eat(owner))fail('E_IMPL_OWNER');
+    need('as');
+    do {
+      const visible=eat('pub');
+      need('mtd');
+      const method=name();
+      if(methods.has(method))fail('E_IMPL_DUPLICATE');
+      need('(',')',':','int','{','return');
+      let constant=null;
+      if(valueType && eat('self'))need('.',field);
+      else constant=literal();
+      need(';','}');
+      methods.set(method,{visible,constant});
+    } while(!eat('end'));
+  } while(tokens[i]==='impl');
+  need('pub','fnc','main','(',')',':','int','{','val');
+  const local=name();
+  need('=');
+  let initial;
+  if(valueType){need(owner,'{',field,':');initial=literal();need('}');}
+  else need('new',owner,'(',')');
+  need(';','return',local,'.');
+  const selected=methods.get(name());
+  if(!selected?.visible)fail('E_IMPL_INACCESSIBLE');
+  need('(',')',';','}');
+  if(i!==tokens.length)fail('E_IMPL_TRAILING');
+  return ['pub','fnc','main','(',')',':','int','{','return',selected.constant??initial,';','}'];
+}
+
 export function transpile_to_worker(source) {
-  const tokens=checked_tokens(source);
+  let tokens=checked_tokens(source);
+  if(tokens.includes('impl') && ((tokens[0]==='declare' && tokens[1]==='class') ||
+      (tokens[0]==='define' && tokens[1]==='struct')))tokens=lower_impl(tokens);
   if(tokens.includes('<<')||tokens.includes('>>'))throw new TranspileError('E_IO_UNSUPPORTED');
   if(tokens[0]==='define'&&tokens.includes('handle_state'))
     return compile_actor_state_counter(tokens,code=>{throw new TranspileError(code);});
