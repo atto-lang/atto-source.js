@@ -4,6 +4,33 @@ const maxTicket=(1n<<64n)-1n;
 export class Mailbox {
   #pending=new Map(); #queued; #head=0; #count=0; #bytes=0; #closed=false; #serial=0n;
   #slots; #capacity;
+  #readers = new Set();
+  #notificationQueued = false;
+  #notificationFailure = null;
+  get pendingReaders(){return this.#readers.size;}
+  get notificationFailure(){return this.#notificationFailure;}
+  // Advisory DATA readiness only. Defer until commit/abort has completed.
+  // A select must poll again under its arbiter before claiming a message.
+  subscribeReadable(notify){
+    if(typeof notify!=='function')throw new TypeError('mailbox callback required');
+    if(this.#readers.size>=4096)throw new RangeError('mailbox waiter capacity exhausted');
+    const entry={notify};
+    this.#readers.add(entry);
+    if(this.#count||this.#closed)this.#signal();
+    return Object.freeze({close:()=>this.#readers.delete(entry)});
+  }
+  #signal(){
+    if(!this.#readers.size||this.#notificationQueued)return;
+    this.#notificationQueued=true;
+    queueMicrotask(()=>{
+      this.#notificationQueued=false;
+      for(const entry of [...this.#readers]){
+        if(!this.#count&&!this.#closed)break;
+        if(!this.#readers.has(entry))continue;
+        try{entry.notify();}catch(error){this.#notificationFailure??=error;}
+      }
+    });
+  }
   constructor(slots,capacity){
     if(!Number.isSafeInteger(slots)||slots<1||slots>4096||
        !Number.isSafeInteger(capacity)||capacity<7||capacity>4096*265)throw new RangeError('bounds');
@@ -37,7 +64,7 @@ export class Mailbox {
     if(this.#closed)throw new Error('closed');
     const entry=this.#entry(ticket);
     this.#queued[(this.#head+this.#count)%this.#slots]=entry;
-    this.#count++;this.#pending.delete(ticket);
+    this.#count++;this.#pending.delete(ticket);this.#signal();
   }
   rollback(ticket){
     const entry=this.#entry(ticket);this.#pending.delete(ticket);this.#bytes-=entry.length;
@@ -73,7 +100,7 @@ export class Mailbox {
     return discarded;
   }
   close(){
-    this.#closed=true;for(const entry of this.#pending.values())this.#bytes-=entry.length;this.#pending.clear();
+    this.#closed=true;for(const entry of this.#pending.values())this.#bytes-=entry.length;this.#pending.clear();this.#signal();
   }
 }
 

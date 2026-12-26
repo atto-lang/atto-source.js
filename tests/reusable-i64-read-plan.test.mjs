@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ReusableI64ReadPlan as Plan} from '../src/reusable-i64-read-plan.mjs';
+import {ReusableI64ReadPlan as Plan, DynamicI64ReadPlan as Dynamic, SelectLane} from '../src/reusable-i64-read-plan.mjs';
 import {SelectableI64Channel as Channel} from '../src/selectable-i64-channel.mjs';
 
 const hit=(index,value)=>({kind:'value',index,value:BigInt(value)});
@@ -123,4 +123,375 @@ test('256-arm distinct-channel boundary preserves FAIR and retires every registr
   for(let i=0;i<256;i++)assert(channels[i].tryWrite(BigInt(i)));
   for(let i=0;i<256;i++)assert.deepEqual(p.trySelect(),hit(i,i));
   empty(...channels);assert.equal(p.pending,0);
+});
+
+test('removed and reused keys cannot redirect old waits or rotate the new generation', async () => {
+  const p = new Dynamic(), old = new Channel(1), a = new Channel(1), b = new Channel(1);
+  p.put('jobs', old);
+  p.put('stop', b);
+  const first = p.select();
+  assert(p.remove('jobs'));
+  p.put('jobs', a);
+  assert.deepEqual(p.keys(), ['stop', 'jobs']);
+  assert(a.tryWrite(0n));
+  assert.equal(p.pending, 1);
+  assert(old.tryWrite(-8n));
+  assert.deepEqual(await first.future, {...hit(0,-8), key:'jobs', version:2});
+  assert.equal(first.cancel(), false);
+  assert(b.tryWrite(9n));
+  assert.deepEqual(p.trySelect(), {...hit(0,9), key:'stop', version:4});
+  assert.deepEqual(await p.select().future, {...hit(1,0), key:'jobs', version:4});
+  empty(a,b,old);
+});
+
+test('overlapping aliases share FAIR credit within each generation only', async () => {
+  const p = new Dynamic(), a = new Channel(2), b = new Channel(2);
+  p.put(0,a);
+  p.put('0',a);
+  const x = p.select(), y = p.select();
+  p.put(0,b);
+  assert.deepEqual(p.keys(), [0,'0']);
+  const z = p.select();
+  assert(b.tryWrite(1n));
+  assert.deepEqual(await z.future, {...hit(0,1), key:0, version:3});
+  assert(a.tryWrite(2n));
+  assert(a.tryWrite(3n));
+  assert.deepEqual(await x.future, {...hit(0,2), key:0, version:2});
+  assert.deepEqual(await y.future, {...hit(1,3), key:'0', version:2});
+  assert(b.tryWrite(4n));
+  assert(a.close());
+  assert.deepEqual(p.trySelect(), {kind:'eof', index:1, key:'0', version:3});
+  assert.deepEqual(p.trySelect(), {...hit(0,4), key:0, version:3});
+  empty(a,b);
+});
+
+test('pending limit spans edits, removal to empty and cancellation', async () => {
+  const p = new Dynamic(1), a = new Channel(1), b = new Channel(1);
+  assert.throws(() => p.select(), /empty/);
+  p.put('a',a);
+  const x = p.select();
+  assert(p.remove('a'));
+  p.put('b',b);
+  assert(b.tryWrite(5n));
+  assert.throws(() => p.trySelect(), /pending capacity/);
+  assert.equal(b.size,1);
+  assert(x.cancel());
+  assert.equal(x.cancel(),false);
+  assert.deepEqual(await x.future,{kind:'cancelled'});
+  assert.equal(p.pending,0);
+  assert.deepEqual(p.trySelect(), {...hit(0,5), key:'b', version:3});
+  assert(p.remove('b'));
+  assert.throws(() => p.trySelect(), /empty/);
+  empty(a,b);
+});
+
+test('invalid edits, missing keys and quota failure preserve order, cursor and version', () => {
+  const p = new Dynamic(), a = new Channel(2), b = new Channel(1);
+  p.put('a',a);
+  p.put('b',b);
+  assert(a.tryWrite(1n));
+  assert.equal(p.trySelect().key,'a');
+  p.keys().reverse();
+  assert.equal(p.remove('absent'),false);
+  for (const k of [null,{},NaN,1.2,2**53]) {
+    assert.throws(() => p.put(k,a),TypeError);
+    assert.throws(() => p.remove(k),TypeError);
+  }
+  assert.throws(() => p.put('a',Object.create(Channel.prototype)),TypeError);
+  assert.deepEqual(p.keys(),['a','b']);
+  assert.equal(p.version,2);
+  assert(a.tryWrite(2n));
+  assert(b.tryWrite(3n));
+  assert.deepEqual(p.trySelect(), {...hit(1,3), key:'b', version:2});
+  for(let i=2;i<256;i++) p.put(i,a);
+  assert.throws(() => p.put(256,b), /256/);
+  assert.equal(p.version,256);
+  p.put(255,b);
+  assert.equal(p.version,257);
+  assert.equal(p.size,256);
+  empty(a,b);
+});
+
+test('dynamic edits and probes agree with an independent ordered FIFO model', () => {
+  // put A, put B, delete A, delete B, write left, write right, probe
+  const traces = 7**5;
+  for (let trace = 0; trace < traces; trace++) {
+    const p = new Dynamic(), channels = [new Channel(2), new Channel(2)];
+    const keys = [], queues = [[],[]];
+    let code = trace, version = 0, cursor = 0;
+    for (let step = 0; step < 5; step++) {
+      const op = code % 7, key = op % 2;
+      code = Math.floor(code / 7);
+      if (op < 2) {
+        p.put(key, channels[key]);
+        if (!keys.includes(key)) keys.push(key);
+        version++;
+      } else if (op < 4) {
+        const index = keys.indexOf(key);
+        assert.equal(p.remove(key), index >= 0);
+        if (index >= 0) {
+          keys.splice(index,1);
+          version++;
+        }
+      } else if (op < 6) {
+        const value = BigInt(step-2);
+        const room = queues[key].length < 2;
+        assert.equal(channels[key].tryWrite(value),room);
+        if (room) queues[key].push(value);
+      } else if (keys.length) {
+        let expected = null;
+        for (let n = 0; n < keys.length; n++) {
+          const i = (cursor+n) % keys.length, k = keys[i];
+          if (!queues[k].length) continue;
+          expected = {...hit(i,queues[k].shift()),key:k,version};
+          cursor = (i+1) % keys.length;
+          break;
+        }
+        assert.deepEqual(p.trySelect(),expected);
+      }
+      assert.equal(p.version,version);
+      assert.deepEqual(p.keys(),keys);
+      assert.equal(p.pending,0);
+      empty(...channels);
+      for (const k of [0,1]) assert.equal(channels[k].size,queues[k].length);
+    }
+  }
+});
+
+import {SelectableI64Future} from '../src/selectable-i64-future.mjs';
+
+test('live waits follow removal to empty and re-add, snapshot waits stay pinned', async () => {
+  const p = new Dynamic(), a = new Channel(1), b = new Channel(1);
+  const live = p.selectLive();
+  p.put('job',a);
+  const fixed = p.select();
+  assert.equal(a.pendingReaders,2);
+  p.remove('job');
+  assert.equal(a.pendingReaders,1);
+  assert(a.tryWrite(1n));
+  assert.deepEqual(await fixed.future,{...hit(0,1),key:'job',version:1});
+  assert(b.tryWrite(2n));
+  p.put('job',b);
+  assert.equal(live.cancel(),false);
+  assert.deepEqual(await live.future,{...hit(0,2),key:'job',version:3});
+  empty(a,b);
+});
+
+test('failed second live admission rolls back all stages before a ready arm consumes', async () => {
+  const p = new Dynamic(2), a = new Channel(2,{maxWaiters:2}), b = new Channel(1,{maxWaiters:1});
+  p.put(1,a);
+  const x = p.selectLive(), y = p.selectLive();
+  assert(b.tryWrite(3n));
+  assert.throws(() => p.put(2,b), /capacity/);
+  assert.equal(p.version,1);
+  assert.equal(b.pendingReaders,0);
+  assert.equal(b.size,1);
+  assert.equal(a.pendingReaders,2);
+  assert(x.cancel());
+  assert.deepEqual(await x.future,{kind:'cancelled'});
+  p.put(2,b);
+  assert.deepEqual(await y.future,{...hit(1,3),key:2,version:2});
+  empty(a,b);
+});
+
+test('in-flight old notification cannot consume after reentrant removal', async () => {
+  const a = new Channel(1), b = new Channel(1), p = new Dynamic();
+  const hook = a.subscribeReadable(() => p.put('work',b));
+  p.put('work',a);
+  const x = p.selectLive();
+  assert(a.tryWrite(11n));
+  assert.equal(a.size,1);
+  assert.equal(p.pending,1);
+  hook.close();
+  assert(b.tryWrite(12n));
+  assert.equal((await x.future).value,12n);
+  empty(a,b);
+});
+
+test('mixed backpressure, shutdown, timeout and I/O preserve losing effects', async () => {
+  const p = new Dynamic(), out = new Channel(1), stop = new SelectableI64Future();
+  assert(out.tryWrite(9n));
+  p.putWrite('out',out,0n);
+  p.putFuture('shutdown',stop);
+  p.putDeadline('timeout',BigInt(Math.floor(performance.now()))+60000n);
+  const x = p.selectLive();
+  assert.equal(out.pendingWriters,1);
+  assert(stop.cancel());
+  assert.deepEqual(await x.future,{kind:'future_cancelled',index:1,key:'shutdown',version:3});
+  assert.equal(out.pendingWriters,0);
+  assert.equal(new Plan([out]).trySelect().value,9n);
+  const io = new SelectableI64Future();
+  p.putFuture('shutdown',io);
+  assert.equal(p.trySelect().kind,'written');
+  assert.equal(io.pendingWaiters,0);
+  assert.equal(io.status,'pending');
+  assert.equal(new Plan([out]).trySelect().value,0n);
+  assert(io.fail(new Error('IO')));
+  assert.equal(p.trySelect().error.message,'IO');
+  p.remove('shutdown');
+  out.close();
+  assert.equal(p.trySelect().kind,'closed');
+  assert.throws(() => p.putWrite('x',out,2n**63n),TypeError);
+});
+
+test('absolute deadline wakes once and removed timer never wins', {timeout:3000}, async () => {
+  const p = new Dynamic(), f = new SelectableI64Future();
+  p.putFuture('io',f);
+  const x = p.selectLive();
+  p.putDeadline('late',BigInt(Math.floor(performance.now()))+5n);
+  p.remove('late');
+  p.putDeadline('now',BigInt(Math.floor(performance.now()))+15n);
+  assert.deepEqual(await x.future,{kind:'timeout',index:1,key:'now',version:4});
+  assert.equal(f.pendingWaiters,0);
+  assert.equal(p.pending,0);
+  assert.equal(x.cancel(),false);
+  assert.equal(p.trySelect().kind,'timeout');
+});
+
+test('lane reserves before commit, queues once, and fences stop/restart', async () => {
+  const lane = new SelectLane(1), p = new Dynamic(), a = new Channel(2), seen = [];
+  const cancel = lane.park(p,r => seen.push(r.value),true);
+  p.put('a',a);
+  assert(a.tryWrite(7n));
+  assert(a.tryWrite(8n));
+  assert.equal(cancel(),false);
+  assert.deepEqual(seen,[]);
+  assert.throws(() => lane.park(p,()=>{}), /capacity/);
+  assert.equal(a.size,1);
+  assert(await lane.runOne());
+  assert.equal(await lane.runOne(),false);
+  assert.deepEqual(seen,[7n]);
+  lane.park(p,()=>assert.fail());
+  assert(lane.restart());
+  assert.equal(await lane.runOne(),false);
+  lane.park(p,()=>assert.fail(),true);
+  assert(lane.close());
+  assert(lane.retired);
+  assert.equal(p.pending,0);
+  empty(a);
+});
+
+test('lane retains async execution credit through failure; cancel queues exactly once', async () => {
+  const lane = new SelectLane(1), p = new Dynamic();
+  assert.throws(() => lane.park(p,()=>{}),/empty/);
+  const cancel = lane.park(p,async r => {
+    assert.equal(r.kind,'cancelled');
+    assert.equal(lane.restart(),false);
+    assert.equal(await lane.runOne(),false);
+    throw Error('resume failed');
+  },true);
+  assert(cancel());
+  assert.equal(cancel(),false);
+  assert.equal(lane.ready,1);
+  await assert.rejects(lane.runOne(),/resume failed/);
+  assert(lane.restart());
+});
+
+import {Mailbox} from '../src/actor-adt-mailbox-v1.mjs';
+import {encode} from '../src/actor-adt-data-wire-v1.mjs';
+
+test('DATA reservations cannot win; losing mailbox retains exact FIFO and byte credit', async () => {
+  const p = new Dynamic(), box = new Mailbox(2,30), stop = new SelectableI64Future();
+  p.putFuture('stop',stop);
+  p.putMailbox('data',box);
+  const msg = {kind:'ok',value:-1n};
+  const t = box.reserve(encode(msg));
+  assert.equal(p.trySelect(),null);
+  const x = p.selectLive();
+  box.commit(t);
+  stop.resolve(0n);
+  assert.equal((await x.future).key,'stop');
+  assert.equal(box.stats().bytes,15);
+  assert.equal(box.pendingReaders,0);
+  assert.deepEqual(p.trySelect(),{kind:'message',value:msg,key:'data',index:1,version:2});
+  assert.equal(box.stats().bytes,0);
+  p.remove('stop');
+  const y = p.selectLive();
+  box.commit(box.reserve(encode(msg)));
+  assert.deepEqual((await y.future).value,msg);
+  const z = p.selectLive();
+  box.commit(box.reserve(encode(msg)));
+  assert.equal(box.abort(),1);
+  assert.equal((await z.future).kind,'closed_drained');
+  assert.equal(box.pendingReaders,0);
+  assert.equal(box.notificationFailure,null);
+});
+
+test('each of three continuously ready heterogeneous sources receives FAIR credit', () => {
+  const p = new Dynamic(), f = new SelectableI64Future(), a = new Channel(1);
+  f.resolve(0n);
+  p.putFuture('io',f);
+  p.put('work',a);
+  p.putDeadline('timer',0n);
+  for (let n=0;n<1000;n++) {
+    assert(a.tryWrite(BigInt(n)));
+    assert.equal(p.trySelect().key,'io');
+    assert.equal(p.trySelect().value,BigInt(n));
+    assert.equal(p.trySelect().key,'timer');
+  }
+  assert.equal(f.pendingWaiters,0);
+  empty(a);
+});
+
+test('two completions coalesce scheduler wake and preserve credit across a suspended turn', async () => {
+  let wakes = 0, release;
+  const lane = new SelectLane(2, () => wakes++);
+  const p = new Dynamic(), f = new SelectableI64Future();
+  p.putFuture('done',f);
+  const seen = [];
+  lane.park(p,r => {
+    seen.push(r.value);
+    return new Promise(resolve => { release = resolve; });
+  });
+  lane.park(p,r => seen.push(r.value));
+  f.resolve(42n);
+  assert.equal(wakes,0);
+  await Promise.resolve();
+  assert.equal(wakes,1);
+  assert.deepEqual(seen,[]);
+  const turn = lane.runOne();
+  assert.equal(await lane.runOne(),false);
+  assert.equal(lane.restart(),false);
+  release();
+  assert(await turn);
+  assert.equal(wakes,2);
+  assert(await lane.runOne());
+  assert.deepEqual(seen,[42n,42n]);
+  assert.equal(lane.ready,0);
+  assert.equal(f.pendingWaiters,0);
+});
+
+test('live edit churn keeps one physical slot and original cancellation authority', async () => {
+  const p = new Dynamic(1), c = new Channel(1,{maxWaiters:1});
+  p.put('a',c);
+  const x = p.selectLive();
+  for(let i=0;i<5000;i++) {
+    p.put('a',c);
+    assert.equal(c.pendingReaders,1);
+    assert.equal(p.pending,1);
+  }
+  assert(x.cancel());
+  assert.equal(x.cancel(),false);
+  assert.deepEqual(await x.future,{kind:'cancelled'});
+  empty(c);
+});
+
+test('notification during publication can replace a second live wait without reviving stale arms', async () => {
+  const p = new Dynamic(2), a = new Channel(2), b = new Channel(1);
+  const first = p.selectLive(), second = p.selectLive();
+  assert(a.tryWrite(1n));
+  assert(a.tryWrite(2n));
+  assert(b.tryWrite(3n));
+  const hook = a.subscribeWritable(() => {
+    assert.equal(p.version,1);
+    p.put('jobs',b);
+  });
+  p.put('jobs',a);
+  assert.deepEqual(await first.future,{...hit(0,1),key:'jobs',version:1});
+  assert.deepEqual(await second.future,{...hit(0,3),key:'jobs',version:2});
+  assert.equal(a.notificationFailure,null);
+  assert.equal(a.size,1);
+  assert.equal(p.pending,0);
+  hook.close();
+  empty(a,b);
 });

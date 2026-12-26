@@ -1,125 +1,546 @@
+import {normalizeSelectFailure} from './select-failure.mjs';
+import {ReadyPolicyState} from './ready-policy-state-v1.mjs';
+import {SelectableI64Future} from './selectable-i64-future.mjs';
+import {Mailbox} from './actor-adt-mailbox-v1.mjs';
+import {PolicyTimer} from './policy-timer-v1.mjs';
+import {SelectContinuationFence} from './select-continuation-fence.mjs';
 import {SelectArbiter} from './select-runtime.mjs';
 import {SelectableI64Channel} from './selectable-i64-channel.mjs';
 
+const engines = new WeakMap();
 const LIMIT = 256;
 const PENDING_LIMIT = 64;
 
-/**
- * Trusted, single-isolate host reference for immutable homogeneous i64 read
- * plans. Not a source compiler feature, not a cross-worker capability and
- * not a dynamic plan. Each invocation registers fresh subscriptions. FAIR
- * state belongs to this descriptor generation, not the invocation.
- */
+// Use the native private-field check before reading a possibly forged prototype.
+const channelSize = Object.getOwnPropertyDescriptor(SelectableI64Channel.prototype, 'size').get;
+function requireChannel(channel) {
+  channelSize.call(channel);
+  if (Object.getPrototypeOf(channel) !== SelectableI64Channel.prototype)
+    throw new TypeError('read plan requires a concrete i64 channel');
+}
+
+function requireKey(key) {
+  if (typeof key !== 'string' && !Number.isSafeInteger(key))
+    throw new TypeError('read plan key must be a string or safe integer');
+}
+
+/** Immutable host plan. Existing ordinal-only receipts are unchanged. */
 export class ReusableI64ReadPlan {
-  #channels;
-  #cursor = 0;
-  #pending = 0;
-  #maxPending;
+  #engine;
 
   constructor(channels, maxPending = PENDING_LIMIT) {
     if (!Array.isArray(channels) || channels.length < 1 || channels.length > LIMIT)
       throw new RangeError('read plan requires 1..256 channels');
-    if (!Number.isSafeInteger(maxPending) || maxPending < 1 || maxPending > PENDING_LIMIT)
-      throw new RangeError('read plan pending limit must be 1..64');
     const copy = [];
     for (let i = 0; i < channels.length; i++) {
       const d = Object.getOwnPropertyDescriptor(channels, String(i));
-      if (!d || !Object.hasOwn(d, 'value') || !(d.value instanceof SelectableI64Channel) ||
-          Object.getPrototypeOf(d.value) !== SelectableI64Channel.prototype)
+      if (!d || !Object.hasOwn(d, 'value'))
         throw new TypeError('read plan requires dense own concrete channel entries');
+      requireChannel(d.value);
       copy.push(d.value);
     }
-    this.#channels = Object.freeze(copy);
+    this.#engine = new ReadEngine(maxPending);
+    engines.set(this,this.#engine);
+    this.#engine.publish(copy.map(source => ({kind:'read',source})), null, 0);
+  }
+
+  get size() { return this.#engine.size; }
+  get pending() { return this.#engine.pending; }
+  get cleanupFailure() { return this.#engine.cleanupFailure; }
+  select() { return this.#engine.select(); }
+  trySelect() { return this.#engine.trySelect(); }
+}
+
+/**
+ * Single-isolate host plan. put adds or replaces in insertion order.
+ * select() pins an immutable snapshot. selectLive() follows edits and can
+ * wait across empty generations. Its original cancellation handle remains
+ * valid. A failed admission leaves all live and snapshot waits untouched.
+ */
+export class DynamicI64ReadPlan {
+  #engine;
+  #entries = new Map();
+  #version = 0;
+
+  constructor(maxPending = PENDING_LIMIT) {
+    this.#engine = new ReadEngine(maxPending);
+    engines.set(this,this.#engine);
+  }
+
+  get size() { return this.#entries.size; }
+  get version() { return this.#version; }
+  get pending() { return this.#engine.pending; }
+  get cleanupFailure() { return this.#engine.cleanupFailure; }
+  keys() { return Array.from(this.#entries.keys()); }
+  select() { return this.#engine.select(); }
+  trySelect() { return this.#engine.trySelect(); }
+
+  selectLive() { return this.#engine.select(true); }
+
+  put(key, source) {
+    requireChannel(source);
+    this.#put(key, {kind:'read',source});
+  }
+
+  // One arm and one policy history, regardless of constituent count.
+  putCombination(key, channels, mode, quorum, config = {}) {
+    if (!Array.isArray(channels) || channels.length < 2 || channels.length > 64)
+      throw new RangeError('combination requires 2..64 reads');
+    const sources = [];
+    for (let i=0; i<channels.length; i++) {
+      const d = Object.getOwnPropertyDescriptor(channels,i);
+      if (!d || !Object.hasOwn(d,'value')) throw new TypeError('dense channels required');
+      requireChannel(d.value);
+      if (sources.includes(d.value)) throw new TypeError('duplicate combination endpoint');
+      sources.push(d.value);
+    }
+    if (mode === 'all' && quorum === undefined) quorum = sources.length;
+    else if (mode === 'any' && quorum === undefined) quorum = 1;
+    else if (mode !== 'quorum' || !Number.isSafeInteger(quorum) || quorum<1 || quorum>sources.length)
+      throw new RangeError('invalid combination mode or quorum');
+    const params = {rate:0n,period:0n,limit:0n,burst:0n,cooldown:0n};
+    for (const k of Reflect.ownKeys(config)) {
+      const d = Object.getOwnPropertyDescriptor(config,k);
+      if (!Object.hasOwn(params,k) || !Object.hasOwn(d,'value')) throw new TypeError('invalid arm policy');
+      params[k] = d.value;
+    }
+    const policy = new ReadyPolicyState(params,256);
+    this.#put(key,{kind:'group',sources,quorum,mode,policy});
+  }
+
+  putMailbox(key, source) {
+    mailboxReaders.call(source);
+    if (Object.getPrototypeOf(source) !== Mailbox.prototype)
+      throw new TypeError('concrete DATA mailbox required');
+    this.#put(key, {kind:'mailbox',source});
+  }
+
+  putWrite(key, source, value) {
+    requireChannel(source);
+    if (typeof value !== 'bigint' || BigInt.asIntN(64,value) !== value)
+      throw new TypeError('write requires signed i64');
+    this.#put(key, {kind:'write',source,value});
+  }
+
+  // Includes I/O completion and cancellation signals represented by a
+  // runtime Future. Losing a race only detaches this observer.
+  putFuture(key, source) {
+    futureStatus.call(source);
+    if (Object.getPrototypeOf(source) !== SelectableI64Future.prototype)
+      throw new TypeError('concrete i64 future required');
+    this.#put(key, {kind:'future',source});
+  }
+
+  // Absolute monotonic milliseconds. Edits never extend a deadline.
+  putDeadline(key, deadline) {
+    if (typeof deadline !== 'bigint' || deadline < 0n || deadline >= 1n << 63n)
+      throw new RangeError('invalid deadline');
+    this.#put(key, {kind:'deadline',source:deadline});
+  }
+
+  #put(key, arm) {
+    requireKey(key);
+    if (this.#entries.size >= LIMIT && !this.#entries.has(key))
+      throw new RangeError('read plan exceeds 256 channels');
+    this.#publish(new Map(this.#entries).set(key, arm));
+  }
+
+  remove(key) {
+    requireKey(key);
+    if (!this.#entries.has(key)) return false;
+    const next = new Map(this.#entries);
+    next.delete(key);
+    this.#publish(next);
+    return true;
+  }
+
+  #publish(next) {
+    if (this.#version === Number.MAX_SAFE_INTEGER)
+      throw new RangeError('read plan version exhausted');
+    let total = 0;
+    for (const arm of next.values()) total += arm.sources?.length ?? 1;
+    if (total > LIMIT) throw new RangeError('read plan exceeds 256 physical endpoints');
+    const activate = this.#engine.publish([...next.values()], [...next.keys()], this.#version + 1);
+    this.#entries = next;
+    this.#version++;
+    // Channel notifications may synchronously trigger another edit.
+    activate();
+  }
+}
+
+const mailboxReaders = Object.getOwnPropertyDescriptor(Mailbox.prototype,'pendingReaders').get;
+const futureStatus = Object.getOwnPropertyDescriptor(SelectableI64Future.prototype,'status').get;
+const clock = () => BigInt(Math.floor(performance.now()));
+
+// The callback retains only this revocable binding. During reconfiguration
+// unchanged sources keep their physical waiter and FIFO position.
+function subscribe({kind,source}, version, index, probe) {
+  const binding = {owner:null};
+  const wake = () => binding.owner?.poll();
+  if (kind === 'deadline') {
+    const timer = new PolicyTimer({clock});
+    if (!probe && clock() < source)
+      timer.arm({generation:version,version,registration:index+1,deadline:source},
+        () => queueMicrotask(wake), error => binding.owner?.fail(error));
+    binding.sub = timer;
+  } else if (kind === 'mailbox') {
+    binding.cell = {};
+    binding.sub = source.subscribeReadable(wake);
+  } else if (kind === 'future') {
+    binding.cell = source.createResultCell();
+    binding.sub = source.subscribeReady(wake);
+  } else {
+    binding.notifications = source.createNotificationBatch();
+    binding.cell = kind === 'read' ? source.createReadCell() : source.createWriteCell();
+    binding.sub = kind === 'read' ? source.subscribeReadable(wake) : source.subscribeWritable(wake);
+  }
+  return binding;
+}
+
+function commit({kind,source,value}, {sub,cell,notifications}) {
+  switch (kind) {
+    case 'deadline':
+      return clock() >= source;
+    case 'mailbox':
+      cell.result = source.poll();
+      if (cell.result.kind === 'open_empty') return false;
+      sub.close();
+      return true;
+    case 'future': return source.tryCommit(sub,cell);
+    case 'write': return source.tryCommitWrite(sub,value,cell,notifications);
+    case 'read': return source.tryCommitRead(sub,cell,notifications);
+  }
+}
+
+function outcome(kind, cell) {
+  switch (kind) {
+    case 'deadline': return {kind:'timeout'};
+    case 'mailbox': return cell.result;
+    case 'write': return {kind:cell.closed ? 'closed' : 'written'};
+    case 'future':
+      if (cell.status === 'failed') return {kind:'failed',error:cell.error};
+      if (cell.status === 'cancelled') return {kind:'future_cancelled'};
+      return {kind:'value',value:cell.value};
+    case 'read': return cell.eof ? {kind:'eof'} : {kind:'value',value:cell.value};
+  }
+}
+
+// Closed, drained channels cannot contribute to any later quorum. An
+// exhausted group keeps its ordinal but must not reserve waiter capacity.
+function unavailable(arm,gate) {
+  if (gate.kind === 'exhausted') return true;
+  let possible = 0;
+  for (const source of arm.sources) {
+    if ((!source.closed || source.size) && ++possible >= arm.quorum) return false;
+  }
+  return true;
+}
+
+class ReadEngine {
+  cleanupFailure = null;
+  #generation = {arms:[],keys:[],version:0,cursor:0};
+  #live = new Set();
+  #pending = 0;
+  #maxPending;
+
+  constructor(maxPending) {
+    if (!Number.isSafeInteger(maxPending) || maxPending < 1 || maxPending > PENDING_LIMIT)
+      throw new RangeError('read plan pending limit must be 1..64');
     this.#maxPending = maxPending;
   }
 
-  get size() { return this.#channels.length; }
+  get size() { return this.#generation.arms.length; }
   get pending() { return this.#pending; }
 
-  /** Immediate non-consuming miss; no live registration escapes. */
-  trySelect() {
-    const invocation = this.#begin(null);
-    if (invocation.result === null) invocation.cancel();
-    return invocation.result;
-  }
-
-  /** Eagerly register; only awaiting the returned Promise suspends the caller.
-   * Cancel resolves a distinct host-only terminal receipt; producer untouched.
-   */
-  select() {
-    let resolve;
-    const future = new Promise(r => { resolve = r; });
-    const invocation = this.#begin(resolve);
-    return Object.freeze({future, cancel: invocation.cancel});
-  }
-
-  #begin(resolve) {
-    if (this.#pending >= this.#maxPending)
-      throw new RangeError('read plan pending capacity exhausted');
-    const channels = this.#channels;
-    const arbiter = new SelectArbiter(channels.length);
-    const slots = channels.map((channel, i) => ({
-      channel,
-      reg: arbiter.registerCase(i),
-      sub: null,
-      cell: channel.createReadCell(),
-      notifications: channel.createNotificationBatch()
-    }));
-    let initializing = true, settled = false, polling = false;
-    let result = null;
-    this.#pending++;
-
-    const finish = (receipt) => {
-      if (settled) throw new Error('read plan double settlement');
-      settled = true;
-      this.#pending--;
-      if (resolve !== null) resolve(receipt);
-    };
-    const cancel = () => {
-      if (settled || !arbiter.cancel()) return false;
-      finish(Object.freeze({kind:'cancelled'}));
-      return true;
-    };
-    const poll = () => {
-      if (initializing || settled || polling) return;
-      polling = true;
-      try {
-        // Take the cursor at arbitration, not at invocation creation.
-        const start = this.#cursor;
-        for (let offset = 0; offset < slots.length; offset++) {
-          const i = (start + offset) % slots.length;
-          const slot = slots[i];
-          const won = slot.reg.tryWin(() =>
-            slot.channel.tryCommitRead(slot.sub, slot.cell, slot.notifications));
-          if (!won) continue;
-          // Winner is irrevocable; loser subscriptions have been revoked.
-          // Update generation-local FAIR state before notifying other waiters.
-          this.#cursor = (i + 1) % slots.length;
-          result = Object.freeze(slot.cell.eof ? {kind:'eof', index:i} :
-            {kind:'value', index:i, value:slot.cell.value});
-          finish(result);
-          slot.notifications.dispatch();
-          return;
-        }
-      } finally {
-        polling = false;
-      }
-    };
+  publish(arms, keys, version) {
+    const generation = {arms,keys,version,cursor:this.#generation.cursor};
+    const staged = [];
     try {
-      // All subscriptions must be admitted before any case can consume.
-      // subscribeReadable may synchronously call poll while initializing.
-      for (const slot of slots) {
-        slot.sub = slot.channel.subscribeReadable(poll);
-        slot.reg.arm(() => slot.sub.close());
-      }
-      initializing = false;
-      poll();
+      for (const wait of this.#live) staged.push(this.#stage(wait,generation));
     } catch (error) {
-      // A partially admitted invocation must retire every admitted waiter
-      // without changing cursor or consuming a value.
-      if (!settled) cancel();
+      for (const stage of staged) stage.retire();
       throw error;
     }
-    return {get result(){return result;}, cancel};
+    this.#generation = generation;
+    for (const stage of staged) stage.install();
+    return () => { for (const stage of staged) stage.poll(); };
+  }
+
+  trySelect() {
+    const wait = this.#begin(false,null);
+    if (wait.result === null) { wait.cancel(); return null; }
+    return wait.result;
+  }
+
+  select(live = false) {
+    let resolve;
+    const future = new Promise(r => { resolve = r; });
+    const cancel = this.start(live,resolve);
+    return Object.freeze({future,cancel});
+  }
+
+  start(live, deliver) {
+    const handle = cancellationHandle();
+    const wait = this.#begin(live,receipt => {
+      handle.delegate = null;
+      deliver(receipt);
+    });
+    if (wait.result === null) handle.delegate = wait.cancel;
+    return handle.cancel;
+  }
+
+  #begin(live, deliver) {
+    if (this.#pending >= this.#maxPending)
+      throw new RangeError('read plan pending capacity exhausted');
+    if (!live && !this.size) throw new RangeError('cannot select from an empty read plan');
+    const wait = {current:null,result:null,probe:deliver===null};
+    wait.finish = receipt => {
+      wait.result = Object.freeze(receipt);
+      wait.current = null;
+      this.#live.delete(wait);
+      this.#pending--;
+      if (deliver) deliver(wait.result);
+    };
+    wait.cancel = () => {
+      if (!wait.current) return false;
+      wait.current.retire();
+      wait.finish({kind:'cancelled'});
+      return true;
+    };
+    const stage = this.#stage(wait,this.#generation);
+    this.#pending++;
+    if (live) this.#live.add(wait);
+    stage.install();
+    stage.poll();
+    return wait;
+  }
+
+  #stage(wait,generation) {
+    const {arms,keys,version} = generation;
+    const arbiter = new SelectArbiter(Math.max(1,arms.length));
+    let previous = wait.current;
+    const slots = [], physical = [];
+    const stage = {
+      slots,
+      retire: () => arbiter.cancel(),
+      fail(error) {
+        if (wait.current !== stage) return;
+        stage.retire();
+        wait.finish({kind:'failed',version,error:normalizeSelectFailure(error)});
+      },
+      install() {
+        for (const entry of physical) entry.binding.owner = stage;
+        wait.current = stage;
+        previous?.retire();
+        previous = null;
+        available.clear();
+      },
+      poll() {
+        if (wait.current !== stage) return;
+        let exhausted = 0;
+        const now = clock();
+        // Check every group before committing a sibling. A bad deadline
+        // cannot masquerade as an ordinary miss or spend a FAIR turn.
+        for (const slot of slots) {
+          if (slot.arm.kind !== 'group') continue;
+          if (!slot.disabled) {
+            const gate = slot.arm.policy.next_eligible(now);
+            if (gate.kind === 'invalid' || gate.kind === 'out_of_range') {
+              stage.fail(new RangeError('policy deadline '+gate.kind));
+              return;
+            }
+            slot.gate = gate;
+            if (unavailable(slot.arm,gate)) {
+              slot.disabled = true;
+              slot.retire();
+            }
+            // Late admission (another invocation used the shared credit)
+            // is fallible and must finish before any commit callback.
+            if (!slot.disabled && gate.kind === 'future' && !slot.timer.pending) {
+              try { schedule(slot.timer,slot.index,gate.tick); }
+              catch (error) { stage.fail(error); return; }
+            }
+          }
+          if (slot.disabled) exhausted++;
+        }
+        for (let n=0; n<slots.length; n++) {
+          const index = (generation.cursor+n) % slots.length;
+          const slot = slots[index];
+          if (slot.disabled) continue;
+          const {reg,arm,parts} = slot;
+          const binding = parts[0];
+          let group;
+          if (!reg.tryWin(() => {
+            if (arm.kind !== 'group') return commit(arm,binding);
+            if (slot.gate.kind === 'future') return false;
+            group = SelectableI64Channel.tryReadCombinationDeferred(arm.sources,arm.quorum);
+            if (group.kind === 'exhausted') exhausted++;
+            if (group.kind !== 'value') return false;
+            // Same trusted turn and tick. No callback can intervene.
+            if (!arm.policy.try_commit(now,true)) throw Error('policy commit invariant');
+            return true;
+          })) continue;
+          slot.retire();
+          generation.cursor = (index+1) % slots.length;
+          const receipt = group ? {kind:'combination',mode:arm.mode,values:group.values,index}
+            : {...outcome(arm.kind,binding.cell),index};
+          if (keys !== null) Object.assign(receipt,{key:keys[index],version});
+          wait.finish(receipt);
+          if (group) group.publish();
+          else binding.notifications?.dispatch();
+          return;
+        }
+        if (slots.length && exhausted === slots.length) {
+          stage.retire();
+          wait.finish({kind:'exhausted',version});
+        }
+      },
+      physical
+    };
+    // Borrow unchanged physical subscriptions across regrouping. New
+    // subscriptions stay inert until every live invocation has staged.
+    const available = new Set(previous?.physical.filter(x => x.binding.owner === previous));
+    function schedule(timer,index,deadline) {
+      if (!wait.probe) timer.arm({generation:version,version,registration:index+1,deadline},
+        () => queueMicrotask(stage.poll),stage.fail);
+    }
+    // Cleanup errors are observable but cannot strand siblings or erase
+    // an irrevocable winner (e.g. a failing host clearTimeout).
+    const release = ticket => {
+      try { ticket.close(); }
+      catch (error) { this.cleanupFailure ??= normalizeSelectFailure(error); }
+    };
+    function acquire(kind,source,index) {
+      let binding;
+      for (const old of available) {
+        if (old.kind === kind && old.source === source) {
+          binding = old.binding;
+          available.delete(old);
+          break;
+        }
+      }
+      binding ??= subscribe({kind,source},version,index,wait.probe);
+      physical.push({kind,source,binding});
+      return binding;
+    }
+    try {
+      for (const [index,arm] of arms.entries()) {
+        const reg = arbiter.registerCase(index);
+        const parts = [];
+        const timer = arm.kind === 'group' ? new PolicyTimer({clock}) : null;
+        const retire = () => {
+          for (const binding of parts) {
+            if (binding.owner !== null && binding.owner !== stage) continue;
+            binding.owner = null;
+            release(binding.sub);
+          }
+          if (timer) release(timer);
+        };
+        // Arm cleanup first so partial admission of a group is reversible.
+        reg.arm(retire);
+        let disabled = false;
+        if (arm.kind === 'group') {
+          const gate = arm.policy.next_eligible(clock());
+          disabled = gate.kind === 'exhausted' ||
+            ((gate.kind === 'ready' || gate.kind === 'future') && unavailable(arm,gate));
+          if (!disabled && gate.kind==='future') schedule(timer,index,gate.tick);
+          if (!disabled) for (const source of arm.sources) parts.push(acquire('read',source,index));
+        } else parts.push(acquire(arm.kind,arm.source,index));
+        slots.push({index,arm,parts,reg,timer,retire,disabled});
+      }
+    } catch (error) {
+      stage.retire();
+      throw error;
+    }
+    return stage;
+  }
+}
+
+function cancellationHandle() {
+  const handle = {delegate: null, cancel: () => handle.delegate?.() ?? false};
+  return handle;
+}
+
+// Trusted actor lane. Reserve a continuation before consuming any input.
+// Producers enqueue only. The owning scheduler invokes runOne on its turn.
+export class SelectLane {
+  #fence;
+  #waiting = new Set();
+  #ready = [];
+
+  #wake;
+  #scheduled = false;
+
+  constructor(maxTickets = PENDING_LIMIT, wake = null) {
+    if (wake !== null && typeof wake !== 'function') throw new TypeError('scheduler wake required');
+    this.#wake = wake;
+    this.#fence = new SelectContinuationFence({maxTickets});
+  }
+
+  get ready() { return this.#ready.length; }
+  get pending() { return this.#waiting.size; }
+  get retired() { return this.#fence.retirementReady; }
+
+  park(plan, resume, live = false) {
+    const engine = engines.get(plan);
+    if (!engine || typeof resume !== 'function' || typeof live !== 'boolean' ||
+        (live && !(plan instanceof DynamicI64ReadPlan)))
+      throw new TypeError('expected a plan, continuation and valid wait mode');
+    const ticket = this.#fence.register();
+    const item = {ticket,resume};
+    this.#waiting.add(item);
+    try {
+      const cancel = engine.start(live, receipt => {
+        this.#waiting.delete(item);
+        if (ticket.active) {
+          this.#ready.push({ticket,resume,receipt});
+          this.#schedule();
+        }
+      });
+      if (this.#waiting.has(item)) item.cancel = cancel;
+      return cancel;
+    } catch (error) {
+      this.#waiting.delete(item);
+      ticket.close();
+      throw error;
+    }
+  }
+
+  // At most one advisory wake is outstanding. A busy actor is signalled
+  // after its lease exits, even if that turn throws.
+  #schedule() {
+    if (!this.#wake || this.#scheduled || this.#fence.executing || !this.ready) return;
+    this.#scheduled = true;
+    queueMicrotask(() => {
+      this.#scheduled = false;
+      if (this.ready && !this.#fence.executing) this.#wake();
+    });
+  }
+
+  async runOne() {
+    if (this.#fence.executing || !this.ready) return false;
+    const {ticket,resume,receipt} = this.#ready.shift();
+    try {
+      return await this.#fence.tryInvoke(ticket, () => resume(receipt));
+    } finally {
+      this.#schedule();
+    }
+  }
+
+  #discard() {
+    this.#ready.length = 0;
+    for (const item of this.#waiting) item.cancel();
+  }
+
+  restart() {
+    if (!this.#fence.advance(this.#fence.generation)) return false;
+    this.#discard();
+    return true;
+  }
+
+  close() {
+    if (!this.#fence.close()) return false;
+    this.#discard();
+    return true;
   }
 }

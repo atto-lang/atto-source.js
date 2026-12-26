@@ -1,0 +1,212 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,writeFile,readFile,rm,stat} from 'node:fs/promises';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {spawnSync} from 'node:child_process';
+import {compileLiveSelectV1} from '../src/live-select-compiler-v1.mjs';
+
+const flag='--live-select-v1';
+const base='pub susp fnc main(): int { const mut SelectPlan<int> p = SelectPlan.new<int>(); ';
+const channel='val Channel<int> ch = Channel.new<int>(1); ';
+const pending='const Future<Selection<int>> f = select live from p; ';
+const done='const Selection<int> r = await f; return r.value; }';
+const run=(...args)=>spawnSync(process.execPath,['bin/oreslang-jsc.mjs',...args],
+  {encoding:'utf8',timeout:10000});
+async function guest(source,check) {
+  const dir=await mkdtemp(join(process.cwd(),'.live-select-'));
+  try {
+    const input=join(dir,'input.atto'), output=join(dir,'guest.mjs');
+    await writeFile(input,source);
+    const r=run(flag,input,'--out='+output);
+    assert.equal(r.status,0,r.stderr);
+    const {main}=await import(pathToFileURL(output));
+    await check(main);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+}
+
+test('CLI emits distinguishable eager snapshot and live waits with versioned results',async()=>{
+  const path='tests/fixtures/select-source-v2/live-replace.atto';
+  assert.equal(run(flag,'--check',path).stdout,'OK\n');
+  assert.notEqual(run('--check',path).status,0);
+  assert.notEqual(run('--counted-ready-v1','--check',path).status,0);
+  await guest(await readFile(path,'utf8'),async main=>{
+    assert.deepEqual(await Promise.all([main(),main()]),[42n,42n]);
+  });
+});
+
+test('initially empty wait, zero payload and direct await',async()=>{
+  await guest(base+channel+pending+'p.put(2,ch); writech ch, 0; await f; '+
+    'writech ch, 42; const Selection<int> r = await select live from p; return r.value + r.index; }',
+    async main=>assert.equal(await main(),42n));
+});
+
+test('timer wakes suspended root and a pinned deadline survives removal',{timeout:5000},async()=>{
+  await guest(base+'p.put_after(42,20); const Future<Selection<int>> f = select from p; '+
+    'p.remove(42); const Selection<int> r = await f; return r.key; }',
+    async main=>assert.equal(await main(),42n));
+  await guest(base+pending+'p.put_after(1,0); '+done,
+    async main=>assert.rejects(main(),/E_SELECTION_NO_VALUE/));
+});
+
+test('no producer is diagnosed and exceptional exit cancels a pending timer',async()=>{
+  await guest(base+pending+done,async main=>assert.rejects(main(),/NO_PRODUCER/));
+  const source=base+pending+'p.put_after(1,60000); const int overflow = 9223372036854775807 + 1; '+done;
+  await guest(source,async main=>{
+    const timers=()=>process.getActiveResourcesInfo().filter(x=>x==='Timeout').length;
+    const before=timers();
+    await assert.rejects(main(),/OVERFLOW/);
+    assert.equal(timers(),before);
+  });
+});
+
+test('closed profile rejects stale syntax, spoofed tokens, bad types and Future escape',async()=>{
+  for (const src of [
+    base+pending+'return 1; }', base+pending+'await f; '+done,
+    base+pending.replace('select live','nb select')+done,
+    base+pending.replace('live','"live"')+done,
+    base+pending.replace('live','live live')+done,
+    base+pending+'p.put(1,f); '+done,
+    base+pending+'p.remove(9007199254740992); '+done,
+    base+pending+'p.put_after(1,-1); '+done,
+    base+pending+done.replace('r.value','r.constructor'),
+    base+pending+done.replace('await f','f'),
+    base+pending+done+'return 5;'
+  ]) assert.throws(()=>compileLiveSelectV1(src));
+  const dir=await mkdtemp(join(process.cwd(),'.bad-live-'));
+  try {
+    const input=join(dir,'bad.atto'),output=join(dir,'bad.mjs');
+    await writeFile(input,base+pending+'return 3; }');
+    const r=run(flag,input,'--out='+output);
+    assert.match(r.stderr,/unconsumed selection Future/);
+    assert.notEqual(r.status,0);
+    await assert.rejects(stat(output),{code:'ENOENT'});
+  } finally {await rm(dir,{recursive:true,force:true});}
+});
+
+import {DynamicI64ReadPlan} from '../src/reusable-i64-read-plan.mjs';
+import {SelectableI64Channel} from '../src/selectable-i64-channel.mjs';
+
+test('live wait agrees with a single-key model through every five-action history',async()=>{
+  // replace with A/B, remove, send A/B, cancel, failed admission.
+  const blocked = new SelectableI64Channel(1,{maxWaiters:1});
+  const held = blocked.subscribeReadable(()=>{});
+  for (let history=0;history<7**5;history++) {
+    const p = new DynamicI64ReadPlan(1);
+    const ch = [0,1].map(()=>new SelectableI64Channel(1,{maxWaiters:1}));
+    const w = p.selectLive(), queues=[null,null];
+    let version=0, key=null, result=null, code=history;
+    for (let step=0;step<5;step++) {
+      const op=code%7;
+      code=Math.floor(code/7);
+      if (op<2) {
+        p.put(42,ch[op]);
+        key=op;
+        version++;
+      } else if (op===2) {
+        assert.equal(p.remove(42),key!==null);
+        if(key!==null) version++;
+        key=null;
+      } else if (op<5) {
+        const k=op-3, value=BigInt(step-2);
+        assert.equal(ch[k].tryWrite(value),queues[k]===null);
+        if(queues[k]===null) queues[k]=value;
+      } else if (op===5) {
+        assert.equal(w.cancel(),result===null);
+        result??={kind:'cancelled'};
+      } else if (result===null) {
+        assert.throws(()=>p.put(42,blocked),/capacity/);
+      } else {
+        assert.equal(w.cancel(),false);
+      }
+      if (!result && key!==null && queues[key]!==null) {
+        result={kind:'value',index:0,key:42,version,value:queues[key]};
+        queues[key]=null;
+      }
+      assert.equal(p.version,version);
+      assert.equal(p.pending,Number(result===null));
+      for (const k of [0,1]) {
+        assert.equal(ch[k].size,Number(queues[k]!==null));
+        assert.equal(ch[k].pendingReaders,Number(!result&&key===k));
+      }
+    }
+    if (!result) { assert(w.cancel()); result={kind:'cancelled'}; }
+    assert.deepEqual(await w.future,result);
+    assert.equal(ch[0].pendingReaders+ch[1].pendingReaders,0);
+  }
+  assert(held.close());
+});
+
+const inputs = ['a','b','c'].map(c=>'val Channel<int> '+c+' = Channel.new<int>(1); ').join('');
+test('CLI contextual case, when, upon and atomic ALL use only the winning projection',async()=>{
+  const selection='const Future<int> f = select<int> { '+
+    'when<all>(a >> val x,b >> val y) -> x + y; '+
+    'case c >> val stop -> stop; upon b >> val z -> z + 1; }; ';
+  for (const writes of ['writech a,2; writech b,40;', 'writech c,42;', 'writech b,41;']) {
+    await guest(base+inputs+selection+writes+' const int n = await f; return n; }',
+      async main=>assert.equal(await main(),42n));
+  }
+});
+test('CLI live quorum reports source ordinals, losing channel remains available',async()=>{
+  await guest(base+inputs+pending+
+    'writech a,20; writech b,30; writech c,21; p.add_quorum(7,2,a,c,b); '+
+    'const Selection<int> r = await f; p.remove(7); p.add_any(8,a,b,c); '+
+    'const Selection<int> s = await select from p; '+
+    'return r.value_at(0) + r.value_at(1) + s.ordinal_at(0); }',async main=>assert.equal(await main(),42n));
+});
+test('CLI rejects aliases, impossible quotas and reads from maybe-unselected bindings',()=>{
+  for(const statement of [
+    'p.add_all(1,a,a);','p.add_quorum(1,3,a,b);',
+    'await select<int> { when<any>(a >> val x,b >> val y) -> x; };',
+    'await select<int> { upon<quorum=2>(a >> val x,b >> val y,c >> val z) -> z; };',
+    'await select<int> { case<all>(a >> val x,a >> val y) -> x; };'
+  ]) assert.throws(()=>compileLiveSelectV1(base+inputs+statement+pending+done),/duplicate endpoint|invalid combination|expected available/);
+});
+
+test('compiler tracks the physical plan size through edits and rejects empty snapshots',()=>{
+  const prefix=base+inputs;
+  const end='const Selection<int> r = await select from p; return r.key; }';
+  const full=Array.from({length:85},(_,i)=>'p.add_all('+i+',a,b,c);').join(' ');
+  assert.throws(()=>compileLiveSelectV1(prefix+'p.put(1,a); p.remove(1); '+end),/empty snapshot/);
+  assert.throws(()=>compileLiveSelectV1(prefix+full+'p.add_any(85,a,b); '+end),/256 physical/);
+  assert.doesNotThrow(()=>compileLiveSelectV1(prefix+full+'p.put(0,a); p.add_any(85,a,b); '+end));
+  assert.doesNotThrow(()=>compileLiveSelectV1(prefix+full+'p.remove(0); p.add_all(85,a,b,c); '+end));
+});
+
+import {compileLiveSelectUnit} from '../src/live-select-compiler-v1.mjs';
+const mixedPrefix=base+'val Channel<int> amount = Channel.new<int>(1); '+
+  'val Channel<bool> approved = Channel.new<bool>(1); ';
+const mixedArm='when<all>(approved >> val ok, amount >> val n) -> { if ok then return n + 1; fi return n - 1; };';
+const mixed=mixedPrefix+'const Future<int> f = select<int> { '+mixedArm+' }; '+
+  'writech amount, 43; writech approved, false; const int answer = await f; return answer; }';
+
+test('typed receive lowering retains lexical slot order and checked payload decoders',async()=>{
+  const {sites}=compileLiveSelectUnit(mixed);
+  assert.deepEqual(sites,[[{
+    hir:{introducer:'when',mode:'all',required:2,shape:'product',inputs:[
+      {slot:2,ordinal:0,payload:'bool',transfer:'copy'},
+      {slot:1,ordinal:1,payload:'int',transfer:'copy'}
+    ]},
+    mir:{op:'select_receive',sources:[2,1],take:2,mode:'all',decode:['bool01','i64']}
+  }]]);
+  await guest(mixed,async main=>assert.equal(await main(),42n));
+  await guest(mixed.replace('43','41').replace('false','true').replace('when<all>','case<quorum=2>'),
+    async main=>assert.equal(await main(),42n));
+});
+
+test('partial selection exposes no unproven payload and retains the losing value',async()=>{
+  const source=mixedPrefix+'writech amount,41; writech approved,false; '+
+    'const int count = await select<int> { when<any>(approved >> val ok,amount >> val n) -> 1; }; '+
+    'const int rest = await select<int> { case amount >> val n -> n; }; return count + rest; }';
+  const arm=compileLiveSelectUnit(source).sites[0][0];
+  assert.equal(arm.hir.shape,'alternatives');
+  assert.equal(arm.mir.take,1);
+  await guest(source,async main=>assert.equal(await main(),42n));
+  for(const src of [
+    mixed.replace('when<all>','when<any>'),mixed.replace('when<all>','when<quorum=1>'),
+    mixed.replace('if ok','if n'),mixed.replace('n + 1','ok + 1'),
+    mixed.replace('false','0'),mixed.replace('43','true'),
+    mixed.replace('new<bool>','new<int>'),mixed.replace('return answer','return n'),
+    mixed.replace('const Future','p.put(1,approved); const Future')
+  ]) assert.throws(()=>compileLiveSelectV1(src),/E_LIVE_SELECT_PROFILE/);
+});
