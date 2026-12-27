@@ -771,6 +771,27 @@ class Parser {
     const t=this.tokens,i=this.i;
     if(t[i].kind==='id'&&!['new','true','false','copy!','copy!!'].includes(t[i].value)){
       const scoped=t[i+1]?.value==='::';
+      // ::ref forms a reference. Require a contiguous path and a complete
+      // expression so it cannot swallow operands or a trailing invocation.
+      const method=t[i+1]?.value==='.'&&t[i+2]?.kind==='id';
+      const sep=method?i+3:i+1;
+      if(t[sep]?.value==='::'&&t[sep+1]?.value==='ref'){
+        for(let j=i;j<=sep;j++){
+          if(t[j].line!==t[j+1].line||t[j].col+t[j].value.length!==t[j+1].col)
+            fail('E_CALLABLE_REF: expected contiguous reference',t[j]);
+        }
+        if(![';',')'].includes(t[sep+2]?.value)||['pkg','imports'].includes(t[i].value))
+          fail('E_CALLABLE_REF: expected a local callable reference',t[i]);
+        const root={kind:'variable',name:this.name()};
+        if(method){
+          this.expect('.');
+          const name=this.name();
+          this.i+=2;
+          return {kind:'methodRef',receiver:root,name};
+        }
+        this.i+=2;
+        return {kind:'functionRef',target:root};
+      }
       const direct=this.invocationAt(i+1);
       const member=!direct&&['.','::'].includes(t[i+1]?.value)&&t[i+2]?.kind==='id';
       const virtual=member&&['compose','and_then','partial','curry','call','arity'].includes(t[i+2].value);
@@ -1855,6 +1876,7 @@ class Parser {
         if(total>MAX_TOKENS)fail('expanded conditional IR node budget exceeded');
       }
       switch(expr.kind){
+        case 'functionRef':add(expr.target);break;
         case 'methodRef':add(expr.receiver);break;
         case 'invokePlan':case 'transform':add(expr.target);for(const arg of expr.args)add(arg.expr);break;
         case 'partialHole':case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'caughtTypeTest':case 'stageArg':break;
@@ -3574,7 +3596,7 @@ function resolveProgram(parsed, indexLocals) {
   }
   function resolve(expr,owner,depth=0,bindings=[]) {
     if(++nodeCount>MAX_TOKENS || depth>MAX_DEPTH) fail('IR node/depth budget exceeded');
-    if(['methodRef','transform','invokePlan'].includes(expr.kind))
+    if(['functionRef','methodRef','transform','invokePlan'].includes(expr.kind))
       fail('E_STATIC_CALLABLE: callable must be consumed in a supported local chain');
     if(expr.virtualPath&&expr.name==='arity'&&expr.qualifier!==null){
       const name=expr.qualifier;

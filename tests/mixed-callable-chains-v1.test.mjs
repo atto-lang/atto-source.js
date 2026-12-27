@@ -186,3 +186,12 @@ test('scoped calls on fresh and locally bound receivers share zero-argument rule
     assert.throws(()=>compile(src(prefix+'return '+receiver+'.blank::call();')),/E_INVOKE_ZERO/);
   }
 });
+
+test('explicit references preserve fieldless method resolution and stage order',async()=>{
+  await equivalent(local+'const f=o.reflect::ref;const g=inc::ref;const h=f::and_then g;return h(x);','inc(new Ops().reflect(x))');
+  await equivalent(local+'const f=o.diff::ref;const g=f::partial $,5;return g(x);','new Ops().diff(x,5)');
+  for(const ref of ['o.hidden','o.alt','o.flag','missing.dec','o.missing','o.dec ::ref','inc ::ref','inc:: ref']){
+    const path=ref.includes('::')?ref:ref+'::ref';
+    assert.throws(()=>compile(src(local+'const f='+path+';return f(x);')),e=>e.name==='ProgramCompileError');
+  }
+});

@@ -22,7 +22,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     let start=first;
     while(start?.kind==='local'){
       const op=start.init;
-      if(['newClass','methodRef','transform','invokePlan'].includes(op.kind)||
+      if(['newClass','functionRef','methodRef','transform','invokePlan'].includes(op.kind)||
         (operation(op)&&roots.has(op.qualifier)&&!occupied.has(op.qualifier)&&
           !owner.params.includes(op.qualifier)))break;
       start=start.body;
@@ -63,6 +63,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     }
     function target(e,d=0){
       if(d>64)reject('chain limit');
+      if(e.kind==='functionRef')return target(e.target,d+1);
       if(e.kind==='methodRef')return method(e);
       if(e.kind==='variable'){
         if(plans.has(e.name))return plans.get(e.name);
@@ -129,7 +130,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       else{
         const prior=execution(init);
         if(prior?.curry)plans.set(node.name,advance(prior,init.args));
-        else if(init.kind==='methodRef'||init.kind==='transform'||
+        else if(init.kind==='functionRef'||init.kind==='methodRef'||init.kind==='transform'||
           (operation(init)&&!instances.has(init.qualifier))||
           (init.kind==='variable'&&(plans.has(init.name)||roots.has(init.name))))
           plans.set(node.name,target(init));
@@ -147,6 +148,10 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
         return {...e,left:expand(e.left,depth+1),right:expand(e.right,depth+1)};
       if(e.kind==='neg'||e.kind==='scalarCopy')return {...e,inner:expand(e.inner,depth+1)};
       if(e.kind==='int'||(e.kind==='variable'&&values.has(e.name)))return e;
+      if(e.virtualPath&&e.name==='arity'&&plans.has(e.qualifier)&&!e.args.length){
+        const p=plans.get(e.qualifier);
+        return {kind:'int',value:String(p.curry?1:p.arity)};
+      }
       const plan=execution(e);
       if(!plan){
         if((e.kind==='call'&&e.qualifier===null&&roots.has(e.name)&&!used.has(e.name))||
