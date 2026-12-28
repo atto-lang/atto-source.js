@@ -11,8 +11,11 @@ test('shared scalar callable registry',async()=>{
   const refs=readFileSync(new URL('./callable-v1/refs.tsv',import.meta.url),'utf8');
   assert.equal(createHash('sha256').update(refs).digest('hex'),
     'c8e6d8a445d65283cf2b8aa624d9ca48863bd436334e2e995bb359f30a574ca6');
+  const intrinsic=readFileSync(new URL('./callable-v1/intrinsics.tsv',import.meta.url),'utf8');
+  assert.equal(createHash('sha256').update(intrinsic).digest('hex'),
+    '97eab069e189c7f576e970e04195866b47ebc1c89e5987bc513759e7b511bbfc');
   const seen=new Set();
-  for(const row of (data+refs).trimEnd().split('\n')){
+  for(const row of (data+refs+intrinsic).trimEnd().split('\n')){
     const [id,value,s]=row.split('\t');
     assert(!seen.has(id));seen.add(id);
     if(value==='reject')assert.throws(()=>compile(s),e=>e.name==='ProgramCompileError',id);
@@ -21,7 +24,7 @@ test('shared scalar callable registry',async()=>{
       assert.equal(m.main(),BigInt(value),id);
     }
   }
-  assert.equal(seen.size,129);
+  assert.equal(seen.size,160);
 });
 
 test('nominal and dotted zero calls stay independent of scoped metadata',async()=>{

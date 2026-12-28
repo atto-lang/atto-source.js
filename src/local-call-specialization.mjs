@@ -22,12 +22,12 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     let start=first;
     while(start?.kind==='local'){
       const op=start.init;
-      if(['newClass','functionRef','methodRef','transform','invokePlan'].includes(op.kind)||
+      if(['newClass','planArity','functionRef','methodRef','transform','invokePlan'].includes(op.kind)||
         (operation(op)&&roots.has(op.qualifier)&&!occupied.has(op.qualifier)&&
           !owner.params.includes(op.qualifier)))break;
       start=start.body;
     }
-    if(!start||!['local','invokePlan'].includes(start.kind))continue;
+    if(!start||!['local','invokePlan','planArity'].includes(start.kind))continue;
     if(!scalar(owner))reject('requires a unique fixed int signature');
     const values=new Set(owner.params),used=new Set(owner.params),plans=new Map(),instances=new Map();
     function binding(n){
@@ -148,8 +148,8 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
         return {...e,left:expand(e.left,depth+1),right:expand(e.right,depth+1)};
       if(e.kind==='neg'||e.kind==='scalarCopy')return {...e,inner:expand(e.inner,depth+1)};
       if(e.kind==='int'||(e.kind==='variable'&&values.has(e.name)))return e;
-      if(e.virtualPath&&e.name==='arity'&&plans.has(e.qualifier)&&!e.args.length){
-        const p=plans.get(e.qualifier);
+      if(e.kind==='planArity'||(e.virtualPath&&e.name==='arity'&&plans.has(e.qualifier)&&!e.args.length)){
+        const p=e.kind==='planArity'?target(e.target):plans.get(e.qualifier);
         return {kind:'int',value:String(p.curry?1:p.arity)};
       }
       const plan=execution(e);

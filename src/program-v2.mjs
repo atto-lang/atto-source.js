@@ -754,6 +754,10 @@ class Parser {
       if(this.peek().value===')')fail('E_INVOKE_ZERO: empty virtual call requires !',member);
       return this.argumentsAfterOpen(null,slots);
     }
+    // A terminal call cannot acquire another invocation marker. A separate
+    // :: token followed by a comma is still a legal whole partial slot.
+    if(member.value==='call'&&this.invocationAt(this.i))
+      fail('E_VIRTUAL_CHAIN: invocation marker must be terminal',next);
     if(this.invocationAt(this.i))return this.explicitArgs(slots);
     if(next.value==='!'&&next.line===member.line&&next.col===member.col+member.value.length){
       this.i++;
@@ -776,6 +780,7 @@ class Parser {
       const method=t[i+1]?.value==='.'&&t[i+2]?.kind==='id';
       const sep=method?i+3:i+1;
       if(t[sep]?.value==='::'&&t[sep+1]?.value==='ref'){
+        if(t[sep+2]?.value==='::'&&t[sep+3]?.value==='ref')fail('E_VIRTUAL_REFERENCE: cannot reference an intrinsic',t[sep+3]);
         for(let j=i;j<=sep;j++){
           if(t[j].line!==t[j+1].line||t[j].col+t[j].value.length!==t[j+1].col)
             fail('E_CALLABLE_REF: expected contiguous reference',t[j]);
@@ -797,7 +802,14 @@ class Parser {
       const virtual=member&&['compose','and_then','partial','curry','call','arity'].includes(t[i+2].value);
       // Only consume an explicit virtual path. Never claim a qualified
       // package/import path or manufacture a hole from a path separator.
-      const chain=virtual&&t[i+3]?.value==='::'&&['call','curry'].includes(t[i+4]?.value);
+      const suffix=t[i+3]?.value==='::'&&t[i+4]?.kind==='id'?t[i+4].value:null;
+      if(scoped&&suffix&&(virtual||['arity','signature','ref','do'].includes(t[i+2].value))&&
+         !['pkg','imports'].includes(t[i].value)){
+        if(suffix==='ref')fail('E_VIRTUAL_REFERENCE: cannot reference an intrinsic',t[i+4]);
+        if(['call','do','ref'].includes(t[i+2].value)||!['call','do'].includes(suffix))
+          fail('E_VIRTUAL_CHAIN: complete the operation before another selection',t[i+4]);
+      }
+      const chain=virtual&&suffix==='call';
       const explicit=member&&this.invocationAt(i+3);
       if(direct||explicit||chain||(scoped&&virtual)){
         const first=this.name(),qualifier=member?first:null;
@@ -811,8 +823,7 @@ class Parser {
         let args;
         if(chain){
           this.i++;
-          const operation=this.name();
-          if(operation==='curry')fail('E_VIRTUAL_CURRY: curry requires at least two inputs on the selected operation',t[i+4]);
+          this.name();
           // ::call invokes the selected operation, never its future result.
         }
         const slots=member&&['partial','curry'].includes(name)&&name;
@@ -1876,7 +1887,7 @@ class Parser {
         if(total>MAX_TOKENS)fail('expanded conditional IR node budget exceeded');
       }
       switch(expr.kind){
-        case 'functionRef':add(expr.target);break;
+        case 'planArity':case 'functionRef':add(expr.target);break;
         case 'methodRef':add(expr.receiver);break;
         case 'invokePlan':case 'transform':add(expr.target);for(const arg of expr.args)add(arg.expr);break;
         case 'partialHole':case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'caughtTypeTest':case 'stageArg':break;
@@ -2653,7 +2664,22 @@ class Parser {
     }
     if(this.eat('+')) return this.expression(30);
     if(this.eat('(')) {
-      const e=this.bareRootExpression();this.expect(')'); return e;
+      const e=this.bareRootExpression();this.expect(')');
+      // Grouping finishes the transformation before the next selection.
+      const suffix=this.tokens[this.i+1];
+      if(this.peek().value==='::'&&['ref','arity'].includes(suffix?.value)&&
+         (e.kind==='transform'||(e.kind==='call'&&e.virtualPath&&
+            ['partial','curry','compose','and_then'].includes(e.name)))){
+        const close=this.tokens[this.i-1],sep=this.peek();
+        if(close.line!==sep.line||sep.line!==suffix.line||close.col+1!==sep.col||sep.col+2!==suffix.col)
+          fail('E_VIRTUAL_PATH: expected contiguous selection',sep);
+        this.i+=2;
+        if(suffix.value==='ref')return {kind:'functionRef',target:e};
+        const args=this.virtualArgs(false,false);
+        if(args.length)fail('E_VIRTUAL_ARITY: expected zero operands',suffix);
+        return {kind:'planArity',target:e};
+      }
+      return e;
     }
     if(this.eat('switch')) return this.typedSwitchExpression();
     if(this.eat('match')) return this.matchExpression();
@@ -3596,7 +3622,7 @@ function resolveProgram(parsed, indexLocals) {
   }
   function resolve(expr,owner,depth=0,bindings=[]) {
     if(++nodeCount>MAX_TOKENS || depth>MAX_DEPTH) fail('IR node/depth budget exceeded');
-    if(['functionRef','methodRef','transform','invokePlan'].includes(expr.kind))
+    if(['planArity','functionRef','methodRef','transform','invokePlan'].includes(expr.kind))
       fail('E_STATIC_CALLABLE: callable must be consumed in a supported local chain');
     if(expr.virtualPath&&expr.name==='arity'&&expr.qualifier!==null){
       const name=expr.qualifier;

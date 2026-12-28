@@ -92,7 +92,7 @@ const transform=(path,arg=' double_value')=>unary+
 for(const [name,order,value] of [['compose','increment(double_value(n))',11n],
   ['and_then','double_value(increment(n))',12n]]){
   for(const [suffix,arg] of [['.do'],['.do!'],['::do'],['::do!'],['::call'],
-    ['::call','(double_value)'],['::call::do!']]){
+    ['::call','(double_value)']]){
     for(const prefix of ['.','::']){
       const path=prefix+name+suffix;
       test('ordered '+path+(arg??' double_value'),async()=>{
@@ -113,7 +113,7 @@ test('zero argument calls require bang, conventional parentheses unchanged',asyn
     assert.equal(await run(program('return get'+m+';')),19n);
 });
 test('reject virtual curry of a unary operation, keep function curry',async()=>{
-  assert.throws(()=>compile(transform('::compose::curry','')),/E_VIRTUAL_CURRY/);
+  assert.throws(()=>compile(transform('::compose::curry','')),/E_VIRTUAL_CHAIN/);
   assert.equal(await run(program('const f=sub::curry::do!;const g=f::do 19;return g::do! 5;')),14n);
 });
 test('virtual partial slots are distinct from path and declaration separators',async()=>{
@@ -213,4 +213,27 @@ test('exported functions keep the same JS ABI with virtual calls',async()=>{
   assert.equal(exports.main(19n),24n);
   assert.equal(exports.add.call(null,19n,5n),24n);
   assert.equal(Object.getOwnPropertyDescriptor(exports.add,'partial'),undefined);
+});
+
+for(const prefix of ['.','::'])for(const op of ['compose','and_then']){
+  test('only one terminal invocation marker on '+prefix+op,()=>{
+    for(const suffix of ['::call::do!','::do::call','::call::call'])
+      assert.throws(()=>compile(transform(prefix+op+suffix)),e=>e.name==='ProgramCompileError');
+  });
+}
+
+test('intrinsic names do not prevent nominal method references',async()=>{
+  const source='define class Ops as pub mtd arity(int n):int{return n+1;} end '+
+    'pub fnc main():int{const o=new Ops();const f=o.arity::ref;return f(8);}';
+  assert.equal(await run(source),9n);
+  for(const op of ['arity','signature','partial','curry','compose','and_then','call','do','ref'])
+    assert.throws(()=>compile(program('const f=sub::'+op+'::ref;return f();')),/E_VIRTUAL_REFERENCE/);
+});
+
+test('grouped completed results support metadata and reference formation',async()=>{
+  assert.equal(await run(program('return (sub::partial $,5)::arity!;')),1n);
+  assert.equal(await run(program('const f=(sub::partial $,5)::ref;return f(9);')),4n);
+  for(const expr of ['(sub::partial)::ref','(sub::arity)::ref','(sub::partial $,5)::arity',
+    '(sub::partial $,5)::arity()','(sub::partial $,5)::arity 1','(sub::partial $,5)::ref!'])
+    assert.throws(()=>compile(program('return '+expr+';')),e=>e.name==='ProgramCompileError');
 });
