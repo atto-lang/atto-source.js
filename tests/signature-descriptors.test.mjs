@@ -37,3 +37,8 @@ test('portable IR restricts metadata results to canonical immutable descriptors'
     assert.throws(()=>validateProgramIRV2(ir));
   }
 });
+test('descriptor ABI does not widen ordinary method return types',()=>{
+  const ir=structuredClone(compileToProgramIRV2('define class Ops as pub mtd read():int{return 1;} end pub fnc main():int{return 2;}'));
+  ir.classes[0].methods[0].returnType='string';
+  assert.throws(()=>validateProgramIRV2(ir),/unsupported method return type/);
+});

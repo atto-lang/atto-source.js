@@ -203,7 +203,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
       if(paramTypes.length!==params.length||paramTypes.some(t=>!types.includes(t)))
         fail('unsupported method parameter type');
       const returnType=method.returnType;
-      if(!(returnType==='string'&&f.kind==='fnc'&&module===null&&!params.length&&!explicitThrows)&&returnType!=='void'&&!types.includes(returnType))fail('unsupported method return type');
+      if(returnType!=='void'&&!types.includes(returnType))fail('unsupported method return type');
       if(returnType==='void'&&method.body!==null)fail('void method body must be null');
       if(returnType!=='void'&&(method.body===null||typeof method.body!=='object'))
         fail('value method body required');
