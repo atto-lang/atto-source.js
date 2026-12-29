@@ -257,3 +257,22 @@ test('only the selected binding is refined and only in the true branch',async()=
     'val SelectPlan<int> q = SelectPlan.new<int>(); p.edit { q.clear(); };'])
     assert.throws(()=>compileLiveSelectV1(mixedPlan+bad+pending+done),/expected available|unresolved|nested|own plan/);
 });
+
+test('direct and captured plan waits cannot initialize bool',()=>{
+  for (const expr of ['const bool b = await select from p;',pending+'const bool b = await f;'])
+    assert.throws(()=>compileLiveSelectV1(base+'p.put_after(1,0); '+expr+' return 42; }'),/result type mismatch/);
+});
+test('send waits for capacity and a late cancel preserves the committed receipt',async()=>{
+  await guest(base+channel+'writech ch, 2; p.put_write(7,ch,40); '+pending+
+    'p.put(7,ch); const Selection<int> first = await f; '+
+    'p.put_write(8,ch,40); const Future<Selection<int>> sent = select from p; sent.cancel(); await sent; '+
+    'p.put(8,ch); const Selection<int> last = await select from p; return first.value + last.value; }',
+    async main=>assert.equal(await main(),42n));
+});
+test('cancel detaches pending sends and never runs a cancelled projection',async()=>{
+  for (const source of [base+channel+'writech ch,1; p.put_write(1,ch,42); '+pending,
+      base+channel+'const Future<int> f = select<int> { case ch >> val n -> 1; }; '])
+    await guest(source+'f.cancel(); f.cancel(); await f; return 0; }',async main=>assert.rejects(main(),/E_SELECT_CANCELLED/));
+  assert.throws(()=>compileLiveSelectV1(base+pending+'f.cancel(); return 0; }'),/unconsumed/);
+  assert.throws(()=>compileLiveSelectV1(base+pending+'await f; f.cancel(); return 0; }'),/available Future/);
+});

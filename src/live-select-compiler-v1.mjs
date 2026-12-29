@@ -171,7 +171,7 @@ export function compileLiveSelectUnit(source) {
     need('select');
     selections++;
     const scalar = peek().value === '<';
-    if (expected && scalar !== (expected==='int')) fail('select result type mismatch');
+    if (expected && expected!==(scalar?'int':'Selection')) fail('select result type mismatch');
     if (scalar) return scalarArms();
     const live = eat('live');
     need('from');
@@ -260,6 +260,11 @@ export function compileLiveSelectUnit(source) {
       const encoded=ch.payload==='bool'?'('+boolean()+'?1n:0n)':integer();
       return 'if (!'+ch.id+'.tryWrite('+encoded+')) throw Error("E_LIVE_WRITE_WOULD_BLOCK")';
     }
+    if (slots.get(peek().value)?.type==='Future') {
+      const f=ref('Future');
+      need('.'); need('cancel'); need('('); need(')');
+      return f.id+'.cancel()';
+    }
     return planEdit(null);
   }
   function planEdit(owner) {
@@ -279,7 +284,7 @@ export function compileLiveSelectUnit(source) {
       }
       return p+'.plan.edit(plan=>{const _draft={plan};'+edits.join('')+'})';
     }
-    const method = ['enable','disable','clear','put','remove','put_after','add_all','add_any','add_quorum'].find(eat);
+    const method = ['enable','disable','clear','put','put_write','remove','put_after','add_all','add_any','add_quorum'].find(eat);
     if (!method) fail('unsupported plan method');
     need('(');
     if (method==='clear') {
@@ -298,6 +303,13 @@ export function compileLiveSelectUnit(source) {
     paused.delete(key);
     let code, width=1;
     if (method === 'remove') code = '_remove('+p+','+key+')';
+    else if (method==='put_write') {
+      need(',');
+      const ch=ref('Channel');
+      need(',');
+      const value=ch.payload==='bool'?'('+boolean()+'?1n:0n)':integer();
+      code=p+'.plan.putWrite('+key+','+ch.id+','+value+')';
+    }
     else if (method.startsWith('add_')) {
       const mode=method.slice(4), channels=[];
       let count;
@@ -401,8 +413,9 @@ export async function main() {
   function _start(p,live,projections) {
     const pinned=p.plan.hasDeadline;
     const ticket={result:null,hasTimer:live?()=>p.plan.hasDeadline:()=>pinned};
-    _lane.park(p.plan,r=>{
+    ticket.cancel=_lane.park(p.plan,r=>{
       ticket.result=r;
+      if (r.kind==='cancelled' || r.kind==='failed') return;
       if (r.projection) {
         try {
           const {key,index,version}=r;
@@ -423,6 +436,7 @@ export async function main() {
       else if (ticket.hasTimer()) await new Promise(resolve=>{wake=resolve;});
       else throw Error('E_LIVE_SELECT_NO_PRODUCER');
     }
+    if (ticket.result.kind==='cancelled') throw Error('E_SELECT_CANCELLED');
     if (ticket.result.kind==='failed') throw ticket.result.error;
     if (ticket.failure) throw ticket.failure;
     return ticket.value ?? ticket.result;
