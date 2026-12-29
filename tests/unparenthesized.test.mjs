@@ -34,3 +34,12 @@ test('a nominal method named call keeps ordinary receiver resolution',async()=>{
     assert.equal(module.main(),42n);
   }
 });
+test('fresh let receiver resolves a nominal call and rejects reassignment and escape',async()=>{
+  const program=body=>compile('define class Counter as pub mtd call(int n):int{return n+1;} end pub fnc main():int{let c=new Counter();'+body+'}');
+  const out=program('return c.call 41;');
+  assert.equal(out,program('return c.call(41);'));
+  const guest=await import('data:text/javascript,'+encodeURIComponent(out));
+  assert.equal(guest.main(),42n);
+  assert.throws(()=>program('return c;'));
+  assert.throws(()=>program('set c <- new Counter();return c.call 41;'));
+});

@@ -1518,6 +1518,16 @@ class Parser {
         const typed=prefixTyped||suffixTyped;
         const localType=typed?'int':'inferredInt';
         statements.push({kind:'local',name,init,immutablePairAlias:!typed&&!constMut,constPairAlias:!constMut,localType,writable:false,taskWritable:false,lexicalLet:false,bindingTransfer:false});
+      } else if(this.peek().value==='let'&&this.tokens[this.i+1]?.kind==='id'&&
+                this.tokens[this.i+2]?.value==='='&&this.tokens[this.i+3]?.value==='new'){
+        // A fresh receiver only. The closed local plan rejects reassignment,
+        // effects and escape. Do not grant it scalar or const-binding privileges.
+        if(depth!==0)fail('LOCAL_BRANCH_SCOPE_UNSUPPORTED',this.peek());
+        this.i++;
+        const name=this.name();this.expect('=');
+        const init=this.expression();this.expect(';');
+        if(init.kind!=='newClass'||init.args.length)fail('expected a fresh fieldless receiver');
+        statements.push({kind:'local',name,init,localType:'receiver'});
       } else if(this.peek().value==='val'||this.peek().value==='const'||
                  (this.peek().value==='int'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='=')||
                  (this.peek().value==='let'&&((this.tokens[this.i+1]?.value==='mut'&&this.tokens[this.i+2]?.value==='int')||['int','bool','string'].includes(this.tokens[this.i+1]?.value)||this.literalDenotations.has(this.tokens[this.i+1]?.value)||this.scalarDenotations.has(this.tokens[this.i+1]?.value)||

@@ -108,7 +108,8 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       return {kind:'transform',name,target:first.expr,args};
     }
     function binding(n){
-      if(!n.constPairAlias||n.localType!=='inferredInt'||used.has(n.name)||
+      const receiver=n.localType==='receiver'&&n.init.kind==='newClass';
+      if((!receiver&&(!n.constPairAlias||n.localType!=='inferredInt'))||used.has(n.name)||
          roots.has(n.name)||occupied.has(n.name)||reserved(n.name)||n.name==='_')
         reject('requires fresh const bindings');
       used.add(n.name);
