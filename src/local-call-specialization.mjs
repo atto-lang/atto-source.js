@@ -1,4 +1,5 @@
-// Specialize nonescaping, fixed-int callables before ordinary checked resolution.
+import {fncNames} from './fnc-names.mjs';
+// Specialize nonescaping, fixed scalar callables before ordinary checked resolution.
 // Only immutable scalar captures and identity-free fieldless receivers qualify.
 // Plans store stages in evaluation order. Bound both composition and expansion.
 export function specializeLocalCalls(program,fail,remaining,reserved){
@@ -12,6 +13,8 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
   const operation=e=>e?.kind==='call'&&['partial','curry','compose','and_then'].includes(e.name);
   const scalar=f=>f.kind==='fnc'&&f.genericParameter===undefined&&
     f.throws===undefined&&f.paramTypes===undefined&&f.returnType===undefined;
+  const scalarType=t=>t==='int'||t==='bool'||t==='float';
+  const signature=f=>({inputs:f.paramTypes??f.params.map(()=>'int'),output:f.returnType??'int'});
   const reject=reason=>fail('E_STATIC_CALLABLE: '+reason);
   const variable=name=>({kind:'variable',name});
   const arg=expr=>({name:null,expr});
@@ -62,7 +65,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     if(owner.module!==null)continue;
     // Standard declarations in the fixed-int prelude. A nominal Fnc wins.
     const library=!occupied.has('Fnc')&&!roots.has('Fnc')&&!owner.params.includes('Fnc');
-    const exports=new Set(['compose','and_then','partial','curry','arity','call']);
+    const exports=new Set(fncNames);
     const builtin=e=>library&&e?.kind==='call'&&e.qualifier==='Fnc'&&
       !e.virtualPath&&exports.has(e.name);
     let start=first;
@@ -125,19 +128,39 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
         if(args.length)reject('arity requires one callable');
         return {kind:'planArity',target:first.expr};
       }
+      if(name==='apply'){
+        const product=args[0]?.expr;
+        if(e.applyProduct||args.length!==1||product?.kind!=='libraryProduct')
+          reject('apply requires a callable and one immediate Tuple or Record');
+        let fields=product.args;
+        if(product.applyProduct==='record'){
+          const family=roots.get(first.expr.name);
+          if(family?.length!==1||used.has(first.expr.name))reject('expected declared record target');
+          const params=family[0].params;
+          const map=new Map(fields.map(a=>[a.name,a.expr]));
+          // Reordering is safe only for inert literals.
+          if(map.size!==fields.length||map.size!==params.length||
+             params.some(k=>!scalarType(map.get(k)?.kind)))reject('expected exact literal record fields');
+          fields=params.map(k=>arg(map.get(k)));
+        }
+        return {kind:'libraryInvoke',target:first.expr,args:fields};
+      }
       if(name==='call')return {kind:'libraryInvoke',target:first.expr,args};
       return {kind:'transform',name,target:first.expr,args};
     }
     function binding(n){
-      if(!n.constPairAlias||n.localType!=='inferredInt'||used.has(n.name)||
+      const receiver=n.localType==='receiver'&&n.init.kind==='newClass';
+      if((!receiver&&(!n.constPairAlias||n.localType!=='inferredInt'))||used.has(n.name)||
          roots.has(n.name)||occupied.has(n.name)||reserved(n.name)||n.name==='_')
         reject('requires fresh const bindings');
       used.add(n.name);
     }
-    function inert(a){
-      if(a.name!==null||!(a.expr.kind==='int'||
+    function inert(a,expected){
+      if(a.name!==null||!(scalarType(a.expr.kind)||
         (a.expr.kind==='variable'&&values.has(a.expr.name))))
-        reject('only positional int literals and immutable scalar values can be fused');
+        reject('only positional scalar literals and immutable scalar values can be fused');
+      const actual=a.expr.kind==='variable'?'int':a.expr.kind;
+      if(actual!==expected)reject('bound value has the wrong scalar type');
       return a;
     }
     function instance(e){
@@ -152,7 +175,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       const m=family[0];
       if(family.length!==1||!m.pub||m.returnType!=='int'||m.paramTypes.some(t=>t!=='int'))
         reject('requires a unique public integer method');
-      return {arity:m.params.length,stages:[{kind:'methodCall',receiver,name:e.name}]};
+      return {...signature(m),arity:m.params.length,stages:[{kind:'methodCall',receiver,name:e.name}]};
     }
     function fill(stage,positions){
       let index=0;
@@ -170,8 +193,11 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
         const family=expected===null?candidates:candidates?.filter(f=>f.params.length===expected);
         if(used.has(e.name)||occupied.has(e.name)||!family)
           reject('requires unshadowed unary integer functions or bound methods');
-        if(family.length!==1||!scalar(family[0]))reject('requires a unique fixed int signature');
-        return {arity:family[0].params.length,stages:[{kind:'call',name:e.name,qualifier:null}]};
+        const fn=family[0];
+        if(family.length!==1||fn.kind!=='fnc'||fn.genericParameter!==undefined||fn.throws!==undefined||
+           !signature(fn).inputs.every(scalarType)||!scalarType(signature(fn).output))
+          reject('requires a unique fixed scalar signature');
+        return {...signature(fn),arity:family[0].params.length,stages:[{kind:'call',name:e.name,qualifier:null}]};
       }
       if(e.kind!=='transform'&&!operation(e))reject('expected a callable transformation');
       if(e.emptyParens)fail('E_INVOKE_ZERO: empty virtual call requires !');
@@ -183,8 +209,10 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
         if(left.arity!==1||right.arity!==1||left.curry||right.curry)
           reject('requires unshadowed unary integer functions or bound methods');
         if(left.stages.length+right.stages.length>64)reject('chain limit');
-        return {arity:1,stages:e.name==='compose'?
-          right.stages.concat(left.stages):left.stages.concat(right.stages)};
+        const [first,second]=e.name==='compose'?[right,left]:[left,right];
+        if(first.output!==second.inputs[0])reject('incompatible composition types');
+        return {arity:1,inputs:first.inputs,output:second.output,
+          stages:first.stages.concat(second.stages)};
       }
       const n=left.arity;
       if(n<2||n>32||left.curry||left.stages.length!==1)
@@ -193,9 +221,9 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       if(e.name==='partial'){
         if(e.args.length!==n||!holes||holes===n)
           reject('partial requires one slot per parameter, at least one $ and one bound value');
-        const slots=e.args.map(a=>a.expr.kind==='partialHole'?null:inert(a));
+        const slots=e.args.map((a,i)=>a.expr.kind==='partialHole'?null:inert(a,left.inputs[i]));
         remaining-=holes;
-        return {arity:holes,stages:[fill(left.stages[0],slots)]};
+        return {arity:holes,inputs:left.inputs.filter((_,i)=>slots[i]===null),output:left.output,stages:[fill(left.stages[0],slots)]};
       }
       if(e.args.length&&(holes!==n||e.args.length!==n))
         reject('curry expects one $ per parameter or no slots. Use partial to bind values');
@@ -204,9 +232,10 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     }
     function advance(prior,args){
       if(!prior?.curry||prior.arity<=1||args.length!==1)reject('expected one curry argument');
-      const prefix=[...prior.curry,inert(args[0])];
-      if(prior.arity===2)return {arity:1,stages:[fill(prior.stages[0],[...prefix,null])]};
-      return {...prior,arity:prior.arity-1,curry:prefix};
+      const prefix=[...prior.curry,inert(args[0],prior.inputs[0])];
+      const inputs=prior.inputs.slice(1);
+      if(prior.arity===2)return {arity:1,inputs,output:prior.output,stages:[fill(prior.stages[0],[...prefix,null])]};
+      return {...prior,inputs,arity:prior.arity-1,curry:prefix};
     }
     function execution(e){
       if(e.kind==='libraryInvoke')return target(e.target);
@@ -233,8 +262,8 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
         // as a scalar or callable. Only fixed int plans reach this point.
         const plan=target(init.target);
         if(plan.curry)reject('nested callable signature unsupported');
-        const signature=Object.freeze({parameters:Object.freeze(Array(plan.arity).fill('int')),
-          result:'int',effects:Object.freeze([])});
+        const signature=Object.freeze({parameters:Object.freeze([...plan.inputs]),
+          result:plan.output,effects:Object.freeze([])});
         signatures.set(node.name,signature);
       }else if(alias)aliases.set(node.name,alias);
       else if(init.kind==='newClass')instances.set(node.name,instance(init));
@@ -259,7 +288,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       if(e.kind==='binary'&&['+','-','*'].includes(e.op))
         return {...e,left:expand(e.left,depth+1),right:expand(e.right,depth+1)};
       if(e.kind==='neg'||e.kind==='scalarCopy')return {...e,inner:expand(e.inner,depth+1)};
-      if(e.kind==='int'||(e.kind==='variable'&&values.has(e.name)))return e;
+      if(scalarType(e.kind)||(e.kind==='variable'&&values.has(e.name)))return e;
       if(e.kind==='planArity'){
         const declaration=libraryRef(e.target);
         if(['compose','and_then'].includes(declaration))return {kind:'int',value:'2'};
@@ -273,7 +302,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
         if(used.has(e.name)||e.args.length!==2||e.args.some(a=>a.name!==null))
           reject('expected positional callback and integer');
         const callback=target(e.args[0].expr,0,1);
-        if(callback.arity!==1||callback.curry)reject('expected unary int callback');
+        if(callback.arity!==1||callback.curry||callback.inputs[0]!=='int'||callback.output!=='int')reject('expected unary int callback');
         const body=forwarders.get(e.name);
         const init=expand(e.args[1].expr,depth+1);
         // Preserve eager evaluation even when the body ignores or repeats x.
