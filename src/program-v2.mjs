@@ -2695,6 +2695,12 @@ class Parser {
     const first=this.name();
     let qualifier=null, symbol=first;
     if(this.eat('.')) {qualifier=first; symbol=this.name();}
+    if(qualifier==='Fnc'&&this.peek().value==='::'&&this.tokens[this.i+1]?.value==='arity'){
+      this.i+=2;
+      const args=this.virtualArgs(false,false);
+      if(args.length)fail('E_VIRTUAL_ARITY: expected zero operands',token);
+      return {kind:'planArity',target:{kind:'methodRef',receiver:{kind:'variable',name:qualifier},name:symbol}};
+    }
     if(qualifier!==null&&this.scopedCallAhead()){
       this.i+=2;
       return {kind:'call',qualifier,name:symbol,args:this.virtualArgs(false,callRoot)};
@@ -2738,7 +2744,10 @@ class Parser {
       // receiver resolution until the ordinary semantic checker has scope.
       return {kind:'call',qualifier,name:symbol,...product};
     }
-    const args=this.argumentsAfterOpen(null,qualifier!==null&&['partial','curry'].includes(symbol)&&symbol);
+    // Local aliases can denote Fnc.partial or Fnc.curry. Record a candidate
+    // dollar slot here. The checked plan must consume every candidate.
+    const args=this.argumentsAfterOpen(null,qualifier===null?'candidate':
+      ['partial','curry'].includes(symbol)&&symbol);
     if(qualifier!==null&&!args.length&&['curry','partial','call'].includes(symbol))
       return {kind:'call',qualifier,name:symbol,args,emptyParens:true};
     if(explicitGeneric)return {kind:'call',qualifier,name:symbol,args,explicitGeneric,genericLabel};

@@ -19,17 +19,74 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
   for(const owner of program.functions){
     const first=owner.body;
     if(owner.module!==null)continue;
+    // Standard declarations in the fixed-int prelude. A nominal Fnc wins.
+    const library=!occupied.has('Fnc')&&!roots.has('Fnc')&&!owner.params.includes('Fnc');
+    const exports=new Set(['compose','and_then','partial','curry','arity','call']);
+    const builtin=e=>library&&e?.kind==='call'&&e.qualifier==='Fnc'&&
+      !e.virtualPath&&exports.has(e.name);
     let start=first;
     while(start?.kind==='local'){
       const op=start.init;
-      if(['newClass','planArity','functionRef','methodRef','transform','invokePlan'].includes(op.kind)||
+      if(builtin(op)||['newClass','planArity','functionRef','methodRef','transform','invokePlan'].includes(op.kind)||
         (operation(op)&&roots.has(op.qualifier)&&!occupied.has(op.qualifier)&&
           !owner.params.includes(op.qualifier)))break;
       start=start.body;
     }
-    if(!start||!['local','invokePlan','planArity'].includes(start.kind))continue;
+    if(!start||!builtin(start)&&!['local','invokePlan','planArity'].includes(start.kind))continue;
     if(!scalar(owner))reject('requires a unique fixed int signature');
     const values=new Set(owner.params),used=new Set(owner.params),plans=new Map(),instances=new Map();
+    const aliases=new Map();
+    function libraryRef(e){
+      if(e.kind==='methodRef'&&e.receiver.kind==='variable'&&e.receiver.name==='Fnc'&&
+         library&&!used.has('Fnc')&&exports.has(e.name))return e.name;
+      if(e.kind==='functionRef')e=e.target;
+      if(e.kind==='variable')return aliases.get(e.name);
+    }
+    // A binary composition declaration can itself be specialized. Keep its
+    // operand plan at the binding site to prevent a later name capture.
+    function adapter(e){
+      const op=e.kind==='transform'?libraryRef(e.target):
+        e.kind==='call'&&e.virtualPath?aliases.get(e.qualifier):null;
+      if(!['compose','and_then'].includes(op))return;
+      if(e.name==='curry'){
+        if(e.args.length&&(e.args.length!==2||e.args.some(a=>a.name!==null||a.expr.kind!=='partialHole')))
+          reject('expected two curry slots');
+        remaining-=e.args.length;
+        return {op,curry:true};
+      }
+      if(e.name!=='partial')return;
+      const index=e.args.findIndex(a=>a.expr.kind==='partialHole');
+      if(e.args.length!==2||index<0||e.args.some(a=>a.name!==null))reject('expected two slots');
+      const fixed=target(e.args[1-index].expr);
+      if(fixed.arity!==1||fixed.curry)reject('expected unary operand');
+      remaining--;
+      return {op,index,fixed};
+    }
+    function normalize(e){
+      if(e.kind!=='call')return e;
+      const name=builtin(e)&&!used.has('Fnc')?e.name:
+        e.qualifier===null?aliases.get(e.name):undefined;
+      if(!name)return e;
+      if(!e.args.length||e.args.some(a=>a.name!==null))reject('expected positional Fnc operands');
+      const [first,...args]=e.args;
+      if(typeof name==='object'){
+        if(e.args.length!==1)reject('expected one callable');
+        if(name.curry){
+          const fixed=target(first.expr);
+          if(fixed.arity!==1||fixed.curry)reject('expected unary operand');
+          return {kind:'libraryStage',alias:{op:name.op,index:1,fixed}};
+        }
+        const fixed={kind:'boundPlan',plan:name.fixed};
+        return {kind:'transform',name:name.op,target:name.index?fixed:first.expr,
+          args:[arg(name.index?first.expr:fixed)]};
+      }
+      if(name==='arity'){
+        if(args.length)reject('arity requires one callable');
+        return {kind:'planArity',target:first.expr};
+      }
+      if(name==='call')return {kind:'libraryInvoke',target:first.expr,args};
+      return {kind:'transform',name,target:first.expr,args};
+    }
     function binding(n){
       if(!n.constPairAlias||n.localType!=='inferredInt'||used.has(n.name)||
          roots.has(n.name)||occupied.has(n.name)||reserved(n.name)||n.name==='_')
@@ -63,6 +120,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     }
     function target(e,d=0){
       if(d>64)reject('chain limit');
+      if(e.kind==='boundPlan')return e.plan;
       if(e.kind==='functionRef')return target(e.target,d+1);
       if(e.kind==='methodRef')return method(e);
       if(e.kind==='variable'){
@@ -109,6 +167,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       return {...prior,arity:prior.arity-1,curry:prefix};
     }
     function execution(e){
+      if(e.kind==='libraryInvoke')return target(e.target);
       if(e.kind==='invokePlan'){
         const base=e.target;
         if(base.kind==='transform'||operation(base)&&!instances.has(base.qualifier))
@@ -124,9 +183,11 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     const locals=[];
     let node=first;
     while(node?.kind==='local'){
+      const init=normalize(node.init);
+      const alias=libraryRef(init)??adapter(init)??(init.kind==='libraryStage'?init.alias:null);
       binding(node);
-      const init=node.init;
-      if(init.kind==='newClass')instances.set(node.name,instance(init));
+      if(alias)aliases.set(node.name,alias);
+      else if(init.kind==='newClass')instances.set(node.name,instance(init));
       else{
         const prior=execution(init);
         if(prior?.curry)plans.set(node.name,advance(prior,init.args));
@@ -144,10 +205,15 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     }
     function expand(e,depth=0){
       if(depth>128||--budget<0)reject('composition expansion limit');
+      e=normalize(e);
       if(e.kind==='binary'&&['+','-','*'].includes(e.op))
         return {...e,left:expand(e.left,depth+1),right:expand(e.right,depth+1)};
       if(e.kind==='neg'||e.kind==='scalarCopy')return {...e,inner:expand(e.inner,depth+1)};
       if(e.kind==='int'||(e.kind==='variable'&&values.has(e.name)))return e;
+      if(e.kind==='planArity'){
+        const declaration=libraryRef(e.target);
+        if(['compose','and_then'].includes(declaration))return {kind:'int',value:'2'};
+      }
       if(e.kind==='planArity'||(e.virtualPath&&e.name==='arity'&&plans.has(e.qualifier)&&!e.args.length)){
         const p=e.kind==='planArity'?target(e.target):plans.get(e.qualifier);
         return {kind:'int',value:String(p.curry?1:p.arity)};
