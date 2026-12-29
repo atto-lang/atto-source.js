@@ -111,7 +111,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     function execution(e){
       if(e.kind==='invokePlan'){
         const base=e.target;
-        if(base.kind==='transform'||operation(base)&&!instances.has(base.qualifier))
+        if(base.kind==='functionRef'||base.kind==='methodRef'||base.kind==='transform'||operation(base)&&!instances.has(base.qualifier))
           return target(base);
         return advance(execution(base),base.args);
       }

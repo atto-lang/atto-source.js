@@ -237,3 +237,19 @@ test('grouped completed results support metadata and reference formation',async(
     '(sub::partial $,5)::arity()','(sub::partial $,5)::arity 1','(sub::partial $,5)::ref!'])
     assert.throws(()=>compile(program('return '+expr+';')),e=>e.name==='ProgramCompileError');
 });
+
+test('grouped reference invocation and separated arguments preserve call order',async()=>{
+  for(const body of ['return (sub::ref)(47,5);','return sub::call (sub::do 50,3),5;',
+      'const f=get::ref;return f!;','return get!;','return (get::ref)();']){
+    const expected=body.includes('get')?'get()':'sub(47,5)';
+    assert.equal(await run(program(body)),await run(program('return '+expected+';')));
+  }
+  const ops='define class Ops as pub diff(int x,int y):int{return x-y;} end ';
+  assert.equal(await run(ops+program('const o=new Ops();return (o.diff::ref)(47,5);')),42n);
+});
+test('selection remains distinct from invocation and intrinsic extraction',()=>{
+  for(const body of ['return sub::ref(47,5);','return get::ref!;','return get !;',
+    'return (sub::ref)(47);','return (sub::arity::ref)();','return sub::call ();',
+    'const f=sub::arity;return f!;','const f=sub::signature::ref;return f!;'])
+    assert.throws(()=>compile(program(body)),e=>e.name==='ProgramCompileError',body);
+});

@@ -750,7 +750,8 @@ class Parser {
   // may collect commas only at a root or in an explicit expression group.
   virtualArgs(slots,allowBare){
     const member=this.tokens[this.i-1],next=this.peek();
-    if(this.eat('(')){
+    // A separated group is the first operand of a bare call.
+    if((!allowBare||next.col===member.col+member.value.length&&next.line===member.line)&&this.eat('(')){
       if(this.peek().value===')')fail('E_INVOKE_ZERO: empty virtual call requires !',member);
       return this.argumentsAfterOpen(null,slots);
     }
@@ -775,6 +776,12 @@ class Parser {
     const t=this.tokens,i=this.i;
     if(t[i].kind==='id'&&!['new','true','false','copy!','copy!!'].includes(t[i].value)){
       const scoped=t[i+1]?.value==='::';
+      if(t[i+1]?.value==='!'&&t[i].line===t[i+1].line&&
+         t[i].col+t[i].value.length===t[i+1].col&&[';',')','|>'].includes(t[i+2]?.value)){
+        const name=this.name();
+        this.i++;
+        return this.expression(0,{kind:'call',qualifier:null,name,args:[]},true);
+      }
       // ::ref forms a reference. Require a contiguous path and a complete
       // expression so it cannot swallow operands or a trailing invocation.
       const method=t[i+1]?.value==='.'&&t[i+2]?.kind==='id';
@@ -2270,7 +2277,7 @@ class Parser {
       while (true) {
         const token=this.peek();
         let op=token.value, width=1;
-        if(['transform','call','invokePlan'].includes(left.kind)&&
+        if(['transform','call','invokePlan','functionRef','methodRef'].includes(left.kind)&&
            (op==='('||this.scopedCallAhead()||(min===0&&this.invocationAt(this.i)))){
           if(++stages>64)fail('E_STATIC_CALLABLE: chain limit',token);
           let args;
