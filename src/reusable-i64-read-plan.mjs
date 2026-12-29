@@ -143,6 +143,7 @@ export class DynamicI64ReadPlan {
     requireKey(key);
     if (this.#entries.size >= LIMIT && !this.#entries.has(key))
       throw new RangeError('read plan exceeds 256 channels');
+    arm.identity=Object.freeze({key});
     this.#publish(new Map(this.#entries).set(key, arm));
   }
 
@@ -154,7 +155,7 @@ export class DynamicI64ReadPlan {
     const editor=Object.create(null);
     let next;
     for (const method of ['put','putCombination','putMailbox','putWrite','putFuture',
-                         'putDeadline','remove','clear','enable','disable']) {
+                         'putDeadline','remove','removeArm','clear','enable','disable']) {
       editor[method]=(...args)=>{
         if (!draft) throw Error('expired plan editor');
         return draft[method](...args);
@@ -173,6 +174,16 @@ export class DynamicI64ReadPlan {
     return true;
   }
 
+  armHandle(key) {
+    requireKey(key);
+    return this.#entries.get(key)?.identity ?? null;
+  }
+  removeArm(handle) {
+    // Compare identity before reading anything from an untrusted argument.
+    for (const [key,arm] of this.#entries)
+      if (arm.identity===handle) return this.remove(key);
+    return false;
+  }
   contains(key) { requireKey(key); return this.#entries.has(key); }
   get hasDeadline() {
     for (const arm of this.#entries.values())

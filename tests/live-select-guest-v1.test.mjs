@@ -41,12 +41,22 @@ test('initially empty wait, zero payload and direct await',async()=>{
     async main=>assert.equal(await main(),42n));
 });
 
-test('timer wakes suspended root and a pinned deadline survives removal',{timeout:5000},async()=>{
+// Time the guest separately from the CLI subprocess (already bounded by run).
+async function timedGuest(main) {
+  let watchdog;
+  try {
+    return await Promise.race([main(),new Promise((_,reject)=>{
+      watchdog=setTimeout(()=>reject(Error('guest timer exceeded 5000 ms')),5000);
+    })]);
+  } finally { clearTimeout(watchdog); }
+}
+
+test('timer wakes suspended root and a pinned deadline survives removal',async()=>{
   await guest(base+'p.put_after(42,20); const Future<Selection<int>> f = select from p; '+
     'p.remove(42); const Selection<int> r = await f; return r.key; }',
-    async main=>assert.equal(await main(),42n));
+    async main=>assert.equal(await timedGuest(main),42n));
   await guest(base+pending+'p.put_after(1,0); '+done,
-    async main=>assert.rejects(main(),/E_SELECTION_NO_VALUE/));
+    async main=>assert.rejects(timedGuest(main),/E_SELECTION_NO_VALUE/));
 });
 
 test('no producer is diagnosed and exceptional exit cancels a pending timer',async()=>{

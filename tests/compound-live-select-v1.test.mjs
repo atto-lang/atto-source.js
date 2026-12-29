@@ -306,3 +306,23 @@ test('editor expires on error and cannot publish reentrantly',()=>{
   assert.equal(p.version,1); assert.equal(p.pending,0);
   assert.deepEqual(p.keys(),[1]);
 });
+
+test('arm handles survive pause and rollback but cannot remove a reused key',async()=>{
+  const [a]=channels(), p=new Plan(), q=new Plan();
+  p.put(7,a); q.put(7,a);
+  const first=p.armHandle(7), pinned=p.select();
+  assert.equal(p.removeArm(q.armHandle(7)),false);
+  assert.equal(p.removeArm({get key(){throw Error('untrusted');}}),false);
+  p.disable(7); p.enable(7);
+  assert.equal(p.armHandle(7),first);
+  p.edit(d=>{ d.removeArm(first); d.put(7,a); });
+  assert.equal(p.removeArm(first),false);
+  assert.equal(p.version,4);
+  const second=p.armHandle(7);
+  assert.throws(()=>p.edit(d=>{ d.put(7,a); throw Error('rollback'); }),/rollback/);
+  assert.ok(p.removeArm(second));
+  assert.equal(p.removeArm(second),false);
+  assert.equal(p.armHandle(7),null);
+  a.tryWrite(42n);
+  assert.equal((await pinned.future).value,42n);
+});
