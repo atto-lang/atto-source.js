@@ -1,0 +1,36 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {compileProgramV2 as compile} from '../src/program-v2.mjs';
+const build=body=>compile('fnc combine(int a,int b):int{return a*10+b;} pub fnc main():int{'+body+'}');
+test('bare calls consume complete arguments until their own boundary',async()=>{
+  for(const [code,control] of [
+    ['return combine 4,2;','return combine(4,2);'],
+    ['return combine\n4,\n2;','return combine(4,2);'],
+    ['return combine /* ; */ 4,2;','return combine(4,2);'],
+    ['const x=combine 4,2;return x;','const x=combine(4,2);return x;'],
+    ['return (combine 4,1)+1;','return combine(4,1)+1;'],
+    ['return combine 4,(combine 0,2);','return combine(4,combine(0,2));'],
+    ['return combine.call\n4,\n2;','return combine(4,2);'],
+    ['const x=40;return x + 2;','const x=40;return x+2;'],
+  ]){
+    const output=build(code);
+    assert.equal(output,build(control),code);
+    const guest=await import('data:text/javascript,'+encodeURIComponent(output));
+    assert.equal(guest.main(),42n);
+  }
+});
+test('bare calls cannot claim missing boundaries or ambiguous nested arguments',()=>{
+  for(const body of ['return combine 4,2','return combine 4,2 /* ; */','return combine 4,,2;',
+    'return combine 4,2\nreturn 0;','return combine combine 0,4,2;',
+    'return combine(combine 0,4,2);'])assert.throws(()=>build(body),{name:'ProgramCompileError'});
+});
+test('a nominal method named call keeps ordinary receiver resolution',async()=>{
+  for(const name of ['call','add']){
+    const source=arg=>'define class Counter as pub mtd '+name+
+      '(int n):int{return n+1;} end pub fnc main():int{const c=new Counter();return c.'+name+arg+';}';
+    const output=compile(source(' 41'));
+    assert.equal(output,compile(source('(41)')));
+    const module=await import('data:text/javascript,'+encodeURIComponent(output));
+    assert.equal(module.main(),42n);
+  }
+});

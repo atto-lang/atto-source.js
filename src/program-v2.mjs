@@ -836,6 +836,24 @@ class Parser {
       this.invocationRoot=i;
       try{return this.expression(0,null,true);}finally{this.invocationRoot=saved;}
     }
+    // Only claim an expression root or a group. A leading operator stays
+    // with the ordinary expression grammar. No overload lookup is needed.
+    const root=t[i],dotted=t[i+1]?.value==='.'&&t[i+2]?.kind==='id';
+    const callee=dotted?t[i+2]:root,first=t[i+(dotted?3:1)];
+    if(root.kind==='id'&&!GENERATOR_RESERVED.has(root.value)&&
+       !['true','false','new','not','copy!','copy!!','trap','take','borrow','share'].includes(root.value)&&
+       (!dotted||!['apply','do'].includes(callee.value))&&first&&
+       (first.line>callee.line||first.col>callee.col+callee.value.length)&&
+       (['int','float','localString','symbol','pipeString'].includes(first.kind)||
+        ['true','false'].includes(first.value)||first.kind==='id'&&!GENERATOR_RESERVED.has(first.value)&&
+        !['eq','neq','is','as','matches','and','or','ashr','then','else','end','fi'].includes(first.value))){
+      const name=this.name();
+      let member=name;
+      if(dotted){this.expect('.');member=this.name();}
+      const args=this.argumentsAfterOpen('root');
+      if(![';',')'].includes(this.peek().value))fail('expected end of bare invocation',this.peek());
+      return {kind:'call',qualifier:dotted?name:null,name:member,args};
+    }
     return this.legacyRootExpression();
   }
   legacyRootExpression() {
@@ -864,7 +882,7 @@ class Parser {
     for(const token of this.tokens.slice(start,end)){
       if(token.kind==='sym'&&['(','[','{'].includes(token.value))depth++;
       else if(token.kind==='sym'&&[')',']','}'].includes(token.value))depth--;
-      else if(depth===0&&(token.line!==line||['|>','<|'].includes(token.value)))
+      else if(depth===0&&((line!=='root'&&token.line!==line)||['|>','<|'].includes(token.value)))
         fail('E_BARE_INTRINSIC: group pipeline or multiline argument',token);
     }
   }
@@ -873,7 +891,7 @@ class Parser {
     if(bareLine!==null||!this.eat(')')) {
       do {
         if(args.length>=128)fail('argument limit',this.peek());
-        if(bareLine!==null&&this.peek().line!==bareLine)fail('E_BARE_INTRINSIC: same-line argument required',this.peek());
+        if(bareLine!==null&&bareLine!=='root'&&this.peek().line!==bareLine)fail('E_BARE_INTRINSIC: same-line argument required',this.peek());
         const start=this.i;
         let name=null;
         // Preserve a candidate second-position Product for Fnc.apply or
