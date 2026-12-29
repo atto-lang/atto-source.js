@@ -599,7 +599,7 @@ function rejectExplicitLifetimeSignature(tokens, begin, fail) {
 }
 
 class Parser {
-  constructor(tokens,coreBooleanModules=new Set(),onWarning=()=>{},trapOptionalV2=false) {this.onWarning=onWarning;this.trapOptionalV2=trapOptionalV2;this.tokens = tokens;this.i = 0;this.depth = 0;this.expressions = 0;this.statementNodes = 0;this.coreBooleanModules=coreBooleanModules;this.scalarDenotations=new Map();this.literalDenotations=new Map();this.denotationTargets=new Map();this.patternConstants=new Map();this.patternEnums=new Map();this.patternUses=new Set();this.patternTypeNames=new Set();this.patternTypeAliases=new Map();this.patternAliasUses=new Set();this.scalarGenericNames=new Set();}
+  constructor(tokens,coreBooleanModules=new Set(),onWarning=()=>{},trapOptionalV2=false) {this.onWarning=onWarning;this.trapOptionalV2=trapOptionalV2;this.tokens = tokens;this.i = 0;this.depth = 0;this.expressions = 0;this.statementNodes = 0;this.coreBooleanModules=coreBooleanModules;this.scalarDenotations=new Map();this.literalDenotations=new Map();this.denotationTargets=new Map();this.patternConstants=new Map();this.patternEnums=new Map();this.patternUses=new Set();this.patternTypeNames=new Set();this.patternTypeAliases=new Map();this.patternAliasUses=new Set();this.unaryAliases=new Set();this.scalarGenericNames=new Set();}
   peek() {return this.tokens[this.i];}
   eat(s) {if(this.peek().value === s) {this.i++; return true;} return false;}
   expect(s) {if(!this.eat(s)) fail('expected ' + s + ', found ' + this.peek().value,this.peek());}
@@ -781,6 +781,14 @@ class Parser {
         const name=this.name();
         this.i++;
         return this.expression(0,{kind:'call',qualifier:null,name,args:[]},true);
+      }
+      if(scoped&&t[i+2]?.value==='signature'&&t[i+3]?.value==='!'&&
+         t[i+4]?.value===';'&&!['pkg','imports'].includes(t[i].value)){
+        for(let j=i;j<i+3;j++)if(t[j].line!==t[j+1].line||t[j].col+t[j].value.length!==t[j+1].col)
+          fail('E_SIGNATURE: expected attached signature query',t[j]);
+        const name=this.name();
+        this.i+=3;
+        return {kind:'signatureQuery',target:{kind:'variable',name}};
       }
       // ::ref forms a reference. Require a contiguous path and a complete
       // expression so it cannot swallow operands or a trailing invocation.
@@ -1219,7 +1227,12 @@ class Parser {
     if (!this.eat(')')) {
       do {
         if (params.length >= 128) fail('parameter limit',this.peek());
-        const {type,name:p}=this.typedParameter(()=>this.name(),true);
+        let type,p;
+        if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value===':'&&
+           this.unaryAliases.has(this.tokens[this.i+2]?.value)){
+          p=this.name();this.expect(':');this.patternAliasUses.add(this.i++);
+          type='unaryInt';
+        }else ({type,name:p}=this.typedParameter(()=>this.name(),true));
         if (params.includes(p)) fail('duplicate parameter ' + p);
         params.push(p); paramTypes.push(type);
       } while(this.eat(','));
@@ -1894,7 +1907,7 @@ class Parser {
         if(total>MAX_TOKENS)fail('expanded conditional IR node budget exceeded');
       }
       switch(expr.kind){
-        case 'planArity':case 'functionRef':add(expr.target);break;
+        case 'signatureQuery':case 'planArity':case 'functionRef':add(expr.target);break;
         case 'methodRef':add(expr.receiver);break;
         case 'invokePlan':case 'transform':add(expr.target);for(const arg of expr.args)add(arg.expr);break;
         case 'partialHole':case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'caughtTypeTest':case 'stageArg':break;
@@ -2067,7 +2080,7 @@ class Parser {
       const t=this.tokens[i];
       if(t.kind==='id'&&(this.patternConstants.has(t.value)||this.patternEnums.has(t.value))&&!this.patternUses.has(i))
         fail('compile-time Pattern name cannot escape or be shadowed',t);
-      if(t.kind==='id'&&this.patternTypeAliases.has(t.value)&&!this.patternAliasUses.has(i))
+      if(t.kind==='id'&&(this.patternTypeAliases.has(t.value)||this.unaryAliases.has(t.value))&&!this.patternAliasUses.has(i))
         fail('scalar pattern alias requires a resolved type position; general alias use unsupported',t);
     }
     for(const name of this.patternTypeNames){
@@ -2702,6 +2715,22 @@ class Parser {
     const first=this.name();
     let qualifier=null, symbol=first;
     if(this.eat('.')) {qualifier=first; symbol=this.name();}
+    if(this.peek().value==='::'&&this.tokens[this.i+1]?.value==='ref'&&
+       [',',')'].includes(this.tokens[this.i+2]?.value)&&!['pkg','imports'].includes(first)){
+      for(let j=this.i-(qualifier?3:1);j<=this.i;j++){
+        const a=this.tokens[j],b=this.tokens[j+1];
+        if(a.line!==b.line||a.col+a.value.length!==b.col)fail('E_CALLABLE_REF: expected contiguous reference',a);
+      }
+      this.i+=2;
+      return qualifier?{kind:'methodRef',receiver:{kind:'variable',name:first},name:symbol}:
+        {kind:'functionRef',target:{kind:'variable',name:first}};
+    }
+    if(qualifier==='Fnc'&&this.peek().value==='::'&&this.tokens[this.i+1]?.value==='arity'){
+      this.i+=2;
+      const args=this.virtualArgs(false,false);
+      if(args.length)fail('E_VIRTUAL_ARITY: expected zero operands',token);
+      return {kind:'planArity',target:{kind:'methodRef',receiver:{kind:'variable',name:qualifier},name:symbol}};
+    }
     if(qualifier!==null&&this.scopedCallAhead()){
       this.i+=2;
       return {kind:'call',qualifier,name:symbol,args:this.virtualArgs(false,callRoot)};
@@ -2745,7 +2774,10 @@ class Parser {
       // receiver resolution until the ordinary semantic checker has scope.
       return {kind:'call',qualifier,name:symbol,...product};
     }
-    const args=this.argumentsAfterOpen(null,qualifier!==null&&['partial','curry'].includes(symbol)&&symbol);
+    // Local aliases can denote Fnc.partial or Fnc.curry. Record a candidate
+    // dollar slot here. The checked plan must consume every candidate.
+    const args=this.argumentsAfterOpen(null,qualifier===null?'candidate':
+      ['partial','curry'].includes(symbol)&&symbol);
     if(qualifier!==null&&!args.length&&['curry','partial','call'].includes(symbol))
       return {kind:'call',qualifier,name:symbol,args,emptyParens:true};
     if(explicitGeneric)return {kind:'call',qualifier,name:symbol,args,explicitGeneric,genericLabel};
@@ -2870,11 +2902,20 @@ class Parser {
   }
   readPatternTypeAlias() {
     this.expect('type');const index=this.i,name=this.name();
-    if(this.patternConstants.has(name)||this.patternTypeAliases.has(name)||this.patternEnums.has(name)||
+    if(this.unaryAliases.has(name)||this.patternConstants.has(name)||this.patternTypeAliases.has(name)||this.patternEnums.has(name)||
        GENERATOR_RESERVED.has(name)||['Pattern','Int','String','string','float','f64','boolean','bool','int'].includes(name))
       fail('duplicate or reserved scalar pattern alias',this.tokens[index]);
-    if(this.patternTypeAliases.size>=128)fail('scalar pattern alias declaration limit',this.peek());
+    if(this.patternTypeAliases.size+this.unaryAliases.size>=128)fail('scalar pattern alias declaration limit',this.peek());
     this.expect('=');const parts=[];
+    if(this.peek().value==='('&&this.tokens[this.i+1]?.value==='int'&&this.tokens[this.i+2]?.value===')'){
+      for(const token of ['(','int',')','.','='])this.expect(token);
+      const eq=this.tokens[this.i-1],gt=this.peek();
+      if(gt.line!==eq.line||gt.col!==eq.col+1)fail('E_CALLBACK_TYPE: split arrow',gt);
+      this.expect('>');this.expect('int');this.expect(';');
+      this.unaryAliases.add(name);
+      this.patternAliasUses.add(index);
+      return;
+    }
     do {
       if(parts.length>=64)fail('scalar type alias alternative limit',this.peek());
       parts.push(this.scalarPatternTypeAtom());
@@ -2991,7 +3032,7 @@ class Parser {
     const array=!sigil&&this.eat('[');
     if(array)this.expect(']');
     const index=this.i,name=this.name();
-    if(this.patternConstants.has(name)||this.patternTypeAliases.has(name)||this.patternEnums.has(name)||GENERATOR_RESERVED.has(name)||name==='Pattern')
+    if(this.unaryAliases.has(name)||this.patternConstants.has(name)||this.patternTypeAliases.has(name)||this.patternEnums.has(name)||GENERATOR_RESERVED.has(name)||name==='Pattern')
       fail('duplicate or reserved compile-time Pattern name',this.tokens[index]);
     if(this.patternConstants.size>=128)fail('compile-time Pattern declaration limit',this.peek());
     this.expect('=');
