@@ -44,3 +44,29 @@ test('binary library composition accepts partial and curry',()=>{
   ])assert.equal(compile(src(body+'return f(5);')),expected);
   assert.equal(compile(src('return Fnc.compose::arity!;')),compile(src('return 2;')));
 });
+
+const typed=body=>compile(`
+  fnc positive(int x):bool{return x>0;}
+  fnc score(bool b):int{if b {return 42;} return 0;}
+  fnc choose(bool b,int n):int{return b?n:0;}
+  fnc above(float x):bool{return x>1.0;}
+  pub fnc main():int{${body}}`);
+test('heterogeneous scalar stages preserve slot types and order',()=>{
+  for(const [body,equivalent] of [
+    ['const f=positive::and_then score;return f(7);','score(positive(7))'],
+    ['const f=Fnc.compose(score,positive);return f(7);','score(positive(7))'],
+    ['const f=choose::partial $,42;return f(true);','choose(true,42)'],
+    ['const f=Fnc.partial(choose,false,$);return f(42);','choose(false,42)'],
+    ['const f=choose::curry $, $;const g=f(true);return g(42);','choose(true,42)'],
+    ['const f=above::and_then score;return f(2.5);','score(above(2.5))'],
+    ['const op=Fnc.apply::ref;return op(choose,{n:42,b:true});','choose(true,42)'],
+  ])assert.equal(typed(body),typed('return '+equivalent+';'),body);
+});
+test('invalid type edges fail even if the plan is only queried for arity',()=>{
+  for(const statement of [
+    'const f=positive::and_then positive;',
+    'const f=score::compose score;',
+    'const f=choose::partial 1,$;',
+    'const c=choose::curry!;const f=c(1);',
+  ])assert.throws(()=>typed(statement+'return f::arity!;'),/E_STATIC_CALLABLE/);
+});
