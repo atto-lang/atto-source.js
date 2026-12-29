@@ -799,7 +799,7 @@ class Parser {
       }
       const direct=this.invocationAt(i+1);
       const member=!direct&&['.','::'].includes(t[i+1]?.value)&&t[i+2]?.kind==='id';
-      const virtual=member&&['compose','and_then','partial','curry','call','arity'].includes(t[i+2].value);
+      const virtual=member&&['compose','and_then','partial','curry','call','arity','signature'].includes(t[i+2].value);
       // Only consume an explicit virtual path. Never claim a qualified
       // package/import path or manufacture a hole from a path separator.
       const suffix=t[i+3]?.value==='::'&&t[i+4]?.kind==='id'?t[i+4].value:null;
@@ -808,6 +808,12 @@ class Parser {
         if(suffix==='ref')fail('E_VIRTUAL_REFERENCE: cannot reference an intrinsic',t[i+4]);
         if(['call','do','ref'].includes(t[i+2].value)||!['call','do'].includes(suffix))
           fail('E_VIRTUAL_CHAIN: complete the operation before another selection',t[i+4]);
+      }
+      if(scoped&&virtual&&t[i+2].value==='signature'){
+        for(let j=i;j<i+(suffix?4:2);j++){
+          if(t[j].line!==t[j+1].line||t[j].col+t[j].value.length!==t[j+1].col)
+            fail('E_VIRTUAL_PATH: expected contiguous signature operation',t[j]);
+        }
       }
       const chain=virtual&&suffix==='call';
       const explicit=member&&this.invocationAt(i+3);
@@ -1248,7 +1254,7 @@ class Parser {
     const hasPrefix=returnFirst||angleReturn;
     let arrow=hasPrefix?false:this.eat('->');
     if(!hasPrefix&&!arrow)this.expect(':');
-    let returnType=angleReturn?angleType:returnFirst?requestedReturnType:this.eat('void')?'void':this.eat('infer')?'infer':this.valueType(true);
+    let returnType=angleReturn?angleType:returnFirst?requestedReturnType:this.eat('void')?'void':this.eat('infer')?'infer':this.eat('string')?'string':this.valueType(true);
     // Post-type arrow is part of the canonical name-first header.
     if(!hasPrefix&&!arrow)arrow=this.eat('->');
     if(hasPrefix && ['->',':'].includes(this.peek().value))
@@ -4965,6 +4971,7 @@ function emitProgram(program, options) {
     }
     else if(returnType==='void')out.push('return;');
     else if(check)out.push('return '+check+'('+emitExpr(fn.body)+');');
+    else if(returnType==='string'&&fn.body.kind==='string')out.push('return '+emitExpr(fn.body)+';');
     else if(returnType==='result<int,string>'&&!fn.pub)out.push('return '+emitExpr(fn.body)+';');
     else fail('unsupported portable return type');
     out.push('}');

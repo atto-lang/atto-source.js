@@ -21,6 +21,10 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
   let budget=30000;
   for(const owner of program.functions){
     const first=owner.body;
+    // Only static signature descriptors use the string return ABI here.
+    const descriptor=owner.returnType==='string';
+    if(descriptor&&(owner.kind!=='fnc'||owner.module!==null||owner.params.length||
+       owner.throws!==undefined||owner.genericParameter!==undefined))reject('expected a closed metadata function');
     if(owner.module!==null)continue;
     // Standard declarations in the fixed-int prelude. A nominal Fnc wins.
     const library=!occupied.has('Fnc')&&!roots.has('Fnc')&&!owner.params.includes('Fnc');
@@ -35,8 +39,14 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
           !owner.params.includes(op.qualifier)))break;
       start=start.body;
     }
-    if(!start||!builtin(start)&&!['local','invokePlan','planArity'].includes(start.kind))continue;
-    if(!scalar(owner))reject('requires a unique fixed int signature');
+    if(descriptor){
+      let tail=first;
+      while(tail?.kind==='local')tail=tail.body;
+      if(!tail?.virtualPath||tail.name!=='signature'||tail.args.length)
+        reject('expected a terminal ::signature!');
+    }
+    if(!descriptor&&(!start||!builtin(start)&&!['local','invokePlan','planArity'].includes(start.kind)))continue;
+    if(!descriptor&&!scalar(owner))reject('requires a unique fixed int signature');
     const values=new Set(owner.params),used=new Set(owner.params),plans=new Map(),instances=new Map();
     const aliases=new Map();
     function libraryRef(e){
@@ -239,6 +249,14 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
         return {...e,left:expand(e.left,depth+1),right:expand(e.right,depth+1)};
       if(e.kind==='neg'||e.kind==='scalarCopy')return {...e,inner:expand(e.inner,depth+1)};
       if(scalarType(e.kind)||(e.kind==='variable'&&values.has(e.name)))return e;
+      if(descriptor&&e.virtualPath&&e.name==='signature'&&!e.args.length){
+        const plan=target(variable(e.qualifier));
+        const inputs=plan.inputs.map(t=>'value '+t);
+        const shape=plan.curry?
+          inputs.reduceRight((tail,t)=>'fnc('+t+')->'+tail,plan.output):
+          'fnc('+inputs.join(',')+')->'+plan.output;
+        return {kind:'string',value:shape+';effects=undeclared'};
+      }
       if(e.kind==='planArity'){
         const declaration=libraryRef(e.target);
         if(['compose','and_then'].includes(declaration))return {kind:'int',value:'2'};
@@ -267,6 +285,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       }
       return value;
     }
+    if(descriptor&&locals.length)reject('cannot discard scalar evaluation for metadata');
     let result=expand(node);
     for(let i=locals.length-1;i>=0;i--)result={...locals[i],body:result};
     owner.body=result;

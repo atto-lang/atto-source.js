@@ -203,7 +203,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
       if(paramTypes.length!==params.length||paramTypes.some(t=>!types.includes(t)))
         fail('unsupported method parameter type');
       const returnType=method.returnType;
-      if(returnType!=='void'&&!types.includes(returnType))fail('unsupported method return type');
+      if(!(returnType==='string'&&f.kind==='fnc'&&module===null&&!params.length&&!explicitThrows)&&returnType!=='void'&&!types.includes(returnType))fail('unsupported method return type');
       if(returnType==='void'&&method.body!==null)fail('void method body must be null');
       if(returnType!=='void'&&(method.body===null||typeof method.body!=='object'))
         fail('value method body required');
@@ -248,7 +248,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
     const returnType=typed?f.returnType:'int';
     if((returnType==='float'||paramTypes.includes('float'))&&(f.kind!=='fnc'||module!==null||explicitThrows))
       fail('E_FLOAT_CALLABLE_PROFILE: root fnc without explicit throws required');
-    if(returnType!=='void'&&!types.includes(returnType)&&!(returnType==='result<int,string>'&&!f.pub))fail('unsupported function return type');
+    if(!(returnType==='string'&&f.kind==='fnc'&&module===null&&!params.length&&!explicitThrows)&&returnType!=='void'&&!types.includes(returnType)&&!(returnType==='result<int,string>'&&!f.pub))fail('unsupported function return type');
     if(returnType==='void'&&f.body!==null)fail('void function body must be null');
     if(returnType!=='void'&&(f.body===null||typeof f.body!=='object'))
       fail('nonvoid function requires an expression body');
@@ -1102,6 +1102,14 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
   }
   const functions=headers.map((f,i)=>({...f,
     body:f.returnType==='void'?null:node(sourceFunctions[i].body,i,0,f.returnType??'int')}));
+  // Validate only the sanitized IR. A descriptor is a literal and cannot
+  // include captured data, indirect calls or arbitrary returned expressions.
+  for(const f of functions)if(f.returnType==='string'){
+    const text=f.body.value;
+    if(f.body.kind!=='string'||!/^fnc\((?:value (?:int|float|bool)(?:,value (?:int|float|bool))*)?\)->(?:fnc\(value (?:int|float|bool)\)->)*(?:int|float|bool);effects=undeclared$/.test(text)||
+       (text.includes('->fnc(')&&(text.includes(',')||text.startsWith('fnc()'))))
+      fail('invalid scalar signature descriptor');
+  }
   const generators=generatorHeaders.map((gen,i)=>({
     ...gen,
     yields:gen.yields.map(expr=>node(expr,headers.length+i,0,gen.elementType))
