@@ -876,6 +876,13 @@ class Parser {
         if(bareLine!==null&&this.peek().line!==bareLine)fail('E_BARE_INTRINSIC: same-line argument required',this.peek());
         const start=this.i;
         let name=null;
+        // Preserve a candidate second-position Product for Fnc.apply or
+        // its lexical alias. Only checked library resolution consumes it.
+        if(bareLine===null&&allowSlots==='candidate'&&args.length===1&&
+           args[0].expr.kind==='variable'&&(this.peek().value==='{'||this.immediateApplyTupleAhead())){
+          args.push({name:null,expr:{kind:'libraryProduct',...this.immediateApplyProduct()}});
+          return args;
+        }
         if(allowSlots&&(this.eat('$')||(allowSlots==='partial'&&this.eat('::')))){
           if(![',',')',...(bareLine===null?[]:[';'])].includes(this.peek().value))
             fail('E_PARTIAL_SLOT: $ must occupy a whole slot',this.peek());
@@ -1922,7 +1929,7 @@ class Parser {
         case 'newClass':for(const arg of expr.args)add(arg.expr??arg);break;
         case 'methodCall':
           add(expr.receiver);for(const arg of expr.args)add(arg.expr??arg);break;
-        case 'call':case 'intrinsic':for(const arg of expr.args)add(arg.expr??arg);break;
+        case 'libraryProduct':case 'call':case 'intrinsic':for(const arg of expr.args)add(arg.expr??arg);break;
         case 'match':case 'adtMatch':
           add(expr.subject);
           for(const arm of expr.arms)add(arm.body);
@@ -2746,7 +2753,7 @@ class Parser {
     }
     // Local aliases can denote Fnc.partial or Fnc.curry. Record a candidate
     // dollar slot here. The checked plan must consume every candidate.
-    const args=this.argumentsAfterOpen(null,qualifier===null?'candidate':
+    const args=this.argumentsAfterOpen(null,qualifier===null||(qualifier==='Fnc'&&symbol==='apply')?'candidate':
       ['partial','curry'].includes(symbol)&&symbol);
     if(qualifier!==null&&!args.length&&['curry','partial','call'].includes(symbol))
       return {kind:'call',qualifier,name:symbol,args,emptyParens:true};

@@ -1,3 +1,4 @@
+import {fncNames} from './fnc-names.mjs';
 // Specialize nonescaping, fixed-int callables before ordinary checked resolution.
 // Only immutable scalar captures and identity-free fieldless receivers qualify.
 // Plans store stages in evaluation order. Bound both composition and expansion.
@@ -21,7 +22,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     if(owner.module!==null)continue;
     // Standard declarations in the fixed-int prelude. A nominal Fnc wins.
     const library=!occupied.has('Fnc')&&!roots.has('Fnc')&&!owner.params.includes('Fnc');
-    const exports=new Set(['compose','and_then','partial','curry','arity','call']);
+    const exports=new Set(fncNames);
     const builtin=e=>library&&e?.kind==='call'&&e.qualifier==='Fnc'&&
       !e.virtualPath&&exports.has(e.name);
     let start=first;
@@ -83,6 +84,23 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       if(name==='arity'){
         if(args.length)reject('arity requires one callable');
         return {kind:'planArity',target:first.expr};
+      }
+      if(name==='apply'){
+        const product=args[0]?.expr;
+        if(e.applyProduct||args.length!==1||product?.kind!=='libraryProduct')
+          reject('apply requires a callable and one immediate Tuple or Record');
+        let fields=product.args;
+        if(product.applyProduct==='record'){
+          const family=roots.get(first.expr.name);
+          if(family?.length!==1||used.has(first.expr.name))reject('expected declared record target');
+          const params=family[0].params;
+          const map=new Map(fields.map(a=>[a.name,a.expr]));
+          // Reordering is safe only for inert literals.
+          if(map.size!==fields.length||map.size!==params.length||
+             params.some(k=>map.get(k)?.kind!=='int'))reject('expected exact literal record fields');
+          fields=params.map(k=>arg(map.get(k)));
+        }
+        return {kind:'libraryInvoke',target:first.expr,args:fields};
       }
       if(name==='call')return {kind:'libraryInvoke',target:first.expr,args};
       return {kind:'transform',name,target:first.expr,args};
