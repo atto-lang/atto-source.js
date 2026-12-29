@@ -24,7 +24,12 @@ export function compileLiveSelectV1(source) {
   return compileLiveSelectUnit(source).esm;
 }
 
-export function compileLiveSelectUnit(source) {
+export function compileLiveSelectUnit(source) { return parseUnit(source,false); }
+
+// Structured lowering for native consumers. No emitted ESM or guest names
+// enter this interface. Decimal strings preserve all signed 64-bit literals.
+export function lowerLiveSelectV1(source) { return parseUnit(source,true); }
+function parseUnit(source,ir) {
   const sites=[];
   const tokens = tokenizeCountedProfileSource(source);
   let i = 0, selections = 0, statements = 0;
@@ -69,8 +74,8 @@ export function compileLiveSelectUnit(source) {
   }
   function boolean() {
     if (peek().kind==='int' || peek().value==='-') fail('expected available bool, got int');
-    if (eat('true')) return 'true';
-    if (eat('false')) return 'false';
+    if (eat('true')) return ir?'1':'true';
+    if (eat('false')) return ir?'0':'false';
     return ref('bool').id;
   }
   function planInput() {
@@ -87,7 +92,7 @@ export function compileLiveSelectUnit(source) {
       const input=hir.inputs[j];
       const raw=partial ? '_m'+j+'.value' :
         mode ? '_r.values['+input.ordinal+'].value' : '_r.value';
-      slots.set(bindings[j],{type:input.payload,id:mir.decode[j]==='bool01'?'_bool('+raw+')':raw});
+      slots.set(bindings[j],{type:input.payload,id:ir?['member',j,mir.decode[j]]:mir.decode[j]==='bool01'?'_bool('+raw+')':raw});
     }
     // A presence check refines exactly one binding in its true branch.
     // Use the source ordinal, never the compact receipt rank or payload truthiness.
@@ -102,13 +107,14 @@ export function compileLiveSelectUnit(source) {
         if (!partial || member<0 || slots.get(bindings[member])?.type!=='unproven') fail('expected unresolved arm binding');
         need(')');
         bind(member);
-        guard='_m'+member+'!==undefined';
+        guard=ir?['selected',member]:'_m'+member+'!==undefined';
       } else guard=boolean();
       need('then');
       const yes=branch(depth+1);
       if (member>=0) hide(member);
       need('fi');
       const no=branch(depth+1);
+      if (ir) return ['if',guard,yes,no];
       const expr='('+guard+'?'+yes+':'+no+')';
       if (member<0) return expr;
       return '((_m'+member+')=>'+expr+')(_r.values.find(v=>v.index==='+member+'))';
@@ -118,7 +124,7 @@ export function compileLiveSelectUnit(source) {
     if (eat('{')) { code=branch(0); need('}'); }
     else code=integer();
     for (const local of bindings) slots.delete(local);
-    return '(_r)=>'+code;
+    return ir?code:'(_r)=>'+code;
   }
   // Arm words are contextual. The existing lexer emits two > tokens
   // for receive. Each logical arm owns one projection and one FAIR slot.
@@ -165,6 +171,7 @@ export function compileLiveSelectUnit(source) {
     }
     sites.push(site);
     if (!arms.length) fail('empty select');
+    if (ir) return ['static',site.map(({mir},j)=>[mir,projections[j]])];
     return '_arms(['+arms.join(',')+'],['+projections.join(',')+'])';
   }
   function start(expected) {
@@ -177,30 +184,33 @@ export function compileLiveSelectUnit(source) {
     need('from');
     const plan = ref('SelectPlan');
     if (!live && plan.widths.size===plan.paused.size) fail('empty snapshot plan');
-    return '_start('+plan.id+','+live+')';
+    return ir?['start',plan.slot,live]:'_start('+plan.id+','+live+')';
   }
   function join(expected) {
     need('await');
-    if (peek().value === 'select') return 'await _join('+start(expected)+')';
+    if (peek().value === 'select') {
+      const expr=start(expected);
+      return ir?['join',expr]: 'await _join('+expr+')';
+    }
     const f = ref('Future');
     if (expected && f.result!==expected) fail('await result type mismatch');
     f.used = true;
-    return 'await _join('+f.id+')';
+    return ir?['join',f.id]:'await _join('+f.id+')';
   }
   function operand() {
     if (slots.get(peek().value)?.type==='bool' || ['true','false'].includes(peek().value)) fail('expected available int, got bool');
     if (peek().kind === 'int' || peek().value === '-')
-      return literal(-(1n<<63n),(1n<<63n)-1n)+'n';
+      return literal(-(1n<<63n),(1n<<63n)-1n)+(ir?'':'n');
     if (slots.get(peek().value)?.type === 'int') return ref('int').id;
     const s = ref('Selection');
     need('.');
     if (eat('value_at') || eat('ordinal_at')) {
       const value = tokens[i-1].value==='value_at';
       need('('); const rank=literal(0n,63n); need(')');
-      return '_part('+s.id+','+rank+','+value+')';
+      return ir?['part',s.slot,rank,value]:'_part('+s.id+','+rank+','+value+')';
     }
     for (const field of ['value','key','index','version'])
-      if (eat(field)) return '_field('+s.id+',"'+field+'")';
+      if (eat(field)) return ir?['field',s.slot,field]:'_field('+s.id+',"'+field+'")';
     fail('unknown selection field');
   }
   function integer() {
@@ -208,7 +218,7 @@ export function compileLiveSelectUnit(source) {
     for (let n=0; peek().value==='+' || peek().value==='-'; n++) {
       if (n>=64) fail('expression limit');
       const op = eat('+') ? '+' : (need('-'), '-');
-      code = '_checked('+code+' '+op+' '+operand()+')';
+      code = ir?[op,code,operand()]:'_checked('+code+' '+op+' '+operand()+')';
     }
     return code;
   }
@@ -238,18 +248,19 @@ export function compileLiveSelectUnit(source) {
         if (channelType()!==payload) fail('channel initializer type mismatch');
       } else generic();
       need('(');
-      code = type === 'Channel' ? 'new _Channel('+literal(1n,256n)+')' : '_plan()';
+      if (ir) code=type==='Channel'?['channel',literal(1n,256n),payload]:['plan'];
+      else code = type === 'Channel' ? 'new _Channel('+literal(1n,256n)+')' : '_plan()';
       need(')');
     } else if (type === 'Future') code = start(result);
     else if (type === 'Selection' || peek().value==='await') code = join(type);
     else if (type==='bool') code=boolean();
     else code = integer();
-    const id = '_s'+slots.size;
+    const id = ir?['local',slots.size]:'_s'+slots.size;
     // Straight-line profile: membership and widths are exactly known
     // here. Charge physical endpoints, even for a single logical arm.
     const widths = type==='SelectPlan' ? new Map() : null;
     slots.set(key,{id,slot:slots.size,type,payload,result,used:false,widths,paused:widths && new Set()});
-    return 'const '+id+'='+code;
+    return ir?['let',slots.size-1,type,code]:'const '+id+'='+code;
   }
   function statement() {
     if (['val','const'].includes(peek().value)) return declare();
@@ -257,13 +268,14 @@ export function compileLiveSelectUnit(source) {
     if (eat('writech')) {
       const ch = ref('Channel');
       need(',');
+      if (ir) return ['write',ch.slot,ch.payload==='bool'?boolean():integer()];
       const encoded=ch.payload==='bool'?'('+boolean()+'?1n:0n)':integer();
       return 'if (!'+ch.id+'.tryWrite('+encoded+')) throw Error("E_LIVE_WRITE_WOULD_BLOCK")';
     }
     if (slots.get(peek().value)?.type==='Future') {
       const f=ref('Future');
       need('.'); need('cancel'); need('('); need(')');
-      return f.id+'.cancel()';
+      return ir?['cancel',f.slot]:f.id+'.cancel()';
     }
     return planEdit(null);
   }
@@ -279,17 +291,17 @@ export function compileLiveSelectUnit(source) {
       const edits=[];
       while (!eat('}')) {
         if (++statements>256) fail('statement limit');
-        edits.push(planEdit(plan)+';');
+        edits.push(ir?planEdit(plan):planEdit(plan)+';');
         need(';');
       }
-      return p+'.plan.edit(plan=>{const _draft={plan};'+edits.join('')+'})';
+      return ir?['edit',plan.slot,edits]:p+'.plan.edit(plan=>{const _draft={plan};'+edits.join('')+'})';
     }
     const method = ['enable','disable','clear','put','put_write','remove','put_after','add_all','add_any','add_quorum'].find(eat);
     if (!method) fail('unsupported plan method');
     need('(');
     if (method==='clear') {
       need(')'); widths.clear(); paused.clear();
-      return p+'.plan.clear()';
+      return ir?['clear',plan.slot]:p+'.plan.clear()';
     }
     const key = literal(0n,9007199254740991n);
     if (method==='disable' || method==='enable') {
@@ -298,17 +310,17 @@ export function compileLiveSelectUnit(source) {
         if (method==='disable') paused.add(key);
         else paused.delete(key);
       }
-      return p+'.plan.'+method+'('+key+')';
+      return ir?[method,plan.slot,key]:p+'.plan.'+method+'('+key+')';
     }
     paused.delete(key);
     let code, width=1;
-    if (method === 'remove') code = '_remove('+p+','+key+')';
+    if (method === 'remove') code = ir?['remove',plan.slot,key]:'_remove('+p+','+key+')';
     else if (method==='put_write') {
       need(',');
       const ch=ref('Channel');
       need(',');
-      const value=ch.payload==='bool'?'('+boolean()+'?1n:0n)':integer();
-      code=p+'.plan.putWrite('+key+','+ch.id+','+value+')';
+      const value=ir?(ch.payload==='bool'?boolean():integer()):ch.payload==='bool'?'('+boolean()+'?1n:0n)':integer();
+      code=ir?['send',plan.slot,key,ch.slot,value]:p+'.plan.putWrite('+key+','+ch.id+','+value+')';
     }
     else if (method.startsWith('add_')) {
       const mode=method.slice(4), channels=[];
@@ -332,18 +344,19 @@ export function compileLiveSelectUnit(source) {
       width=channels.length;
       const hir=receiveHIR(method,mode,count,channels), mir=lowerReceive(hir);
       sites.push([{hir,mir}]);
-      let project='undefined';
+      let project=ir?null:'undefined';
       if (bindings.length) {
         if (bindings.length!==width) fail('bind every projected input');
         need('->');
         project=compileProjection(hir,mir,mode,bindings);
       } else if (channels.some(c=>c.payload!=='int')) fail('SelectPlan<int> requires Channel<int>');
       const ids=mir.sources.map(slot=>'_s'+slot);
-      code='_group('+p+','+key+',"'+mode+'",'+count+',['+ids.join(',')+'],'+project+')';
+      code=ir?['group',plan.slot,key,mir,project]:'_group('+p+','+key+',"'+mode+'",'+count+',['+ids.join(',')+'],'+project+')';
     }
     else {
       need(',');
-      code = method === 'put' ? '_put('+p+','+key+','+planInput()+')'
+      if (ir) code=method==='put'?['put',plan.slot,key,planInput()[1]]:['after',plan.slot,key,literal(0n,60000n)];
+      else code = method === 'put' ? '_put('+p+','+key+','+planInput()+')'
         : '_after('+p+','+key+','+literal(0n,60000n)+'n)';
     }
     need(')');
@@ -360,14 +373,15 @@ export function compileLiveSelectUnit(source) {
   for (const word of ['fnc','main','(',')',':','int','{']) need(word);
   while (!eat('return')) {
     if (++statements > 256) fail('statement limit');
-    body.push(statement()+';');
+    body.push(ir?statement():statement()+';');
     need(';');
   }
-  body.push('return '+integer()+';');
+  body.push(ir?['return',integer()]:'return '+integer()+';');
   need(';'); need('}');
   if (peek().kind !== 'eof' || !selections) fail('requires one select main');
   for (const s of slots.values())
     if (s.type === 'Future' && !s.used) fail('unconsumed selection Future');
+  if (ir) return {version:1,sites,body};
   const esm=prelude + body.join('\n') + '\n} finally { _lane.close(); }\n}\n';
   return {sites,esm};
 }

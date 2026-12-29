@@ -276,3 +276,16 @@ test('cancel detaches pending sends and never runs a cancelled projection',async
   assert.throws(()=>compileLiveSelectV1(base+pending+'f.cancel(); return 0; }'),/unconsumed/);
   assert.throws(()=>compileLiveSelectV1(base+pending+'await f; f.cancel(); return 0; }'),/available Future/);
 });
+
+test('native consumer receives structured operations without JS expressions',async()=>{
+  const {lowerLiveSelectV1}=await import('../src/live-select-compiler-v1.mjs');
+  const {body,version}=lowerLiveSelectV1(mixedPlan+pending+
+    'p.edit { p.add_any(9,flag >> val ok,ch >> val n -> { if selected(n) then return n; fi return -9223372036854775808; }); }; '+done);
+  assert.equal(version,1);
+  const edit=body.find(x=>x[0]==='edit');
+  const [op,slot,key,mir,expr]=edit[2][0];
+  assert.deepEqual([op,slot,key],['group',0,'9']);
+  assert.deepEqual(mir.decode,['bool01','i64']);
+  assert.deepEqual(expr,['if',['selected',1],['member',1,'i64'],'-9223372036854775808']);
+  assert.deepEqual(body.at(-1),['return',['field',4,'value']]);
+});
