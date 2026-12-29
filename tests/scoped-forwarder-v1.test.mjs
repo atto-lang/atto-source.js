@@ -35,7 +35,7 @@ test('metadata binding is validated before dead value elimination',()=>{
 });
 
 test('reject unsupported ABI, escaping or impure forwarders and invalid targets',()=>{
-  for(const header of ['pub '+forward,forward.replace('f(x)','x'),forward.replace('f(x)','f(x+1)'),
+  for(const header of ['pub '+forward,forward.replace('f(x)','x'),forward.replace('f(x)','f(x,x)'),
     forward.replace('f(x)','f'),forward.replace(': int {',': int throws(Error) {')])
     reject(alias+header+main('return 42;'));
   for(const cb of ['sub','sub::ref','missing::ref','inc ::ref','inc::ref!','inc::ref()',
@@ -53,4 +53,38 @@ test('unary aliases share the scalar alias budget',()=>{
   const declarations=Array.from({length:129},(_,i)=>'type U'+i+' = (int). => int;');
   compile(declarations.slice(0,128).join(' ')+main('return 42;'));
   reject(declarations.join(' ')+main('return 42;'));
+});
+
+const repeated=(expr,body,extra='')=>alias+funcs+forward.replace('f(x)',expr)+extra+main(body);
+async function execute(source){
+  const module=await import('data:text/javascript;base64,'+Buffer.from(compile(source)).toString('base64'));
+  return module.main();
+}
+test('repeated and nested callbacks are hygienic and preserve operand order',async()=>{
+  for(const [expr,value] of [['f(x)+f(x)',82n],['f(f(x))',42n],['f(x+1)-f(x)',1n],
+      ['f(x)*2-x',42n],['f(-x)',-39n],['f(2)',3n]]){
+    assert.equal(await execute(repeated(expr,'const x=40;return apply_one(inc::ref,x);',
+      'fnc f(int x):int{return 0;}')),value);
+  }
+});
+test('input evaluation occurs once before callbacks, including unused or trapping input',async()=>{
+  const source=repeated('f(x)+f(x)','return apply_one(inc,sub(42,2));');
+  assert.deepEqual(ir(source),ir(funcs+main('const input=sub(42,2);return inc(input)+inc(input);')));
+  const max='9223372036854775807';
+  await assert.rejects(execute(repeated('f(2)','return apply_one(inc,inc('+max+'));')),/overflow/i);
+  await assert.rejects(execute(repeated('f(x)*0','return apply_one(inc,'+max+');')),/overflow/i);
+});
+test('fresh fieldless methods accept callback results as arguments',async()=>{
+  assert.equal(await execute(repeated('f(f(x))','return new Ops().add(apply_one(inc,39));',
+    'define class Ops as pub add(int x):int{return x+1;} end ')),42n);
+});
+test('closed callback bodies reject free variables, effects, escapes and excessive nesting',()=>{
+  for(const expr of ['f(x)+outside','f(x)+inc(x)','f(x)+f','f(x)+f(x,x)','f('.repeat(66)+'x'+')'.repeat(66)])
+    reject(repeated(expr,'return 42;'));
+});
+test('caller captures are independent of the repeated input binding',async()=>{
+  const body='const x=5;const minus=sub::partial ::,x;return apply_one(minus::ref,7);';
+  assert.equal(await execute(repeated('f(x)+f(x)',body)),4n);
+  const ops='define class Ops as pub reflect(int x):int{return 47-x;} end ';
+  assert.equal(await execute(repeated('f(f(x))','const o=new Ops();return apply_one(o.reflect::ref,42);',ops)),42n);
 });
