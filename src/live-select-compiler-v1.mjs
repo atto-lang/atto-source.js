@@ -225,7 +225,7 @@ function parseUnit(source,ir) {
   function declare() {
     let mutable = eat('val');
     if (!mutable) { need('const'); mutable = eat('mut'); }
-    const type = ['Channel','SelectPlan','Future','Selection','int','bool'].find(eat);
+    const type = ['Channel','SelectPlan','Future','Selection','ArmHandle','int','bool'].find(eat);
     if (!type) fail('unsupported type');
     let result,payload;
     if (type === 'Future') {
@@ -235,14 +235,22 @@ function parseUnit(source,ir) {
       need('>');
     }
     else if (type==='Channel') payload=channelType();
-    else if (type !== 'int' && type !== 'bool') generic();
+    else if (type==='Selection' || type==='SelectPlan') generic();
     if ((type === 'SelectPlan' || type === 'Channel') && !mutable)
       fail('mutable plan and channel storage requires val');
     const key = name();
     if (slots.has(key)) fail('duplicate binding');
     need('=');
-    let code;
-    if (type === 'Channel' || type === 'SelectPlan') {
+    let code,handle;
+    if (type==='ArmHandle') {
+      const owner=ref('SelectPlan');
+      need('.'); need('arm_handle'); need('(');
+      const arm=literal(0n,9007199254740991n);
+      need(')');
+      handle=owner.identities.get(arm);
+      if (!handle) fail('arm handle requires an existing key');
+      code=ir?['handle',owner.slot,arm]:owner.id+'.plan.armHandle('+arm+')';
+    } else if (type === 'Channel' || type === 'SelectPlan') {
       need(type); need('.'); need('new');
       if (type==='Channel') {
         if (channelType()!==payload) fail('channel initializer type mismatch');
@@ -259,7 +267,7 @@ function parseUnit(source,ir) {
     // Straight-line profile: membership and widths are exactly known
     // here. Charge physical endpoints, even for a single logical arm.
     const widths = type==='SelectPlan' ? new Map() : null;
-    slots.set(key,{id,slot:slots.size,type,payload,result,used:false,widths,paused:widths && new Set()});
+    slots.set(key,{id,slot:slots.size,type,payload,result,used:false,widths,paused:widths && new Set(),identities:widths && new Map(),handle});
     return ir?['let',slots.size-1,type,code]:'const '+id+'='+code;
   }
   function statement() {
@@ -282,7 +290,7 @@ function parseUnit(source,ir) {
   function planEdit(owner) {
     const plan=ref('SelectPlan');
     if (owner && owner!==plan) fail('edit must target its own plan');
-    const {widths,paused}=plan;
+    const {widths,paused,identities}=plan;
     const p=owner ? '_draft' : plan.id;
     need('.');
     if (eat('edit')) {
@@ -296,11 +304,22 @@ function parseUnit(source,ir) {
       }
       return ir?['edit',plan.slot,edits]:p+'.plan.edit(plan=>{const _draft={plan};'+edits.join('')+'})';
     }
+    if (eat('remove_arm')) {
+      need('(');
+      const h=ref('ArmHandle');
+      need(')');
+      const key=h.handle.key;
+      // Identity is unique per installation, including replacements in a draft.
+      if (identities.get(key)===h.handle) {
+        widths.delete(key); paused.delete(key); identities.delete(key);
+      }
+      return ir?['remove_arm',plan.slot,h.slot]:p+'.plan.removeArm('+h.id+')';
+    }
     const method = ['enable','disable','clear','put','put_write','remove','put_after','add_all','add_any','add_quorum'].find(eat);
     if (!method) fail('unsupported plan method');
     need('(');
     if (method==='clear') {
-      need(')'); widths.clear(); paused.clear();
+      need(')'); widths.clear(); paused.clear(); identities.clear();
       return ir?['clear',plan.slot]:p+'.plan.clear()';
     }
     const key = literal(0n,9007199254740991n);
@@ -360,8 +379,8 @@ function parseUnit(source,ir) {
         : '_after('+p+','+key+','+literal(0n,60000n)+'n)';
     }
     need(')');
-    if (method==='remove') widths.delete(key);
-    else widths.set(key,width);
+    if (method==='remove') { widths.delete(key); identities.delete(key); }
+    else { widths.set(key,width); identities.set(key,{key}); }
     let total=0;
     for (const n of widths.values()) total+=n;
     if (total>256) fail('plan exceeds 256 physical endpoints');

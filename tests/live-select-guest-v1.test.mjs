@@ -299,3 +299,11 @@ test('native consumer receives structured operations without JS expressions',asy
   assert.deepEqual(expr,['if',['selected',1],['member',1,'i64'],'-9223372036854775808']);
   assert.deepEqual(body.at(-1),['return',['field',4,'value']]);
 });
+
+import {wideCases} from './fixtures/select-source-v2/wide-cases.mjs';
+for (const {name,source,reject,value} of wideCases) {
+  test('guest arm identities and wide receives: '+name,async()=>{
+    if (reject) assert.throws(()=>compileLiveSelectV1(source),new RegExp(reject));
+    else await guest(source,async main=>assert.equal(await main(),BigInt(value)));
+  });
+}
