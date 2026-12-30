@@ -1,3 +1,6 @@
+// Generated subset of atto-common-source diagnostics.mjs
+const E_BANG_KEYWORD_WHITESPACE = "E_BANG_KEYWORD_WHITESPACE";
+const E_REMOVED_RT_FAIL = "E_REMOVED_RT_FAIL";
 import {architectureDeclarationsFromTokens} from "./architecture-declarations-v1.mjs";
 import {schemaBodyFromTokens,canonicalBodyIR} from "./schema-body-v1.mjs";
 import {schemaHeaderFromTokens} from "./schema-header-resolution-v1.mjs";
@@ -16,9 +19,10 @@ import {compileIntConstLambdaDirect} from './int-const-lambda-v1.mjs';
 const MAX_BYTES = 262144;
 const I64_MAX = (1n << 63n) - 1n;
 export class CompileError extends Error {
-  constructor(message, where) {
+  constructor(message, where, code) {
     super('error: ' + message + (where ? ' at ' + where.line + ':' + where.col : ''));
     this.name = 'CompileError';
+    if (code !== undefined) this.code = code;
   }
 }
 function validateSourceText(src) {
@@ -131,7 +135,7 @@ function lex(src, allowLambdaPairs = false) {
         throw new CompileError(
           'Topic.try_publish requires checked actor/group, share! and Result lowering; JS scalar backend unsupported',loc);
       if (missingBangKeywordSeparator(s, src.slice(i)))
-        throw new CompileError('E_BANG_KEYWORD_WHITESPACE: ASCII whitespace required after '+s+'!',loc);
+        throw new CompileError(E_BANG_KEYWORD_WHITESPACE + ': ASCII whitespace required after '+s+'!',loc, E_BANG_KEYWORD_WHITESPACE);
       if(s==='mut' && src[i]==='!' && src[i+1]!=='=' &&
          !(src.startsWith('!eq',i)&&!isIdentifierPart(identifierCharAt(src,i+3)))) advance();
       // Record the first contextual ownership bang so the typed Future
@@ -1547,7 +1551,7 @@ function checkedSourceTokens(source, allowLambdaPairs = false) {
   for(let i=0;i+1<tokens.length;i++) {
     const a=tokens[i],b=tokens[i+1];
     if(a.kind==='id'&&a.value==='rt'&&b.kind==='id'&&b.value==='fail')
-      throw new CompileError('E_REMOVED_RT_FAIL: use typed throw! or raise!',a);
+      throw new CompileError(E_REMOVED_RT_FAIL + ': use typed throw! or raise!',a, E_REMOVED_RT_FAIL);
   }
   // Reject affine Future violations at the compiler core boundary before IR.
   // Valid Future code still cannot execute in the scalar-only JS backend.
@@ -1973,7 +1977,7 @@ export function inspectActorLifecycle(source) {
   const bang = take('sym','!');
   if (bang.offset !== op.offset + operation.length ||
       !/[ \t\r\n\v\f]/.test(source[bang.offset+1] ?? ''))
-    throw new CompileError('E_BANG_KEYWORD_WHITESPACE: expected keyword! operand', bang);
+    throw new CompileError(E_BANG_KEYWORD_WHITESPACE + ': expected keyword! operand', bang, E_BANG_KEYWORD_WHITESPACE);
   const operand = name(operation !== 'fork' && operation !== 'restore');
   let destination = null;
   if (operation === 'migrate') {
