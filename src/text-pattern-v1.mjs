@@ -123,6 +123,7 @@ function parseSource(src) {
       return { type: 'char', pred: (x) => x === lit };
     }
     if (c === 41 || c === 124 || c === undefined) fail('E_PATTERN_SYNTAX', 'expected an expression');
+    if (c === 125) fail('E_PATTERN_SYNTAX', 'unmatched closing brace');
     if (c === 42 || c === 43 || c === 63 || c === 123) fail('E_PATTERN_SYNTAX', 'quantifier without a target');
     i++;
     return { type: 'char', pred: (x) => x === c };
@@ -136,8 +137,8 @@ function parseSource(src) {
     return n;
   }
   function parseRepeat() {
-    let atom = parseAtom();
-    for (;;) {
+    const atom = parseAtom();
+    {
       const c = peek();
       let min, max;
       if (c === 42) { min = 0; max = Infinity; i++; }
@@ -158,7 +159,8 @@ function parseSource(src) {
       if (atom.type === 'bol' || atom.type === 'eol') fail('E_PATTERN_SYNTAX', 'cannot repeat an anchor');
       let lazy = false;
       if (peek() === 63) { lazy = true; i++; }
-      atom = { type: 'repeat', body: atom, min, max, lazy };
+      // A second quantifier is a syntax error. A grouped repeat remains valid.
+      return { type: 'repeat', body: atom, min, max, lazy };
     }
   }
   function parseConcat() {

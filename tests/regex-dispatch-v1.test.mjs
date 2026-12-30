@@ -19,7 +19,7 @@ test('real mixed descriptors execute from source and serialized IR',async()=>{
   for(let n=-250n;n<=250n;n++)assert.equal(m.classify(n),n<0n?7n:42n);
 });
 test('full-string scalar semantics and empty acceptance',async()=>{
-  for(const [p,s,v] of [['a|ab','ab',1n],['a+?','aaa',1n],['a','ba',0n],['a*','',1n],
+  for(const [p,s,v] of [['(a*)+','aaa',1n],['a|ab','ab',1n],['a+?','aaa',1n],['a','ba',0n],['a*','',1n],
     ['[😀-🙏]+','😀🙏',1n],['.','😀',1n],['é','é',0n],['\\d+','123',1n],['\\s','\u00a0',1n]]){
     assert.equal((await load(compileProgramV2(guest(p,s)))).f(),v);
   }
@@ -40,7 +40,7 @@ test('invalid source has no artifact',()=>{
   for(const s of [fixture.replace('ps[2]','ps[3]'),fixture.replace('regex! digits','regex!digits'),
     fixture.replace('regex! digits','regex ! digits'),fixture.replace('regex! digits','regex! p'),
     fixture.replace('match<int> s','match<int> n'),fixture.replace('int n','int digits'),
-    ...['[','(?=x)','(x)\\1','^a','(?:a{0}){999}{999}'].map(p=>guest(p,'x'))])
+    ...['a**','a+++','a???','a{1}*','a}','[','(?=x)','(x)\\1','^a','(?:a{0}){999}{999}'].map(p=>guest(p,'x'))])
     assert.throws(()=>compileProgramV2(s),undefined,s);
   assert.throws(()=>compileProgramV2(guest('[ab]*a[ab]{10}','a')),/E_REGEX_PROOF_BUDGET/);
 });
