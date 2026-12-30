@@ -5,16 +5,32 @@ const quota = v => Number.isInteger(v) && v >= 1 && v <= 4096;
 const receipt = (status, version, value) => Object.freeze({status, version, value});
 
 export class ReversibleScalarTurnV1 {
-  #history; #receipts; #size = 0; #cursor = 0; #used = 0; #version = 0n; #value;
+  #initial; #history; #receipts; #size = 0; #cursor = 0; #used = 0; #version = 0n; #value;
   constructor(initial, historyCapacity, commandCapacity) {
     if (!i64(initial) || !quota(historyCapacity) || !quota(commandCapacity))
       throw new RangeError('invalid scalar state or quota');
     this.#history = Array(historyCapacity).fill(null);
     this.#receipts = Array(commandCapacity).fill(null);
+    this.#initial = initial;
     this.#value = initial;
   }
   get value() { return this.#value; }
   get version() { return this.#version; }
+  // Trusted host debugging only. Replay accepted commands on a separate lane,
+  // including undo/redo, so the branch has its own deduplication and history.
+  forkAt(version) {
+    if (!i64(version) || version<0n || version>this.#version)
+      throw new RangeError('invalid replay version');
+    const branch=new ReversibleScalarTurnV1(this.#initial,this.#history.length,
+                                             this.#receipts.length);
+    for (let i=0;i<Number(version);i++) {
+      const {id,expected,kind,arg,result}=this.#receipts[i];
+      const replay=branch.apply(id,expected,kind,arg);
+      if (replay.status!=='ok' || replay.version!==result.version ||
+          replay.value!==result.value) throw new Error('scalar replay mismatch');
+    }
+    return branch;
+  }
   #fail(status) { return receipt(status, this.#version, this.#value); }
   apply(id, expected, kind, arg) {
     if (!i64(id) || id <= 0n || !i64(expected) || expected < 0n || !i64(arg) ||
@@ -77,3 +93,4 @@ export function retryAfterFailure(attempts, completed, initial, cap, deadline, e
   if (delay >= deadline - elapsed) return stop('deadline');
   return Object.freeze({decision: 'wait', delay});
 }
+

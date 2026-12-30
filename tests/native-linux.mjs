@@ -37,11 +37,11 @@ try {
     config.profile = 'regular';
     if (manager) {
       writeFileSync(manifest,base);
-      await assert.rejects(module.main(),/no declaration/);
+      await assert.rejects(module.main(),/E_NATIVE_EXIT 2/);
       writeFileSync(manifest,project);
     }
     writeFileSync(join(store,digest),'invalid');
-    await assert.rejects(module.main(),/digest mismatch/);
+    await assert.rejects(module.main(),/E_NATIVE_EXIT 64/);
     console.log(pkg,symbol,answer);
   }
 } finally { rmSync(store,{recursive:true,force:true}); }

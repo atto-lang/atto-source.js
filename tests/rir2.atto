@@ -1,0 +1,12 @@
+pub fnc main(): int {
+    let int a = 7;
+    val int b = -9223372036854775808;
+    let int c = 5;
+    let int d = 3;
+    let int e = -1;
+    a ^^= b;
+    c = c ^^ a;
+    e ^^= c;
+    d ^^= e;
+    return d;
+}

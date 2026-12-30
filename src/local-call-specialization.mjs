@@ -18,7 +18,48 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
   const reject=reason=>fail('E_STATIC_CALLABLE: '+reason);
   const variable=name=>({kind:'variable',name});
   const arg=expr=>({name:null,expr});
-  let budget=30000;
+  // A private, nonescaping forwarder has no runtime callback ABI. Check
+  // its entire body even if no call site reaches it.
+  const forwarders=new Map();
+  let budget=30000,temporary=0;
+  // Validate the closed expression language even for unused definitions.
+  // Only immutable int inputs and statically bound callback calls may occur.
+  function checkBody(e,callback,input,depth=0){
+    if(depth>64||--budget<0)reject('callback body limit');
+    if(e.kind==='int'||(e.kind==='variable'&&e.name===input))return 0;
+    if(e.kind==='neg')return checkBody(e.inner,callback,input,depth+1);
+    if(e.kind==='binary'&&['+','-','*'].includes(e.op))
+      return checkBody(e.left,callback,input,depth+1)+checkBody(e.right,callback,input,depth+1);
+    if(e.kind==='call'&&e.qualifier===null&&e.name===callback&&
+       e.args.length===1&&e.args[0].name===null)
+      return 1+checkBody(e.args[0].expr,callback,input,depth+1);
+    reject('expected checked arithmetic or a unary callback call');
+  }
+  for(const f of program.functions)if(f.paramTypes?.includes('unaryInt')){
+    const [callback,input]=f.params,b=f.body;
+    if(f.module!==null||f.pub||f.kind!=='fnc'||f.throws!==undefined||
+       f.returnType!=='int'||f.paramTypes.join(',')!=='unaryInt,int'||
+       roots.get(f.name)?.length!==1||occupied.has(f.name)||reserved(f.name)||
+       f.name==='main'||f.params.some(n=>reserved(n)||n===f.name||n==='_')||
+       !checkBody(b,callback,input))
+      reject('expected a private unary integer callback forwarder');
+    forwarders.set(f.name,b);
+  }
+  const forwards=e=>e.kind==='call'&&e.qualifier===null&&forwarders.has(e.name);
+  function needsForwarding(root){
+    if(!forwarders.size)return false;
+    const pending=[root];
+    while(pending.length){
+      const e=pending.pop();
+      if(--budget<0)reject('callback traversal limit');
+      if(forwards(e))return true;
+      if(e.kind==='binary')pending.push(e.left,e.right);
+      else if(e.kind==='neg'||e.kind==='scalarCopy')pending.push(e.inner);
+      else if(e.kind==='call'||e.kind==='methodCall')for(const arg of e.args)pending.push(arg.expr);
+    }
+    return false;
+  }
+  program.functions=program.functions.filter(f=>!f.paramTypes?.includes('unaryInt'));
   for(const owner of program.functions){
     const first=owner.body;
     // Only static signature descriptors use the string return ABI here.
@@ -31,10 +72,11 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     const exports=new Set(fncNames);
     const builtin=e=>library&&e?.kind==='call'&&e.qualifier==='Fnc'&&
       !e.virtualPath&&exports.has(e.name);
+    const isSignature=e=>e.virtualPath&&e.name==='signature'&&!e.args.length;
     let start=first;
     while(start?.kind==='local'){
       const op=start.init;
-      if(builtin(op)||['newClass','planArity','functionRef','methodRef','transform','invokePlan'].includes(op.kind)||
+      if(needsForwarding(op)||builtin(op)||isSignature(op)||['newClass','planArity','functionRef','methodRef','transform','invokePlan'].includes(op.kind)||
         (operation(op)&&roots.has(op.qualifier)&&!occupied.has(op.qualifier)&&
           !owner.params.includes(op.qualifier)))break;
       start=start.body;
@@ -45,10 +87,10 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       if(!tail?.virtualPath||tail.name!=='signature'||tail.args.length)
         reject('expected a terminal ::signature!');
     }
-    if(!descriptor&&(!start||!builtin(start)&&!['local','invokePlan','planArity'].includes(start.kind)))continue;
+    if(!descriptor&&(!start||!needsForwarding(start)&&!builtin(start)&&!['local','invokePlan','planArity'].includes(start.kind)))continue;
     if(!descriptor&&!scalar(owner))reject('requires a unique fixed int signature');
     const values=new Set(owner.params),used=new Set(owner.params),plans=new Map(),instances=new Map();
-    const aliases=new Map();
+    const aliases=new Map(),signatures=new Map();
     function libraryRef(e){
       if(e.kind==='methodRef'&&e.receiver.kind==='variable'&&e.receiver.name==='Fnc'&&
          library&&!used.has('Fnc')&&exports.has(e.name))return e.name;
@@ -157,14 +199,15 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       const slots=stage.slots?stage.slots.map(x=>x??positions[index++]):positions;
       return {...stage,slots};
     }
-    function target(e,d=0){
+    function target(e,d=0,expected=null){
       if(d>64)reject('chain limit');
       if(e.kind==='boundPlan')return e.plan;
-      if(e.kind==='functionRef')return target(e.target,d+1);
+      if(e.kind==='functionRef')return target(e.target,d+1,expected);
       if(e.kind==='methodRef')return method(e);
       if(e.kind==='variable'){
         if(plans.has(e.name))return plans.get(e.name);
-        const family=roots.get(e.name);
+        const candidates=roots.get(e.name);
+        const family=expected===null?candidates:candidates?.filter(f=>f.params.length===expected);
         if(used.has(e.name)||occupied.has(e.name)||!family)
           reject('requires unshadowed unary integer functions or bound methods');
         const fn=family[0];
@@ -215,7 +258,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       if(e.kind==='libraryInvoke')return target(e.target);
       if(e.kind==='invokePlan'){
         const base=e.target;
-        if(base.kind==='transform'||operation(base)&&!instances.has(base.qualifier))
+        if(base.kind==='boundPlan'||base.kind==='functionRef'||base.kind==='methodRef'||base.kind==='transform'||operation(base)&&!instances.has(base.qualifier))
           return target(base);
         return advance(execution(base),base.args);
       }
@@ -231,7 +274,10 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       const init=normalize(node.init);
       const alias=libraryRef(init)??adapter(init)??(init.kind==='libraryStage'?init.alias:null);
       binding(node);
-      if(alias)aliases.set(node.name,alias);
+      if(isSignature(init)){
+        // Resolve unused metadata with the same checks as a returned descriptor.
+        signatures.set(node.name,describe(init));
+      }else if(alias)aliases.set(node.name,alias);
       else if(init.kind==='newClass')instances.set(node.name,instance(init));
       else{
         const prior=execution(init);
@@ -248,14 +294,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       }
       node=node.body;
     }
-    function expand(e,depth=0){
-      if(depth>128||--budget<0)reject('composition expansion limit');
-      e=normalize(e);
-      if(e.kind==='binary'&&['+','-','*'].includes(e.op))
-        return {...e,left:expand(e.left,depth+1),right:expand(e.right,depth+1)};
-      if(e.kind==='neg'||e.kind==='scalarCopy')return {...e,inner:expand(e.inner,depth+1)};
-      if(scalarType(e.kind)||(e.kind==='variable'&&values.has(e.name)))return e;
-      if(descriptor&&e.virtualPath&&e.name==='signature'&&!e.args.length){
+    function describe(e){
         const plan=target(variable(e.qualifier));
         const inputs=plan.inputs.map(t=>'value '+t);
         const shape=plan.curry?
@@ -263,6 +302,14 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
           'fnc('+inputs.join(',')+')->'+plan.output;
         return {kind:'string',value:shape+';effects=undeclared'};
       }
+    function expand(e,depth=0){
+      if(depth>128||--budget<0)reject('composition expansion limit');
+      e=normalize(e);
+      if(e.kind==='binary'&&['+','-','*'].includes(e.op))
+        return {...e,left:expand(e.left,depth+1),right:expand(e.right,depth+1)};
+      if(e.kind==='neg'||e.kind==='scalarCopy')return {...e,inner:expand(e.inner,depth+1)};
+      if(scalarType(e.kind)||(e.kind==='variable'&&values.has(e.name)))return e;
+      if(descriptor&&isSignature(e))return describe(e);
       if(e.kind==='planArity'){
         const declaration=libraryRef(e.target);
         if(['compose','and_then'].includes(declaration))return {kind:'int',value:'2'};
@@ -271,6 +318,32 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
         const p=e.kind==='planArity'?target(e.target):plans.get(e.qualifier);
         return {kind:'int',value:String(p.curry?1:p.arity)};
       }
+      if(e.kind==='variable'&&signatures.has(e.name))reject('signature is not an integer');
+      if(forwards(e)){
+        if(used.has(e.name)||e.args.length!==2||e.args.some(a=>a.name!==null))
+          reject('expected positional callback and integer');
+        const callback=target(e.args[0].expr,0,1);
+        if(callback.arity!==1||callback.curry||callback.inputs[0]!=='int'||callback.output!=='int')reject('expected unary int callback');
+        const body=forwarders.get(e.name);
+        const init=expand(e.args[1].expr,depth+1);
+        // Preserve eager evaluation even when the body ignores or repeats x.
+        // '$' is outside the source identifier alphabet. Never expose this
+        // internal name to user resolution or inline the caller expression twice.
+        if(body.kind==='call'&&body.args[0].expr.kind==='variable')
+          return apply(callback,[arg(init)]);
+        const name='$callback_input_'+temporary++;
+        function instantiate(part,d){
+          if(d>128||--budget<0)reject('callback expansion limit');
+          if(part.kind==='variable')return variable(name);
+          if(part.kind==='int')return part;
+          if(part.kind==='neg')return {...part,inner:instantiate(part.inner,d+1)};
+          if(part.kind==='binary')return {...part,left:instantiate(part.left,d+1),
+            right:instantiate(part.right,d+1)};
+          if(part.kind!=='call')reject('invalid callback expression');
+          return apply(callback,[arg(instantiate(part.args[0].expr,d+callback.stages.length))]);
+        }
+        return {kind:'local',name,localType:'inferredInt',init,body:instantiate(body,depth+1)};
+      }
       const plan=execution(e);
       if(!plan){
         if((e.kind==='call'&&e.qualifier===null&&roots.has(e.name)&&!used.has(e.name))||
@@ -278,11 +351,14 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
           return {...e,args:e.args.map(a=>({...a,expr:expand(a.expr,depth+1)}))};
         reject('expected a supported direct invocation');
       }
+      if(e===node&&scalar(owner)&&plan.output!=='int')reject('incompatible callback return type');
       if(e.args.length!==plan.arity||plan.curry||e.args.some(a=>a.name!==null))
         reject('wrong positional argument count');
+      return apply(plan,e.args.map(a=>arg(expand(a.expr,depth+plan.stages.length))));
+    }
+    function apply(plan,args){
       const stages=plan.stages;
       if((budget-=stages.length)<0)reject('composition expansion limit');
-      let args=e.args.map(a=>arg(expand(a.expr,depth+stages.length)));
       let value;
       for(const {slots,...stage} of stages){
         let i=0;

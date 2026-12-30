@@ -1,3 +1,4 @@
+import {lowerOwnedRegion} from './rir2-core.mjs';
 import {memorySlot,groupHandler} from './actor-memory-group.mjs';
 import {compile_actor_state_counter} from './actor-state-counter.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
@@ -271,7 +272,24 @@ function lower_impl(tokens) {
 }
 
 export function transpile_to_worker(source) {
+  return compile_worker(source, false);
+}
+
+// Build-time extraction only. The region starts after local initialization
+// and ends before return. Both surrounding operations are outside its proof.
+export function extract_rir1(source) {
+  return compile_worker(source, 1);
+}
+
+export function extract_rir2(source) {
+  return compile_worker(source, 2);
+}
+
+function compile_worker(source, extract) {
   let tokens=checked_tokens(source);
+  if (extract && (!['pub','fnc'].includes(tokens[0]) ||
+      tokens.some(t=>['impl','Result','match','parse'].includes(t))))
+    throw new TranspileError(extract===2 ? 'E_RIR2_UNSUPPORTED' : 'E_RIR1_UNSUPPORTED');
   if(tokens.includes('impl') && ((tokens[0]==='declare' && tokens[1]==='class') ||
       (tokens[0]==='define' && tokens[1]==='struct')))tokens=lower_impl(tokens);
   if(tokens.includes('<<')||tokens.includes('>>'))throw new TranspileError('E_IO_UNSUPPORTED');
@@ -433,6 +451,41 @@ export function transpile_to_worker(source) {
   const ast=typed(parse_expression(),'int');
   expect(';');expect('}');
   if(i!==tokens.length)throw new TranspileError('E_TRAILING_SOURCE');
+  if (extract) {
+    const reject=()=>{throw new TranspileError(extract===2 ? 'E_RIR2_UNSUPPORTED' : 'E_RIR1_UNSUPPORTED');};
+    if ((extract===1 ? next_slot!==4 : next_slot<2 || next_slot>16) ||
+        preludes.length<=next_slot || preludes.length>next_slot+256 ||
+        ast.kind!=='local' || ast.type!=='int') reject();
+    const initial=preludes.slice(0,next_slot).map((step,i)=>{
+      if (step.kind!=='bind' || step.slot!==i || step.init.type!=='int') reject();
+      // The parser folds INT_MIN but keeps other negative literals as neg.
+      // Check signed range before bit projection, including -(INT_MIN).
+      const neg=step.init.op==='neg';
+      const literal=neg ? step.init.arg : step.init;
+      if (!Object.hasOwn(literal,'value') || typeof literal.value!=='bigint') reject();
+      const signed=neg ? -literal.value : literal.value;
+      if (signed<INT_MIN || signed>INT_MAX) reject();
+      return BigInt.asUintN(64,signed);
+    });
+    const updates=preludes.slice(next_slot).map(({kind,slot,value})=>{
+      if (kind!=='set' || value.op!=='^^' || value.type!=='int' ||
+          value.left.kind!=='local' || value.left.slot!==slot ||
+          value.right.kind!=='local' || value.right.slot===slot) reject();
+      return {dst:slot,src:value.right.slot};
+    });
+    if (extract===2) {
+      // Only initialized, private scalar lexical slots enter this region.
+      // Signed XOR commutes with projection to 64 bits. No checked arithmetic
+      // may be reinterpreted as modular arithmetic here.
+      const slots=initial.map((value,id)=>({
+        name:'v'+id,id,type:'mod64',ownership:'owned',mutable:preludes[id].mutable,value
+      }));
+      const steps=updates.map(({dst,src})=>({op:'x',dst:'v'+dst,src:'v'+src}));
+      return {...lowerOwnedRegion(slots,steps),resultSlot:ast.slot};
+    }
+    const rows=updates.map(({dst,src})=>'x'+dst+src+'\n');
+    return {rir:'RIR1\n'+rows.join(''),initial,resultSlot:ast.slot};
+  }
   let uses_shift=false;
   const emit=node=>{
     if(node.kind==='inline_task')

@@ -1,3 +1,6 @@
+// Generated subset of atto-common-source diagnostics.mjs
+const E_BANG_KEYWORD_WHITESPACE = "E_BANG_KEYWORD_WHITESPACE";
+const E_REMOVED_RT_FAIL = "E_REMOVED_RT_FAIL";
 import {architectureDeclarationsFromTokens} from "./architecture-declarations-v1.mjs";
 import {schemaBodyFromTokens,canonicalBodyIR} from "./schema-body-v1.mjs";
 import {schemaHeaderFromTokens} from "./schema-header-resolution-v1.mjs";
@@ -16,9 +19,10 @@ import {compileIntConstLambdaDirect} from './int-const-lambda-v1.mjs';
 const MAX_BYTES = 262144;
 const I64_MAX = (1n << 63n) - 1n;
 export class CompileError extends Error {
-  constructor(message, where) {
+  constructor(message, where, code) {
     super('error: ' + message + (where ? ' at ' + where.line + ':' + where.col : ''));
     this.name = 'CompileError';
+    if (code !== undefined) this.code = code;
   }
 }
 function validateSourceText(src) {
@@ -131,7 +135,7 @@ function lex(src, allowLambdaPairs = false) {
         throw new CompileError(
           'Topic.try_publish requires checked actor/group, share! and Result lowering; JS scalar backend unsupported',loc);
       if (missingBangKeywordSeparator(s, src.slice(i)))
-        throw new CompileError('E_BANG_KEYWORD_WHITESPACE: ASCII whitespace required after '+s+'!',loc);
+        throw new CompileError(E_BANG_KEYWORD_WHITESPACE + ': ASCII whitespace required after '+s+'!',loc, E_BANG_KEYWORD_WHITESPACE);
       if(s==='mut' && src[i]==='!' && src[i+1]!=='=' &&
          !(src.startsWith('!eq',i)&&!isIdentifierPart(identifierCharAt(src,i+3)))) advance();
       // Record the first contextual ownership bang so the typed Future
@@ -1547,7 +1551,7 @@ function checkedSourceTokens(source, allowLambdaPairs = false) {
   for(let i=0;i+1<tokens.length;i++) {
     const a=tokens[i],b=tokens[i+1];
     if(a.kind==='id'&&a.value==='rt'&&b.kind==='id'&&b.value==='fail')
-      throw new CompileError('E_REMOVED_RT_FAIL: use typed throw! or raise!',a);
+      throw new CompileError(E_REMOVED_RT_FAIL + ': use typed throw! or raise!',a, E_REMOVED_RT_FAIL);
   }
   // Reject affine Future violations at the compiler core boundary before IR.
   // Valid Future code still cannot execute in the scalar-only JS backend.
@@ -1973,7 +1977,7 @@ export function inspectActorLifecycle(source) {
   const bang = take('sym','!');
   if (bang.offset !== op.offset + operation.length ||
       !/[ \t\r\n\v\f]/.test(source[bang.offset+1] ?? ''))
-    throw new CompileError('E_BANG_KEYWORD_WHITESPACE: expected keyword! operand', bang);
+    throw new CompileError(E_BANG_KEYWORD_WHITESPACE + ': expected keyword! operand', bang, E_BANG_KEYWORD_WHITESPACE);
   const operand = name(operation !== 'fork' && operation !== 'restore');
   let destination = null;
   if (operation === 'migrate') {
@@ -1987,7 +1991,7 @@ export function inspectActorLifecycle(source) {
 
 /** Opt-in trusted-host profile. No native code runs at compile time.
  * Never feed this artifact into the untrusted scalar module loader. */
-export function compileNativeMain(source, policy) {
+export function lowerNativeMain(source, policy) {
   if (policy?.profile !== 'regular') throw new CompileError('E_NATIVE_DENIED');
   const {tokens, ownershipBang} = lex(source);
   let index = 0;
@@ -2023,22 +2027,63 @@ export function compileNativeMain(source, policy) {
     /^"native:([a-z_][a-z_0-9]{0,62})"$/.exec(literal.value.raw);
   if (!match) reject();
   const pkg = match[1];
-  for (const token of [';','pub','fnc','main','(',')',':','int','{','return',alias,'.']) take(token);
+  for (const token of [';','pub','fnc','main','(']) take(token);
+  let parameter;
+  if (tokens[index].value === 'Bytes') {
+    take('Bytes');
+    parameter = name();
+    if (parameter === alias) reject();
+  }
+  for (const token of [')',':','int','{','return',alias,'.']) take(token);
   const symbol = name();
   take('(');
-  const a = scalar();
-  take(',');
-  const b = scalar();
-  for (const token of [')',';','}','<eof>']) take(token);
-  function authorize() {
-    if (policy.profile !== 'regular' || policy.package !== pkg ||
-        policy.symbol !== symbol || policy.signature !== 'i64,i64->i64')
-      throw new CompileError('E_NATIVE_DENIED');
+  let plan;
+  if (parameter !== undefined) {
+    take(parameter);
+    plan = Object.freeze({package:pkg, symbol, signature:'bytes->i64'});
+  } else {
+    const a = scalar();
+    take(',');
+    const b = scalar();
+    plan = Object.freeze({package:pkg, symbol, signature:'i64,i64->i64', a, b});
   }
-  authorize();
-  return Object.freeze({async main() {
-    authorize();
-    const result = await policy.invoke(pkg, symbol, a, b);
+  for (const token of [')',';','}','<eof>']) take(token);
+  authorizeNativeMain(policy, plan);
+  return plan;
+}
+
+function authorizeNativeMain(policy, plan) {
+  if (policy?.profile !== 'regular' || policy.package !== plan.package ||
+      policy.symbol !== plan.symbol || policy.signature !== plan.signature)
+    throw new CompileError('E_NATIVE_DENIED');
+}
+
+// Read intrinsic typed array metadata rather than trusting shadowable
+// byteLength, buffer or iterator properties on caller-owned views.
+function snapshotNativeBytes(input) {
+  try {
+    const proto = Object.getPrototypeOf(Uint8Array.prototype);
+    const get = key => Object.getOwnPropertyDescriptor(proto,key).get.call(input);
+    if (get(Symbol.toStringTag) !== 'Uint8Array' || get('byteLength') > 16777216)
+      throw new Error();
+    // Reject shared backing even in other realms. A simultaneous writer
+    // could otherwise change the payload while the copy is being made.
+    Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'byteLength').get.call(get('buffer'));
+    return new Uint8Array(input);
+  } catch {
+    throw new TypeError('E_NATIVE_BYTES');
+  }
+}
+
+export function compileNativeMain(source, policy) {
+  const plan = lowerNativeMain(source, policy);
+  return Object.freeze({async main(...args) {
+    authorizeNativeMain(policy, plan);
+    const bytes = plan.signature === 'bytes->i64';
+    if (bytes && args.length !== 1) throw new TypeError('E_NATIVE_BYTES');
+    const result = bytes
+      ? await policy.invoke(plan.package, plan.symbol, snapshotNativeBytes(args[0]))
+      : await policy.invoke(plan.package, plan.symbol, plan.a, plan.b);
     if (typeof result !== 'bigint' || BigInt.asIntN(64,result) !== result)
       throw new RangeError('E_NATIVE_RESULT');
     return result;
