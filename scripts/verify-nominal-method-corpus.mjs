@@ -20,7 +20,7 @@ const COMPILER_BLOBS = Object.freeze({
   'http-actor-admission': '68e5c40ed87b963b4f3eac3634ae9e2879d13076',
   'ir-data-snapshot': '50529a0b404ea1f531be405f1e59955d989ac16c',
   'lifetime-regions-v1': '8bfe2211125d13cf114b9a1cc73b47fa14fe361c',
-  'local-call-specialization': '94f1b80c7c1b26800a4903edc281faabe5a231d5',
+  'local-call-specialization': '13fba619117a466b0673a37ef331dec7822a468f',
   'measure-prelude': '76e66e9cd9df793524ae9c61de606b99f66f1be4',
   'pipe-template-v1': '374322c940398656bd57f5c076cd3388e0a2c802',
   'portable-unicode-identifier-v1': '7292c531d0e15569398f65a02d1045c037290adc',
@@ -29,7 +29,7 @@ const COMPILER_BLOBS = Object.freeze({
   'scalar-receiver': 'fe8a7b2cbcee925855d7be6cfaa590e15e978822',
   'shared-return-lifetime-v1': '7b3ef282796f0a48d3d58f2285c6a2196c4ef8f9',
   'trap-status-projection-v2': '19095fd14c6d8a3f7146177ebd1f06e11547d5b9',
-  'verified-quantity-source': '02e4035ccdf35b01adadaa5482693c64bc4695d0',
+  'verified-quantity-source': '5c64d95f89b1c6dbd9a4c8a220eabc4fe2640046',
   'wasm-i64-kernel-v1': '6fdc1891fb2c20170fdd6e056dc033a3a932620c',
 });
 const DIAGNOSTICS = Object.freeze({

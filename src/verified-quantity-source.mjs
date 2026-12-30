@@ -324,22 +324,24 @@ export function lowerVerifiedQuantitySource(tokens,report,strict=false){
       const right=expr(0,0);compatible(left.unit,right.unit);
       const yes=new Map(facts),no=new Map(facts);
       const inverse={'<':'>=','<=':'>','>':'<=','>=':'<','==':'!=','!=':'=='};
-      if(right.range[0]===right.range[1]){
-        // Only the exact original immutable binding can be narrowed.
-        for(const [key,v] of facts)if(left.ir===v.ir){
-          const edge=(cmp)=>{
-            const n=right.range[0];
-            // A contradictory singleton on a split path cannot execute its
-            // inequality edge. Use only the representable guard domain there,
-            // not an unchecked/bottom proof of arbitrary expressions.
-            if(cmp==='!='&&bit(n)&&v.range[0]===n&&v.range[1]===n){
+      // Both projections read pre-branch facts. Only direct references
+      // identify a binding. Never project through arithmetic or a call.
+      const swap={'<':'>','<=':'>=','>':'<','>=':'<=','==':'==','!=':'!='};
+      for(const [operand,peer,cmp] of [[left,right,op],[right,left,swap[op]]]){
+        for(const [key,v] of facts)if(operand.ir===v.ir){
+          const edge=test=>{
+            const [lo,hi]=peer.range;
+            if(test==='==')return intersect(v.range,peer.range)??v.range;
+            if(test==='!='&&lo!==hi)return v.range;
+            const n=test==='<'||test==='<='?hi:lo;
+            if(test==='!='&&bit(n)&&v.range[0]===n&&v.range[1]===n){
               const domain=v.width===32?NARROW:FULL;
               return normalize(domain[0],domain[1],bit(n));
             }
-            return restrict(v.range,cmp,n);
+            return restrict(v.range,test,n);
           };
-          yes.set(key,{...v,range:edge(op)});
-          no.set(key,{...v,range:edge(inverse[op])});
+          yes.set(key,{...v,range:edge(cmp)});
+          no.set(key,{...v,range:edge(inverse[cmp])});
         }
       }
       return {ir:{kind:'compare',op,left:left.ir,right:right.ir},yes,no};
@@ -604,6 +606,12 @@ export function lowerVerifiedQuantitySource(tokens,report,strict=false){
     }
     expect('return');const v=expr(0,0);expect(';');
     boundary(result,v,'E_REFINEMENT_RETURN');
+    // Parameters cannot be reassigned. Capture only the entry val
+    // initializers, never a superseded assignment in a nested block.
+    if(result.checks.length){
+      const current=result.params.map(name=>facts.get(name));
+      proveContracts(result.checks,v,current,result.bindings);
+    }
     return v.ir;
   }
   function readContracts(params,types,result,pub){
@@ -717,7 +725,7 @@ export function lowerVerifiedQuantitySource(tokens,report,strict=false){
       locals.set(key,make(value.unit,{kind:'capture',slot},null,value.range,want?.width??(value.width||64)));
     }
     let body;
-    if(strict){if(checks.length)fail('E_VERIFY_UNSUPPORTED','strict ensures with control flow require separate proof');nextStrictSlot=bindings.length;body=strictReturn(result,locals);expect(closer);}
+    if(strict){nextStrictSlot=bindings.length;body=strictReturn({...result,checks,params,bindings},locals);expect(closer);}
     else {
       if(peek().value==='let')fail('E_REFINEMENT_BODY','mutable binding not admitted');
       expect('return');const v=expr(0,0);expect(';');expect(closer);
