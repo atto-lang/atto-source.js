@@ -157,3 +157,59 @@ test('a partial quorum leaves unused offers available',()=>{
   assert.equal(writers[2].cancel(),true);
   empty(cs);
 });
+
+test('all 144 mixed storage, readiness and quorum masks preserve unmatched inputs',()=>{
+  for (let queues=1;queues<7;queues++) for (let ready=0;ready<8;ready++)
+    for (let quota=1;quota<=3;quota++) {
+      const cs=[0,1,2].map(i=>queues&(1<<i)?new C(1):channel());
+      const offers=[],available=[];
+      cs.forEach((c,i)=>{
+        if (!(ready&(1<<i))) return;
+        available.push(i);
+        if (c.capacity) assert(c.tryWrite(BigInt(i)));
+        else offers[i]=send(c,BigInt(i));
+      });
+      const p=new Plan();
+      p.putCombination(0,cs,'quorum',quota);
+      const r=p.trySelect();
+      const expected=available.length>=quota?available.slice(0,quota):[];
+      assert.deepEqual(r?.values??[],expected.map(index=>({index,value:BigInt(index)})));
+      cs.forEach((c,i)=>{
+        if (offers[i]) assert.equal(offers[i].cancel(),!expected.includes(i));
+        else assert.equal(c.size,Number(available.includes(i) && !expected.includes(i)));
+        assert.equal(c.pendingReaders+c.pendingWriters,0);
+      });
+    }
+});
+
+test('a mixed group publishes freed capacity only after every winner detaches',async()=>{
+  const a=new C(1), b=channel(), p=new Plan(), q=new Plan();
+  assert(a.tryWrite(40n));
+  p.putCombination(0,[a,b],'all');
+  const r=p.selectLive();
+  const w=q.selectLive();
+  let snapshot;
+  const sub=a.subscribeWritable(()=>{
+    snapshot=[p.pending,q.pending,r.cancel(),w.cancel(),b.pendingWriters];
+    a.tryWrite(99n);
+  });
+  q.putWrite(0,b,2n);
+  assert.deepEqual(snapshot,[0,0,false,false,0]);
+  assert.deepEqual((await r.future).values.map(x=>x.value),[40n,2n]);
+  assert.equal((await w.future).kind,'written');
+  sub.close();
+  assert.equal(a.tryRead().value,99n);
+});
+
+test('mixed groups drain a closed queue once and leave the next sender pending',async()=>{
+  const a=new C(1), b=channel(), p=new Plan();
+  assert(a.tryWrite(40n));
+  a.close();
+  p.putCombination(0,[b,a],'all');
+  const first=send(b,2n);
+  assert.deepEqual(p.trySelect().values.map(x=>x.value),[2n,40n]);
+  assert.equal((await first.future).kind,'written');
+  const second=send(b,3n);
+  assert.equal(p.trySelect().kind,'exhausted');
+  assert(second.cancel());
+});

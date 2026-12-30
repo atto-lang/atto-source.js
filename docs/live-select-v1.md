@@ -56,10 +56,12 @@ pub susp fnc main(): int {
 Both selections commit before losing timers or subscriptions are released.
 A live edit that keeps an endpoint preserves its place in the queue.
 Removing or disabling the endpoint withdraws the offer. A snapshot still
-uses its captured arms. A compound receive can use all zero-capacity channels
-or all buffered channels. Mixing the two in one group is rejected.
+uses its captured arms. A compound receive can mix buffered and zero-capacity
+channels. A buffered input contributes its oldest queued value. Closing
+the channel leaves that value available until a winning group consumes it.
+A losing group neither advances the queue nor acknowledges a sender.
 
-For a zero-capacity group, each input needs a different pending sender.
+Each selected zero-capacity input needs a different pending sender.
 One sender offering two channels contributes at most one value. The matcher
 tries inputs in source order and can reassign an earlier match to another
 sender to reach the requested count. A partial match consumes nothing.
@@ -67,7 +69,24 @@ Only a complete match spends policy credit. All selected waits become
 terminal before cleanup runs. Other senders remain available.
 
 The experimental JS and LLVM emitters support these groups on one owner lane.
-Native consumers must opt in with both `rendezvous:true` and `groupRendezvous:true`.
+Native consumers opt into unbuffered groups with `rendezvous:true` and
+`groupRendezvous:true`. Mixed groups also require `mixedGroups:true`.
+The runtime releases newly available buffer capacity to blocked writers
+only after all participants have detached.
+
+```atto
+pub susp fnc main(): int {
+  val Channel<int> queued = Channel.new<int>(1);
+  val Channel<int> direct = Channel.new<int>(0);
+  const Future<int> pair = select<int> {
+    upon<all>(queued >> val x,direct >> val y) -> x + y;
+  };
+  writech queued,40;
+  writech direct,2;
+  const int result = await pair;
+  return result;
+}
+```
 
 Host code uses `SelectableI64Channel.rendezvous()` and plan operations.
 Direct ring probes do not match pending offers. The structured IR API

@@ -97,8 +97,6 @@ export class DynamicI64ReadPlan {
       const d = Object.getOwnPropertyDescriptor(channels,i);
       if (!d || !Object.hasOwn(d,'value')) throw new TypeError('dense channels required');
       requireChannel(d.value);
-      if (i && (capacity.call(d.value)===0)!==(capacity.call(sources[0])===0))
-        throw new TypeError('mixed buffered and unbuffered compound group');
       if (sources.includes(d.value)) throw new TypeError('duplicate combination endpoint');
       sources.push(d.value);
     }
@@ -113,7 +111,7 @@ export class DynamicI64ReadPlan {
       params[k] = d.value;
     }
     const policy = new ReadyPolicyState(params,256);
-    this.#put(key,{kind:'group',sources,quorum,mode,policy,projection,multi:capacity.call(sources[0])===0});
+    this.#put(key,{kind:'group',sources,quorum,mode,policy,projection,multi:sources.some(c=>capacity.call(c)===0)});
   }
 
   putMailbox(key, source) {
@@ -416,7 +414,7 @@ class ReadEngine {
       // Find distinct sending invocations, preserving source ordinal priority.
       // A sender may offer several channels. An augmenting path can move an
       // earlier input to another sender rather than losing a feasible quorum.
-      multi(slot,now) {
+      multi(slot,now,trigger) {
         const {arm,index,parts}=slot;
         const chosen=new Map();
         function assign(i,seen) {
@@ -437,15 +435,28 @@ class ReadEngine {
           }
           return false;
         }
-        for (let i=0;i<parts.length && chosen.size<arm.quorum;i++) assign(i,new Set());
-        if (chosen.size!==arm.quorum) return false;
+        const queues=[];
+        for (let i=0;i<parts.length && chosen.size+queues.length<arm.quorum;i++) {
+          const source=arm.sources[i];
+          if (!capacity.call(source)) assign(i,new Set());
+          else if (channelSize.call(source) && parts[i].sub.active) queues.push(i);
+        }
+        if (chosen.size+queues.length!==arm.quorum || (trigger && !chosen.has(trigger))) return false;
+        // The isolate cannot yield between this readiness check and the
+        // queue commit. Notify newly writable endpoints only after cleanup.
+        if (arm.policy.probe(now)!=='eligible') return false;
+        const batch=queues.length ? SelectableI64Channel.tryReadCombinationDeferred(
+          queues.map(i=>arm.sources[i]),queues.length) : null;
+        if (batch && batch.kind!=='value') return false;
         const values=Array.from(chosen.values(),({i,send})=>Object.freeze({index:i,value:send.arm.value}));
+        if (batch) for (const {index,value} of batch.values)
+          values.push(Object.freeze({index:queues[index],value}));
         values.sort((a,b)=>a.index-b.index);
         const receipt={kind:'combination',mode:arm.mode,values:Object.freeze(values),index};
         if (arm.projection) receipt.projection=arm.projection;
         if (keys!==null) Object.assign(receipt,{key:keys[index],version});
         // No cleanup or delivery until every participant is terminal.
-        if (!arm.policy.try_commit(now,true)) return false;
+        if (!arm.policy.try_commit(now,true)) throw Error('policy commit invariant');
         for (const {owner,send} of chosen.values()) owner.claim(send);
         generation.cursor=(index+1)%slots.length;
         wait.detach(receipt);
@@ -453,6 +464,7 @@ class ReadEngine {
         stage.retire();
         for (const sender of chosen.keys()) sender.deliver();
         wait.deliver();
+        batch?.publish();
         return true;
       },
       claim(slot,value) {
@@ -471,7 +483,7 @@ class ReadEngine {
           if (kind==='write' && other.groups.has(source)) {
             // Probe just this receiver's eligible arms. Never recursively
             // solicit a third plan through a sibling send.
-            other.poll(source);
+            other.poll(source,wait);
             if (!stage.pending()) return true;
             continue;
           }
@@ -512,7 +524,7 @@ class ReadEngine {
         previous?.retire();
         previous = null;
       },
-      poll(offered) {
+      poll(offered,trigger) {
         if (!stage.pending()) return;
         let exhausted = 0;
         const now = clock();
@@ -552,7 +564,7 @@ class ReadEngine {
           if (offered && !(arm.kind==='read' && arm.source===offered) &&
               !(arm.multi && arm.sources.includes(offered))) continue;
           if (arm.multi) {
-            if (slot.gate.kind==='ready' && stage.multi(slot,now)) return;
+            if (slot.gate.kind==='ready' && stage.multi(slot,now,trigger)) return;
             continue;
           }
           if (slot.handoff && stage.pair(slot)) return;
@@ -641,7 +653,7 @@ class ReadEngine {
           if (!disabled && gate.kind==='future') schedule(timer,index,gate.tick);
           if (!disabled) for (const source of arm.sources) {
             parts.push(acquire('read',source,index));
-            if (arm.multi) { endpoints.add(source); stage.groups.add(source); }
+            if (arm.multi && !capacity.call(source)) { endpoints.add(source); stage.groups.add(source); }
           }
         } else parts.push(acquire(arm.kind,arm.source,index));
         const handoff=(arm.kind==='read' || arm.kind==='write') && !capacity.call(arm.source);

@@ -20,9 +20,16 @@ export const rendezvousCases=[
   [plans+'p.put(2,z); p.put_after(42,0); const Selection<int> r = await select from p; return r.key;', {value:42}],
   [plans+'p.put_after(3,0); await select from p; q.put_after(42,0); '+
     'const Selection<int> r = await select from q; return r.key;', {value:42}],
-  [zero+'p.add_all(1,z,a); await select from p; return 0;', {reject:'unbuffered compound group'}],
-  [zero+'const int v = await select<int> { upon<all>(z >> val x,a >> val y) -> x + y; }; return v;',
-    {reject:'unbuffered compound group'}],
+  [zero+'p.add_all(1,z,a); '+wait+'writech a,40; writech z,2; '+
+    'const Selection<int> r = await f; return r.value_at(0) + r.value_at(1);',{value:42}],
+  [zero+'p.put_write(1,z,40); '+wait+'writech a,2; '+
+    'const int v = await select<int> { upon<all>(a >> val x,z >> val y) -> x + y; }; await f; return v;', {value:42}],
+  [zero+'writech a,42; p.add_all(1,z,a); p.put_after(2,0); await select from p; '+
+    'p.clear(); p.put(3,a); const Selection<int> r = await select from p; return r.value;', {value:42}],
+  [group+'p.add_quorum(1,2,b,a,z); '+wait+'writech a,40; writech z,2; '+
+    'const Selection<int> hit = await f; return hit.value_at(0) + hit.ordinal_at(1);',{value:42}],
+  [zero+'p.add_all(1,z,a); '+wait+'writech a,42; f.cancel(); '+
+    'p.clear(); p.put(3,a); const Selection<int> r = await select from p; await f; return r.value;', {error:'E_SELECT_CANCELLED'}],
   [group+all+flexible+'writech z,40; '+finish,{value:42}],
   [group+flexible+all+'writech z,40; '+finish,{value:42}],
   [group+flexible+'const int v = await select<int> { case<any>(z >> val x,b >> val y) -> 42; }; await f; return v;', {value:42}],

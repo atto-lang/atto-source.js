@@ -92,10 +92,11 @@ test('restart revokes a pending offer and suppresses stale delivery',async()=>{
   empty(c);
 });
 
-test('compound admission rejects a zero-capacity member before consuming buffered data',()=>{
+test('raw group probes reject unbuffered channels while plans preserve incomplete groups',()=>{
   const a=new Channel(1), b=Channel.rendezvous(), p=new Plan();
   a.tryWrite(42n);
-  assert.throws(()=>p.putCombination(1,[a,b],'any'),/unbuffered/);
+  p.putCombination(1,[a,b],'all');
+  assert.equal(p.trySelect(),null);
   assert.throws(()=>Channel.tryReadCombinationDeferred([a,b],1),/unbuffered/);
   assert.equal(a.tryRead().value,42n);
   empty(b);
