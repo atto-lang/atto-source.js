@@ -1344,6 +1344,27 @@ class Parser {
     const hasPrefix=returnFirst||angleReturn;
     let arrow=hasPrefix?false:this.eat('->');
     if(!hasPrefix&&!arrow)this.expect(':');
+    // Private factory with a statically known unary result. Only a
+    // by-value integer parameter may survive the creator's scope.
+    if(!hasPrefix&&this.unaryAliases.has(this.peek().value)){
+      this.patternAliasUses.add(this.i++);
+      if(pub||kind!=='fnc'||moduleName!==null||paramTypes.join(',')!=='int')
+        fail('E_OWNED_HANDLER: private integer factory required',start);
+      this.expect('{');this.expect('return');this.expect('|');
+      const input=this.name();
+      this.expect('|');
+      if(this.eat(':'))this.expect('int');
+      else if(this.eat('=')){
+        const eq=this.tokens[this.i-1],gt=this.peek();
+        if(gt.line!==eq.line||gt.col!==eq.col+1)fail('E_CALLBACK_TYPE: split arrow',gt);
+        this.expect('>');this.expect('int');
+      }
+      this.expect('->');
+      const body=this.expression();
+      this.expect(';');this.expect('}');
+      this.checkExpandedBudget(body);
+      return {module:null,name,kind,pub,params,paramTypes,body,returnType:'unaryInt',lambdaInput:input};
+    }
     let returnType=angleReturn?angleType:returnFirst?requestedReturnType:this.eat('void')?'void':this.eat('infer')?'infer':this.eat('string')?'string':this.valueType(true);
     // Post-type arrow is part of the canonical name-first header.
     if(!hasPrefix&&!arrow)arrow=this.eat('->');
@@ -3788,7 +3809,7 @@ function resolveProgram(parsed, indexLocals) {
       case 'seqVoidCall':return resolvedType(expr.value,owner);
       case 'rootStdoutDefer':case 'stdoutSeq':case 'taskDefer':case 'taskSet':case 'taskDeferInt':return resolvedType(expr.body,owner);
       case 'taskScope':return 'int';
-      case 'taskMutableLocal':case 'local':case 'floatLocal':case 'boolLocal':case 'stringLocal':case 'trapLocal':case 'trapOptionLocal':case 'trapBoolLocal':case 'optionBoolLocal':case 'optionLocal':case 'resultLocal':return resolvedType(expr.body,owner);
+      case 'ownedIntLocal':case 'taskMutableLocal':case 'local':case 'floatLocal':case 'boolLocal':case 'stringLocal':case 'trapLocal':case 'trapOptionLocal':case 'trapBoolLocal':case 'optionBoolLocal':case 'optionLocal':case 'resultLocal':return resolvedType(expr.body,owner);
       case 'adtMatch':return resolvedType(expr.arms[0].body,owner);
       default:fail('cannot infer resolved expression type '+expr.kind);
     }
@@ -4220,7 +4241,7 @@ function resolveProgram(parsed, indexLocals) {
                   indexLocals.get(previous.slot)?.name===expr.name)
             indexLocals.set(slot,Object.freeze({name:expr.name,mutable:true,previousSlot:previous.slot}));
         }
-        return {kind:taskMutable?'taskMutableLocal':type==='option<bool>'?'optionBoolLocal':type==='trapBoolResult'?'trapBoolLocal':type==='option<int>'?'optionLocal':type==='result<int,int>'?'resultLocal':type==='trapOptionResult'?'trapOptionLocal':type==='trapResult'?'trapLocal':type==='float'?'floatLocal':type==='bool'?'boolLocal':type==='string'?'stringLocal':'local',slot,init,
+        return {kind:expr.ownedSnapshot?'ownedIntLocal':taskMutable?'taskMutableLocal':type==='option<bool>'?'optionBoolLocal':type==='trapBoolResult'?'trapBoolLocal':type==='option<int>'?'optionLocal':type==='result<int,int>'?'resultLocal':type==='trapOptionResult'?'trapOptionLocal':type==='trapResult'?'trapLocal':type==='float'?'floatLocal':type==='bool'?'boolLocal':type==='string'?'stringLocal':'local',slot,init,
           body:resolve(expr.body,owner,depth+1,[...bindings,{name:expr.name,slot,type,writable:expr.writable===true&&type==='string',taskMutable,lexicalLet:expr.lexicalLet===true&&type==='int',literalMutable:expr.literalMutable===true||expr.literalRebind===true}])};
       }
       case 'taskScope':{
@@ -4809,6 +4830,10 @@ function emitProgram(program, options) {
         if(wantsOk!==null)return '((_checkoption('+emitExpr(expr.init.inner,depth+1)+').kind==='+JSON.stringify(wantsOk?'Some':'None')+')?('+emitExpr(expr.body.yes,depth+1)+'):('+emitExpr(expr.body.no,depth+1)+'))';
         return '((_v'+expr.slot+')=>('+emitExpr(expr.body,depth+1)+'))('+emitExpr(expr.init,depth+1)+')';
       }
+      case 'ownedIntLocal':
+        // The lifted callback has no heap identity. End the lifetime of
+        // its sole capture on normal and exceptional exits alike.
+        return '((_v'+expr.slot+')=>{try{return '+emitExpr(expr.body,depth+1)+';}finally{_v'+expr.slot+'=0n;}})('+emitExpr(expr.init,depth+1)+')';
       case 'taskMutableLocal':case 'local':case 'floatLocal':case 'boolLocal':case 'stringLocal':case 'trapOptionLocal':case 'trapBoolLocal':case 'optionBoolLocal':case 'optionLocal':case 'resultLocal':return '((_v'+expr.slot+')=>('+emitExpr(expr.body,depth+1)+'))('+emitExpr(expr.init,depth+1)+')';
       // Oreslang checked signed-i64 arithmetic is not JS BigInt.asIntN
       // wrapping arithmetic. Check the computed result before returning.
@@ -4983,7 +5008,7 @@ function emitProgram(program, options) {
       case 'seqVoidCall':return usesSymbol(expr.call)||usesSymbol(expr.value);
       case 'rootStdoutDefer':case 'stdoutSeq':case 'taskScope':case 'taskDefer':return usesSymbol(expr.body);
       case 'taskSet':case 'taskDeferInt':return usesSymbol(expr.value)||usesSymbol(expr.body);
-      case 'taskMutableLocal':case 'local':case 'floatLocal':case 'boolLocal':case 'stringLocal':case 'trapLocal':case 'trapOptionLocal':case 'trapBoolLocal':case 'optionBoolLocal':case 'optionLocal':case 'resultLocal':return usesSymbol(expr.init)||usesSymbol(expr.body);
+      case 'ownedIntLocal':case 'taskMutableLocal':case 'local':case 'floatLocal':case 'boolLocal':case 'stringLocal':case 'trapLocal':case 'trapOptionLocal':case 'trapBoolLocal':case 'optionBoolLocal':case 'optionLocal':case 'resultLocal':return usesSymbol(expr.init)||usesSymbol(expr.body);
       case 'trap':return usesSymbol(expr.inner);
       case 'trapMethod':case 'trapOptionMethod':case 'trapBoolMethod':return usesSymbol(expr.receiver);
       case 'i32Check':case 'refinementCheck':case 'neg':case 'floatNeg':case 'not':return usesSymbol(expr.inner);
@@ -5041,7 +5066,7 @@ function emitProgram(program, options) {
       case 'seqVoidCall':return usesPortableRuntime(expr.call)||usesPortableRuntime(expr.value);
       case 'rootStdoutDefer':case 'stdoutSeq':case 'taskScope':case 'taskDefer':return usesPortableRuntime(expr.body);
       case 'taskSet':case 'taskDeferInt':return usesPortableRuntime(expr.value)||usesPortableRuntime(expr.body);
-      case 'taskMutableLocal':case 'local':case 'floatLocal':case 'boolLocal':case 'stringLocal':case 'trapLocal':case 'trapOptionLocal':case 'trapBoolLocal':case 'optionBoolLocal':case 'optionLocal':case 'resultLocal':return usesPortableRuntime(expr.init)||usesPortableRuntime(expr.body);
+      case 'ownedIntLocal':case 'taskMutableLocal':case 'local':case 'floatLocal':case 'boolLocal':case 'stringLocal':case 'trapLocal':case 'trapOptionLocal':case 'trapBoolLocal':case 'optionBoolLocal':case 'optionLocal':case 'resultLocal':return usesPortableRuntime(expr.init)||usesPortableRuntime(expr.body);
       case 'i32Check':case 'refinementCheck':case 'neg':case 'floatNeg':case 'not':return usesPortableRuntime(expr.inner);
       case 'match':return usesPortableRuntime(expr.subject)||
         expr.arms.some(arm=>usesPortableRuntime(arm.body));

@@ -22,6 +22,34 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
   // its entire body even if no call site reaches it.
   const forwarders=new Map();
   let budget=30000,temporary=0;
+  const factories=new Map();
+  // Check even unused closures. Copy only the defining parameter, never
+  // re-resolve a free variable at the invocation site.
+  function lift(e,f,env,input,depth=0){
+    if(depth>64||--budget<0)reject('owned callback expansion limit');
+    if(e.kind==='int')return e;
+    if(e.kind==='variable'){
+      if(e.name===f.lambdaInput)return variable(input);
+      if(e.name===f.params[0])return variable(env);
+    }
+    if(e.kind==='neg')return {...e,inner:lift(e.inner,f,env,input,depth+1)};
+    if(e.kind==='binary'&&['+','-','*'].includes(e.op))
+      return {...e,left:lift(e.left,f,env,input,depth+1),right:lift(e.right,f,env,input,depth+1)};
+    reject('expected closed immutable integer lambda');
+  }
+  for(const f of program.functions)if(f.returnType==='unaryInt'){
+    if(program.namespace||program.modules.length||program.exportDeclarations.length||
+       roots.get(f.name)?.length!==1||occupied.has(f.name)||f.name==='main'||
+       [f.name,f.params[0],f.lambdaInput].some(n=>!n||reserved(n)||n==='_')||
+       new Set([f.name,f.params[0],f.lambdaInput]).size!==3)
+      reject('expected unique private handler factory and distinct binders');
+    lift(f.body,f,'$env','$arg');
+    factories.set(f.name,f);
+    roots.delete(f.name);
+    occupied.add(f.name);
+  }
+  program.functions=program.functions.filter(f=>!factories.has(f.name));
+  const creates=e=>e.kind==='call'&&e.qualifier===null&&factories.has(e.name);
   // Validate the closed expression language even for unused definitions.
   // Only immutable int inputs and statically bound callback calls may occur.
   function checkBody(e,callback,input,depth=0){
@@ -76,7 +104,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     let start=first;
     while(start?.kind==='local'){
       const op=start.init;
-      if(needsForwarding(op)||builtin(op)||isSignature(op)||['newClass','planArity','functionRef','methodRef','transform','invokePlan'].includes(op.kind)||
+      if(creates(op)||needsForwarding(op)||builtin(op)||isSignature(op)||['newClass','planArity','functionRef','methodRef','transform','invokePlan'].includes(op.kind)||
         (operation(op)&&roots.has(op.qualifier)&&!occupied.has(op.qualifier)&&
           !owner.params.includes(op.qualifier)))break;
       start=start.body;
@@ -161,7 +189,10 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     }
     function binding(n){
       const receiver=n.localType==='receiver'&&n.init.kind==='newClass';
-      if((!receiver&&(!n.constPairAlias||n.localType!=='inferredInt'))||used.has(n.name)||
+      // val and const mut both fix the binding. Neither grants write
+      // access to the factory's immutable captured integer.
+      const owned=creates(n.init)&&n.mutableReceiver===true;
+      if((!receiver&&((!n.constPairAlias&&!owned)||n.localType!=='inferredInt'))||used.has(n.name)||
          roots.has(n.name)||occupied.has(n.name)||reserved(n.name)||n.name==='_')
         reject('requires fresh const bindings');
       used.add(n.name);
@@ -274,7 +305,16 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       const init=normalize(node.init);
       const alias=libraryRef(init)??adapter(init)??(init.kind==='libraryStage'?init.alias:null);
       binding(node);
-      if(isSignature(init)){
+      if(creates(init)){
+        if(used.has(init.name)||init.args.length!==1||init.args[0].name!==null||
+           init.virtualPath||init.applyProduct||init.bareIntrinsic)
+          reject('expected one positional snapshot operand');
+        const env='$owned_env_'+temporary++;
+        const snapshot=expand(init.args[0].expr);
+        locals.push({kind:'local',name:env,localType:'inferredInt',ownedSnapshot:true,init:snapshot});
+        plans.set(node.name,{inputs:['int'],arity:1,output:'int',
+          stages:[{kind:'ownedLambda',env,factory:factories.get(init.name)}]});
+      }else if(isSignature(init)){
         // Resolve unused metadata with the same checks as a returned descriptor.
         signatures.set(node.name,describe(init));
       }else if(alias)aliases.set(node.name,alias);
@@ -362,7 +402,13 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       let value;
       for(const {slots,...stage} of stages){
         let i=0;
-        value={...stage,args:slots?slots.map(slot=>slot??args[i++]):args};
+        const actual=slots?slots.map(slot=>slot??args[i++]):args;
+        if(stage.kind==='ownedLambda'){
+          if(actual.length!==1||actual[0].name!==null)reject('expected unary lambda operand');
+          const input='$owned_arg_'+temporary++;
+          value={kind:'local',name:input,localType:'inferredInt',init:actual[0].expr,
+            body:lift(stage.factory.body,stage.factory,stage.env,input)};
+        }else value={...stage,args:actual};
         args=[arg(value)];
       }
       return value;
