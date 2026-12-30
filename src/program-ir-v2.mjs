@@ -186,7 +186,9 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
   if(!moduleNames.length&&!sourceFunctions.length&&!sourceGenerators.length&&!sourceClasses.length)
     fail('empty program');
   const classNames=new Set(),classHeaders=sourceClasses.map(cls=>{
-    record(cls,['name','pub','methods'],'class');
+    const hasField=Object.hasOwn(cls,'finalInt');
+    record(cls,hasField?['name','pub','methods','finalInt']:['name','pub','methods'],'class');
+    const finalInt=hasField?classIdent(cls.finalInt,'final int field'):null;
     const name=classIdent(cls.name,'class name');
     if(classNames.has(name)||seenModules.has(name))fail('duplicate class/module '+name);
     classNames.add(name);
@@ -213,7 +215,8 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
       return {name:methodName,pub:method.pub,params:[...params],
         paramTypes:[...paramTypes],returnType,body:method.body};
     });
-    return {name,pub:cls.pub,methods};
+    if(finalInt&&methods.some(m=>m.name===finalInt))fail('conflicting field and method');
+    return {name,pub:cls.pub,methods,...(finalInt?{finalInt}:{})};
   });
   const slots=new Set(),symbolKinds=new Map(),exportNames=new Set(moduleNames);
   const headers=sourceFunctions.map(f=>{
@@ -248,7 +251,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
     const returnType=typed?f.returnType:'int';
     if((returnType==='float'||paramTypes.includes('float'))&&(f.kind!=='fnc'||module!==null||explicitThrows))
       fail('E_FLOAT_CALLABLE_PROFILE: root fnc without explicit throws required');
-    if(returnType!=='void'&&!types.includes(returnType)&&!(returnType==='result<int,string>'&&!f.pub))fail('unsupported function return type');
+    if(!(returnType==='string'&&f.kind==='fnc'&&module===null&&!params.length&&!explicitThrows)&&returnType!=='void'&&!types.includes(returnType)&&!(returnType==='result<int,string>'&&!f.pub))fail('unsupported function return type');
     if(returnType==='void'&&f.body!==null)fail('void function body must be null');
     if(returnType!=='void'&&(f.body===null||typeof f.body!=='object'))
       fail('nonvoid function requires an expression body');
@@ -483,12 +486,14 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         if(expected!=='symbol')fail('Symbol literal type mismatch');
         return {kind:'symbol',value:symbolName(expr.value)};
       case 'newClass': {
-        record(expr,['kind','classIndex'],'class construction');
+        const stored=Object.hasOwn(expr,'initial');
+        record(expr,stored?['kind','classIndex','initial']:['kind','classIndex'],'class construction');
         if(!Number.isSafeInteger(expr.classIndex)||Object.is(expr.classIndex,-0)||
            expr.classIndex<0||expr.classIndex>=classHeaders.length)
           fail('invalid class construction target');
         if(expected!=='class:'+expr.classIndex)fail('class construction type mismatch');
-        return {kind:'newClass',classIndex:expr.classIndex};
+        if(stored!==!!classHeaders[expr.classIndex].finalInt)fail('constructor field mismatch');
+        return {kind:'newClass',classIndex:expr.classIndex,...(stored?{initial:int(expr.initial)}:{})};
       }
       case 'methodCall':
       case 'namedMethodCall': {
@@ -1012,12 +1017,17 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
       default:fail('unsupported expression kind');
     }
   }
+  const fieldReaders=new Set(classHeaders.filter(c=>c.finalInt).flatMap(c=>c.methods));
   function methodNode(expr,method,depth=0,expected=method.returnType){
     if(++nodes>LIMIT_NODES||depth>LIMIT_DEPTH)fail('method expression complexity exceeded');
     if(!expr||typeof expr!=='object'||Array.isArray(expr))fail('invalid method expression');
     const desc=Object.getOwnPropertyDescriptor(expr,'kind');
     if(!desc||!Object.hasOwn(desc,'value'))fail('invalid method expression kind');
     switch(desc.value){
+      case 'selfField':
+        record(expr,['kind'],'final field read');
+        if(expected!=='int'||!fieldReaders.has(method))fail('invalid final field read');
+        return {kind:'selfField'};
       case 'int':
         record(expr,['kind','value'],'method int');
         if(expected!=='int')fail('method int type mismatch');
@@ -1102,12 +1112,20 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
   }
   const functions=headers.map((f,i)=>({...f,
     body:f.returnType==='void'?null:node(sourceFunctions[i].body,i,0,f.returnType??'int')}));
+  // Validate only the sanitized IR. A descriptor is a literal and cannot
+  // include captured data, indirect calls or arbitrary returned expressions.
+  for(const f of functions)if(f.returnType==='string'){
+    const text=f.body.value;
+    if(f.body.kind!=='string'||!/^fnc\((?:value (?:int|float|bool)(?:,value (?:int|float|bool))*)?\)->(?:fnc\(value (?:int|float|bool)\)->)*(?:int|float|bool);effects=undeclared$/.test(text)||
+       (text.includes('->fnc(')&&(text.includes(',')||text.startsWith('fnc()'))))
+      fail('invalid scalar signature descriptor');
+  }
   const generators=generatorHeaders.map((gen,i)=>({
     ...gen,
     yields:gen.yields.map(expr=>node(expr,headers.length+i,0,gen.elementType))
   }));
   const classes=classHeaders.map(cls=>({
-    name:cls.name,pub:cls.pub,
+    name:cls.name,pub:cls.pub,...(cls.finalInt?{finalInt:cls.finalInt}:{}),
     methods:cls.methods.map(method=>({
       ...method,
       body:method.returnType==='void'?null:methodNode(method.body,method,0,method.returnType)

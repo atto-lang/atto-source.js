@@ -1,6 +1,6 @@
 import {fncNames} from './fnc-names.mjs';
 // Specialize nonescaping, fixed scalar callables before ordinary checked resolution.
-// Only immutable scalar captures and identity-free fieldless receivers qualify.
+// Only immutable scalar captures and read-only scalar or fieldless receivers qualify.
 // Plans store stages in evaluation order. Bound both composition and expansion.
 export function specializeLocalCalls(program,fail,remaining,reserved){
   const roots=new Map(),classes=new Map(),occupied=new Set(program.modules);
@@ -62,22 +62,33 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
   program.functions=program.functions.filter(f=>!f.paramTypes?.includes('unaryInt'));
   for(const owner of program.functions){
     const first=owner.body;
+    // Only static signature descriptors use the string return ABI here.
+    const descriptor=owner.returnType==='string';
+    if(descriptor&&(owner.kind!=='fnc'||owner.module!==null||owner.params.length||
+       owner.throws!==undefined||owner.genericParameter!==undefined))reject('expected a closed metadata function');
     if(owner.module!==null)continue;
     // Standard declarations in the fixed-int prelude. A nominal Fnc wins.
     const library=!occupied.has('Fnc')&&!roots.has('Fnc')&&!owner.params.includes('Fnc');
     const exports=new Set(fncNames);
     const builtin=e=>library&&e?.kind==='call'&&e.qualifier==='Fnc'&&
       !e.virtualPath&&exports.has(e.name);
+    const isSignature=e=>e.virtualPath&&e.name==='signature'&&!e.args.length;
     let start=first;
     while(start?.kind==='local'){
       const op=start.init;
-      if(needsForwarding(op)||builtin(op)||['signatureQuery','newClass','planArity','functionRef','methodRef','transform','invokePlan'].includes(op.kind)||
+      if(needsForwarding(op)||builtin(op)||isSignature(op)||['newClass','planArity','functionRef','methodRef','transform','invokePlan'].includes(op.kind)||
         (operation(op)&&roots.has(op.qualifier)&&!occupied.has(op.qualifier)&&
           !owner.params.includes(op.qualifier)))break;
       start=start.body;
     }
-    if(!start||!needsForwarding(start)&&!builtin(start)&&!['local','invokePlan','planArity'].includes(start.kind))continue;
-    if(!scalar(owner))reject('requires a unique fixed int signature');
+    if(descriptor){
+      let tail=first;
+      while(tail?.kind==='local')tail=tail.body;
+      if(!tail?.virtualPath||tail.name!=='signature'||tail.args.length)
+        reject('expected a terminal ::signature!');
+    }
+    if(!descriptor&&(!start||!needsForwarding(start)&&!builtin(start)&&!['local','invokePlan','planArity'].includes(start.kind)))continue;
+    if(!descriptor&&!scalar(owner))reject('requires a unique fixed int signature');
     const values=new Set(owner.params),used=new Set(owner.params),plans=new Map(),instances=new Map();
     const aliases=new Map(),signatures=new Map();
     function libraryRef(e){
@@ -165,16 +176,22 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     }
     function instance(e){
       const obj=e.kind==='variable'?instances.get(e.name):e;
-      if(obj?.kind!=='newClass'||obj.args.length||!classes.has(obj.name))
-        reject('requires a fieldless class with an empty constructor');
+      if(obj?.kind!=='newClass'||!classes.has(obj.name))reject('requires a known class');
+      // Metadata may erase the constructor. Accept only total, inert inputs.
+      if(classes.get(obj.name).finalInt){
+        const [a]=obj.args;
+        if(obj.args.length!==1||a.name!==null||a.expr.kind!=='int'||
+           BigInt(a.expr.value)<-(1n<<63n)||BigInt(a.expr.value)>=(1n<<63n))
+          reject('expected one positional integer literal');
+      }else if(obj.args.length)reject('requires a fieldless class with an empty constructor');
       return obj;
     }
     function method(e){
       const receiver=instance(e.receiver);
       const family=classes.get(receiver.name).methods.filter(m=>m.name===e.name);
       const m=family[0];
-      if(family.length!==1||!m.pub||m.returnType!=='int'||m.paramTypes.some(t=>t!=='int'))
-        reject('requires a unique public integer method');
+      if(family.length!==1||!m.pub||!scalarType(m.returnType)||!m.paramTypes.every(scalarType))
+        reject('requires a unique public scalar method');
       return {...signature(m),arity:m.params.length,stages:[{kind:'methodCall',receiver,name:e.name}]};
     }
     function fill(stage,positions){
@@ -257,14 +274,9 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       const init=normalize(node.init);
       const alias=libraryRef(init)??adapter(init)??(init.kind==='libraryStage'?init.alias:null);
       binding(node);
-      if(init.kind==='signatureQuery'){
-        // Non-escaping compile-time descriptor. Keep its name unavailable
-        // as a scalar or callable. Only fixed int plans reach this point.
-        const plan=target(init.target);
-        if(plan.curry)reject('nested callable signature unsupported');
-        const signature=Object.freeze({parameters:Object.freeze([...plan.inputs]),
-          result:plan.output,effects:Object.freeze([])});
-        signatures.set(node.name,signature);
+      if(isSignature(init)){
+        // Resolve unused metadata with the same checks as a returned descriptor.
+        signatures.set(node.name,describe(init));
       }else if(alias)aliases.set(node.name,alias);
       else if(init.kind==='newClass')instances.set(node.name,instance(init));
       else{
@@ -282,6 +294,14 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       }
       node=node.body;
     }
+    function describe(e){
+        const plan=target(variable(e.qualifier));
+        const inputs=plan.inputs.map(t=>'value '+t);
+        const shape=plan.curry?
+          inputs.reduceRight((tail,t)=>'fnc('+t+')->'+tail,plan.output):
+          'fnc('+inputs.join(',')+')->'+plan.output;
+        return {kind:'string',value:shape+';effects=undeclared'};
+      }
     function expand(e,depth=0){
       if(depth>128||--budget<0)reject('composition expansion limit');
       e=normalize(e);
@@ -289,6 +309,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
         return {...e,left:expand(e.left,depth+1),right:expand(e.right,depth+1)};
       if(e.kind==='neg'||e.kind==='scalarCopy')return {...e,inner:expand(e.inner,depth+1)};
       if(scalarType(e.kind)||(e.kind==='variable'&&values.has(e.name)))return e;
+      if(descriptor&&isSignature(e))return describe(e);
       if(e.kind==='planArity'){
         const declaration=libraryRef(e.target);
         if(['compose','and_then'].includes(declaration))return {kind:'int',value:'2'};
@@ -330,6 +351,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
           return {...e,args:e.args.map(a=>({...a,expr:expand(a.expr,depth+1)}))};
         reject('expected a supported direct invocation');
       }
+      if(e===node&&scalar(owner)&&plan.output!=='int')reject('incompatible callback return type');
       if(e.args.length!==plan.arity||plan.curry||e.args.some(a=>a.name!==null))
         reject('wrong positional argument count');
       return apply(plan,e.args.map(a=>arg(expand(a.expr,depth+plan.stages.length))));
@@ -345,6 +367,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       }
       return value;
     }
+    if(descriptor&&locals.length)reject('cannot discard scalar evaluation for metadata');
     let result=expand(node);
     for(let i=locals.length-1;i>=0;i--)result={...locals[i],body:result};
     owner.body=result;

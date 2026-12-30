@@ -45,3 +45,33 @@ test('nominal method names cannot capture scoped intrinsics',async()=>{
   assert.throws(()=>compile(src('return c::arity!;')),/E_RECEIVER_CAPTURE/);
   assert.equal(await run(src('const g=c.arity::ref;const a=f(42);return g!;')),42n);
 });
+
+const pair=`define class PairCounter as
+  private let int left = 10;
+  private let int right = 3;
+  pub update(int x): int { set self.left <- self.left + x; return self.right; }
+  pub adjust(int y): int { set self.right <- self.left - y; return self.right; }
+  pub first(): int { return self.left; }
+  pub second(): int { return self.right; }
+end `;
+const two=body=>pair+main('const mut c=new PairCounter();const f=c.update::ref;'+body);
+test('write, return, and source fields resolve independently',async()=>{
+  const source=two('const old=f(5);const b=c.adjust(2);const a=c.first();return old*10000+a*100+b;');
+  assert.equal(await run(source),31513n);
+});
+test('receiver versions are private to each construction and visible through aliases',async()=>{
+  const source=two('val d=new PairCounter();const g=f::ref;const h=d.update::ref;'+
+    'const a=f(4);const b=g(6);const q=h(1);const l=c.first();const r=d.first();return l*100+r;');
+  assert.equal(await run(source),2011n);
+});
+test('discarded write still traps, including in tail position',async()=>{
+  for(const body of ['return f(9223372036854775807);','const a=f(9223372036854775807);return 0;'])
+    await assert.rejects(run(two(body)),/overflow/i);
+});
+test('reject bad fields even on unused methods',()=>{
+  const source=two('return 1;');
+  for(const bad of [source.replace('int right','int left'),source.replace('pub first','pub right'),
+    source.replace('self.left -','self.absent -'),source.replace('return self.left','return self.unknown'),
+    source.replace('set self.right','set self.missing')])
+    assert.throws(()=>compile(bad),/E_RECEIVER_FIELD/);
+});

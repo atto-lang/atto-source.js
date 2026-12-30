@@ -1,20 +1,27 @@
-// Closed, private, single-field class profile. No escaping receiver ABI.
+// Closed, private, integer-field class profile. No escaping receiver ABI.
 // Parse the complete declaration, including uncalled methods.
 export function readScalarReceiver(parser,name,fail){
   const p=parser;
-  p.expect('private');p.expect('let');p.expect('int');
-  const field=p.classIdentifier();
-  if(field==='self')fail('E_RECEIVER_FIELD: reserved field');
-  p.expect('=');
-  const initial=p.integer(p.eat('-'));
-  p.expect(';');
-  const methods=new Map();
-  function fieldAccess(){p.expect('self');p.expect('.');p.expect(field);}
+  const fields=new Map(),methods=new Map();
+  do {
+    p.expect('private');p.expect('let');p.expect('int');
+    const field=p.classIdentifier();
+    if(field==='self'||fields.has(field))fail('E_RECEIVER_FIELD: duplicate or reserved field');
+    p.expect('=');
+    fields.set(field,p.integer(p.eat('-')));
+    p.expect(';');
+  }while(p.peek().value==='private');
+  function fieldAccess(){
+    p.expect('self');p.expect('.');
+    const key=p.classIdentifier();
+    if(!fields.has(key))fail('E_RECEIVER_FIELD: undeclared field '+key);
+    return key;
+  }
   while(!p.eat('end')){
     if(methods.size>=256)fail('E_RECEIVER_FIELD: method limit');
     p.expect('pub');p.eatMethodMarker();
     const method=p.classIdentifier();
-    if(methods.has(method)||method===field||method==='self')fail('E_RECEIVER_FIELD: duplicate member');
+    if(methods.has(method)||fields.has(method)||method==='self')fail('E_RECEIVER_FIELD: duplicate member');
     p.expect('(');
     let param=null;
     if(!p.eat(')')){
@@ -25,9 +32,9 @@ export function readScalarReceiver(parser,name,fail){
     }
     if(!p.eat('->'))p.expect(':');
     p.expect('int');p.expect('{');
-    let op=null,delta=null;
+    let op=null,delta=null,destination=null,source=null;
     if(p.eat('set')){
-      fieldAccess();p.expect('<-');fieldAccess();
+      destination=fieldAccess();p.expect('<-');source=fieldAccess();
       op=p.peek().value;
       if(!['+','-'].includes(op))fail('E_RECEIVER_FIELD: expected checked update');
       p.i++;
@@ -35,11 +42,11 @@ export function readScalarReceiver(parser,name,fail){
       else delta=p.integer();
       p.expect(';');
     }else if(param!==null)fail('E_RECEIVER_FIELD: getter must be nullary');
-    p.expect('return');fieldAccess();p.expect(';');p.expect('}');
-    methods.set(method,{op,delta,arity:param===null?0:1});
+    p.expect('return');const output=fieldAccess();p.expect(';');p.expect('}');
+    methods.set(method,{destination,source,output,op,delta,arity:param===null?0:1});
   }
   if(!methods.size)fail('E_RECEIVER_FIELD: missing method');
-  return {name,pub:false,methods:[],scalarReceiver:{initial,methods}};
+  return {name,pub:false,methods:[],scalarReceiver:{fields,methods}};
 }
 
 // Scalar replacement is legal only for straight-line code whose only
@@ -74,16 +81,28 @@ export function lowerScalarReceivers(program,fail,reserved){
       if(method.op&&!receiver.mutable)reject('write requires mutable receiver');
       return {receiver,method};
     }
-    function result(e){
+    let version=0;
+    function result(e,binding=null){
       if(e.kind!=='call')return scalar(e);
       if(e.virtualPath||e.applyProduct||e.bareIntrinsic)reject('expected ordinary receiver call');
       const ref=e.qualifier===null?refs.get(e.name):select(e.qualifier,e.name);
       if(!ref||e.args.length!==ref.method.arity||e.args.some(a=>a.name!==null))
         reject('invalid bound call');
       const {receiver,method}=ref;
-      if(!method.op)return receiver.value;
-      return {kind:'binary',op:method.op,left:receiver.value,
+      const read=key=>receiver.versions.get(key)??{kind:'int',value:receiver.type.fields.get(key)};
+      if(!method.op)return read(method.output);
+      const update={kind:'binary',op:method.op,left:read(method.source),
         right:method.arity?scalar(e.args[0].expr):{kind:'int',value:method.delta}};
+      if(method.destination===method.output){
+        if(binding!==null)receiver.versions.set(method.destination,{kind:'variable',name:binding});
+        return update;
+      }
+      // Preserve the checked write even if its value is never read. Keep
+      // the returned field distinct from the updated field's SSA version.
+      const name='$receiver_update_'+version++;
+      locals.push({kind:'local',name,init:update,localType:'inferredInt'});
+      receiver.versions.set(method.destination,{kind:'variable',name});
+      return read(method.output);
     }
     let node=fn.body;
     while(node.kind==='local'){
@@ -92,8 +111,8 @@ export function lowerScalarReceivers(program,fail,reserved){
         reject('duplicate or reserved binding');
       if(init.kind==='newClass'){
         const type=types.get(init.name);
-        if(!type||init.args.length||node.localType!=='inferredInt')reject('expected fresh receiver');
-        objects.set(name,{type,mutable:node.mutableReceiver,value:{kind:'int',value:type.initial}});
+        if(!type||init.args.length||!['inferredInt','receiver'].includes(node.localType))reject('expected fresh receiver');
+        objects.set(name,{type,mutable:node.mutableReceiver,versions:new Map()});
       }else{
         if(!node.constPairAlias||node.localType!=='inferredInt')reject('expected immutable local');
         if(init.kind==='methodRef'&&init.receiver.kind==='variable'){
@@ -103,12 +122,8 @@ export function lowerScalarReceivers(program,fail,reserved){
           if(source.kind!=='variable'||!refs.has(source.name))reject('unsupported alias');
           refs.set(name,refs.get(source.name));
         }else{
-          const expr=result(init);
+          const expr=result(init,name);
           locals.push({...node,init:expr});
-          if(init.kind==='call'){
-            const ref=init.qualifier===null?refs.get(init.name):select(init.qualifier,init.name);
-            if(ref.method.op)ref.receiver.value={kind:'variable',name};
-          }
           values.add(name);
         }
       }
