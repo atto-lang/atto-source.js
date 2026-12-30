@@ -1181,9 +1181,18 @@ class Parser {
       if(this.peek().value==='end')fail('E_CLASS_FIELD_UNSUPPORTED: no receiver methods');
       (this.literalReceivers??=new Map()).set(name,initial);
     }
-    if(!finalInt&&this.peek().value==='final'&&this.tokens[this.i+1]?.value==='int'&&
-       this.tokens[this.i+3]?.value===';'){
-      this.i+=2;finalInt=this.classIdentifier();this.expect(';');
+    // Closed classes only. A literal default is overwritten by the
+    // mandatory identity constructor before any method can observe it.
+    // The closed method grammar permits only reads of self. A mutable
+    // declaration alone does not grant permission to write through self.
+    const mutableField=!pub&&!implementsNames.length&&this.peek().value==='pub'&&
+      this.tokens[this.i+1]?.value==='mut'&&this.tokens[this.i+2]?.value==='int';
+    if(mutableField||(!finalInt&&this.peek().value==='final'&&this.tokens[this.i+1]?.value==='int'&&
+       this.tokens[this.i+3]?.value===';')){
+      this.i+=mutableField?3:2;
+      finalInt=this.classIdentifier();
+      if(mutableField){this.expect('=');this.integer(this.eat('-'));}
+      this.expect(';');
       this.expect('constructor');this.expect('(');this.expect('int');
       const param=this.classIdentifier();
       this.expect(')');this.expect('{');this.expect('self');this.expect('.');

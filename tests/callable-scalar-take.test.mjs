@@ -9,16 +9,15 @@ async function run(source,expected){
   assert.equal(module.main(),BigInt(expected));
 }
 
-// Same guest sources as the Rust compiler. Keep the unsupported receiver
-// explicit so a rejection cannot count as successful execution.
+// Same guest sources as the Rust compiler.
 const vectors=JSON.parse(readFileSync(new URL('./callable-ownership-captures-v1.json',import.meta.url)));
 assert.equal(vectors.cases.length,28);
 for(const c of vectors.cases){
   if(c.id==='method'){
-    test('mutable receiver remains unsupported',()=>assert.throws(()=>compile(c.source),/reserved callable name mut/));
+    test(c.id,()=>run(c.source,c.expectedReturn));
     test('final receiver and moved operand',()=>run(c.source.replace('pub mut int count=0;','final int count;'),42));
   }else if(c.reject){
-    const pattern=c.reject==='E_MOVED'?/E_MOVED/:/E_STATIC_CALLABLE|OWNERSHIP_BANG_BACKEND_UNSUPPORTED|reserved callable name/;
+    const pattern=c.reject==='E_MOVED'?/E_MOVED/:/E_STATIC_CALLABLE|OWNERSHIP_BANG_BACKEND_UNSUPPORTED|expected constructor/;
     test(c.id,()=>assert.throws(()=>compile(c.source),pattern));
   }else test(c.id,()=>run(c.source,c.expectedReturn));
 }
@@ -46,3 +45,14 @@ for(const body of [
   'val n=8;const f=sub::partial $,take! n;return f::call take! n;',
   'let int n=8;const f=sub::partial $,take! n;return f(50);',
 ])test(body,()=>assert.throws(()=>compile('fnc sub(int a,int b):int{return a-b;}pub fnc main():int{'+body+'}'),/E_MOVED|E_STATIC_CALLABLE|OWNERSHIP_BANG_BACKEND_UNSUPPORTED/));
+
+const bound=vectors.cases.find(c=>c.id==='method').source;
+for(const [name,source] of [
+  ['read-only self',bound.replace('return self.count+x+y;', 'self.count=self.count+x;return self.count+y;')],
+  ['different field',bound.replace('self.count=start','self.other=start')],
+  ['nonidentity constructor',bound.replace('self.count=start','self.count=start+1')],
+  ['effectful default',bound.replace('count=0','count=sub(1,1)')],
+  ['overflowing default',bound.replace('count=0','count=9223372036854775808')],
+  ['transfer of receiver',bound.replace('take! n','take! c')],
+  ['read after transfer',bound.replace('return g(1)','return g(n)')],
+])test(name,()=>assert.throws(()=>compile(source),error=>error.name==='ProgramCompileError'));

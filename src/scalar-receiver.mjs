@@ -118,6 +118,7 @@ export function lowerScalarReceivers(program,fail,reserved){
     for(let n=fn.body;;n=n.body){
       const e=n.kind==='local'?n.init:n;
       if(e.kind==='call'&&e.qualifier===null)last.set(e.name,pos);
+      if(e.kind==='call'&&e.virtualPath&&e.name==='call')last.set(e.qualifier,pos);
       if(e.kind==='variable')last.set(e.name,pos);
       if(e.kind==='functionRef')last.set(e.target.name,pos);
       if(n.kind!=='local')break;
@@ -144,6 +145,12 @@ export function lowerScalarReceivers(program,fail,reserved){
     let version=0;
     function result(e,binding=null){
       if(e.kind!=='call')return scalar(e);
+      // ::do retains the root name. ::call carries it as qualifier.
+      // Both names are also counted in the last-use scan above.
+      if(e.virtualPath){
+        const target=e.qualifier===null?e.name:e.name==='call'?e.qualifier:null;
+        if(refs.has(target))e={...e,name:target,qualifier:null,virtualPath:false};
+      }
       if(e.virtualPath||e.applyProduct||e.bareIntrinsic)reject('expected ordinary receiver call');
       const ref=e.qualifier===null?refs.get(e.name):select(e.qualifier,e.name);
       if(!ref||e.args.length!==ref.method.arity||e.args.some(a=>a.name!==null))
