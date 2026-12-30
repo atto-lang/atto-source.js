@@ -1,0 +1,31 @@
+name: Restricted JS counter TCP bank recovery (host storage)
+on:
+  pull_request:
+    paths:
+      - 'src/transpile-worker.mjs'
+      - 'src/durable-scalar-codec-v1.mjs'
+      - 'tests/durable-bank-crash.test.mjs'
+      - 'tests/fixtures/durable-bank-*.mjs'
+      - 'tests/durable-counter-actor-v1.test.mjs'
+      - '.github/workflows/durable-bank-recovery.yml'
+permissions:
+  contents: read
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Replay exact guest-emission and crash cases
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          node --test tests/durable-bank-crash.test.mjs tests/durable-counter-actor-v1.test.mjs

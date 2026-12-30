@@ -1,0 +1,31 @@
+name: JS cross-pool u64 parity
+on:
+  pull_request:
+    paths: ['tests/cross-pool-u64-parity.mjs','src/multi-pool-reservation-ledger-v1.mjs','.github/workflows/cross-pool-u64-parity.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay exact ledger and boundary corpus
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters src/multi-pool-reservation-ledger-v1.mjs)" = fc9709b260575562d2cc9aa76faaa6a2ce977043
+          test "$(git hash-object --no-filters tests/cross-pool-u64-parity.mjs)" = 423f523b513c54509972f8e489f208a41ae47af3
+          node --version
+          node tests/cross-pool-u64-parity.mjs | tee "$RUNNER_TEMP/normal.log"
+          node --jitless tests/cross-pool-u64-parity.mjs | tee "$RUNNER_TEMP/jitless.log"
+          grep -Fx 'JS_CROSS_POOL_PASS cases=64000 accepted=10136 denied=53864 zero_admissions=3584' "$RUNNER_TEMP/normal.log"
+          cmp "$RUNNER_TEMP/normal.log" "$RUNNER_TEMP/jitless.log"
+          git diff --exit-code HEAD --

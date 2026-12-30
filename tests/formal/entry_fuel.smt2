@@ -1,0 +1,63 @@
+; Abstract state of emitted entry-metering-v1.mjs. Source blob f9ea220db150dfd2564034a830e951b7686c01df.
+; A live call increments ticks; every 128th attempt decrements polls.
+; The 4096th attempt traps, after which _exhausted is permanent.
+(set-logic QF_LIA)
+(declare-const ticks Int)
+(declare-const polls Int)
+(declare-const attempts Int)
+(define-fun invariant ((t Int) (p Int) (a Int)) Bool
+  (and (<= 0 p) (<= p 32) (<= 0 t) (< t 128)
+       (=> (= p 0) (= t 0)) (= a (+ (* 128 (- 32 p)) t))))
+(define-fun poll () Bool (and (> polls 0) (= ticks 127)))
+(define-fun next-polls () Int (ite poll (- polls 1) polls))
+(define-fun next-ticks () Int (ite (= polls 0) 0 (ite poll 0 (+ ticks 1))))
+(define-fun next-attempts () Int (ite (= polls 0) attempts (+ attempts 1)))
+(define-fun admitted () Bool (and (> polls 0) (> next-polls 0)))
+; Initial state.
+(push)
+(assert (not (invariant 0 32 0)))
+(check-sat)
+(pop)
+; Induction preserves invariant.
+(push)
+(assert (invariant ticks polls attempts))
+(assert (not (invariant next-ticks next-polls next-attempts)))
+(check-sat)
+(pop)
+; No success after 4095 admitted entry attempts.
+(push)
+(assert (invariant ticks polls attempts))
+(assert admitted)
+(assert (>= next-attempts 4096))
+(check-sat)
+(pop)
+; Every live state with fewer than 4095 attempts admits the next entry.
+(push)
+(assert (invariant ticks polls attempts))
+(assert (< attempts 4095))
+(assert (not admitted))
+(check-sat)
+(pop)
+; The 4096th attempt traps and sets polls to zero.
+(push)
+(assert (invariant ticks polls attempts))
+(assert (= attempts 4095))
+(assert (or admitted (not (= next-polls 0)) (not (= next-attempts 4096))))
+(check-sat)
+(pop)
+; Terminal state is absorbing, even with unlimited subsequent calls.
+(push)
+(assert (invariant ticks polls attempts))
+(assert (= polls 0))
+(assert (or admitted (not (= next-polls polls)) (not (= next-ticks ticks)) (not (= next-attempts attempts))))
+(check-sat)
+(pop)
+; Mutation: replenishing hard fuel after a trap permits another admission.
+(push)
+(assert (invariant ticks polls attempts))
+(assert (= polls 0))
+(assert (= attempts 4096))
+(assert (invariant 0 32 0))
+(assert (> 32 0))
+(check-sat)
+(pop)

@@ -1,0 +1,31 @@
+name: Cross-pool u64 accounting proof (model only)
+on:
+  pull_request:
+    paths: ['formal/cross-pool-u64-accounting.smt2', '.github/workflows/cross-pool-u64-accounting-proof.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay exact unsigned accounting model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/cross-pool-u64-accounting.smt2)" = 983eacccf47f5f35d9c59e9d4aa4968d68e658b9
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 45s z3 -smt2 formal/cross-pool-u64-accounting.smt2 > "$RUNNER_TEMP/ledger-proof.out"
+          cat "$RUNNER_TEMP/ledger-proof.out"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/ledger-proof.out"
+          test -z "$(git status --porcelain --untracked-files=all)"

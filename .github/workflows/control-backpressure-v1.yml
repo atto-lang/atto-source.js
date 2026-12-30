@@ -1,0 +1,27 @@
+name: Source-local CONTROL backpressure regression
+on:
+  pull_request:
+    paths: ['src/worker-control-loop.mjs','src/select-continuation-fence.mjs','verification/control-backpressure-v1/**','.github/workflows/control-backpressure-v1.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require source-local head
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute actual host queue with finite CONTROL bursts
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node verification/control-backpressure-v1/verify.mjs "$PWD"
+          node --jitless verification/control-backpressure-v1/verify.mjs "$PWD"

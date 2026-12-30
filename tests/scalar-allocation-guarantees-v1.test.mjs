@@ -41,11 +41,18 @@ test('warm incremental cache cannot launder an unproven guarantee or poison subs
   const plain=source(headers[0],'');
   const baseline=session.build(admitted).code;
   assert.equal(session.build(plain).code,baseline);
+  // Unrelated helpers are outside forward's guarantee. A warm cache must
+  // still reject the same helper if it becomes reachable from forward.
+  const unrelated=admitted.replace('pub fnc main()', 'fnc hidden(int x):int{return x*2;} pub fnc main()');
+  const guestCode=session.build(unrelated).code;
+  const module=await import('data:text/javascript;base64,'+Buffer.from(guestCode).toString('base64'));
+  assert.equal(module.main(),42n);
+  assert.equal(session.build(admitted).code,baseline);
   const denied=[
     [source(headers[0],'@noalloc'),'E_NOALLOC'],
     [source(headers[0],'@nocopy\n@noalloc'),'E_NOALLOC'],
     [admitted.replace('return x;','return x+1;'),'E_NOCOPY'],
-    [admitted.replace('pub fnc main()', 'fnc hidden(int x):int{return x*2;} pub fnc main()'),'E_NOCOPY'],
+    [unrelated.replace('return x;', 'return hidden(x);'),'E_NOCOPY'],
   ];
   for(const [src,diagnostic] of denied){
     assert.throws(()=>session.build(src),new RegExp(diagnostic));

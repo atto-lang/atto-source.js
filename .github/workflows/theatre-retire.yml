@@ -1,0 +1,22 @@
+name: Theatre retirement host witness
+on:
+  pull_request:
+    paths: ['verification/theatre-durable/retire-v1.mjs','.github/workflows/theatre-retire.yml']
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact retirement fixture
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          node verification/theatre-durable/retire-v1.mjs
+          node --jitless verification/theatre-durable/retire-v1.mjs

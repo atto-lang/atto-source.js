@@ -255,3 +255,28 @@ test('local interface and trait obligations erase only after exact public slot v
 ])
     assert.throws(()=>compileProgramV2(source),new RegExp(diagnostic));
 });
+
+test('bound public methods preserve private self dispatch and constructor state',async()=>{
+  const program=call=>'fnc bump(int x):int{return x+100;} '+
+    'define class Counter as final int offset; constructor(int n){self.offset=n;} '+
+    'mtd bump(int x):int{return self.offset+x;} pub mtd add(int x):int{return '+call+';} end '+
+    'pub fnc main():int{val c=Counter::new(20);const f=c.add::ref;const g=f::and_then f;return g(2);}';
+  const ordinary=compileToProgramIRV2(program('self.bump(x)'));
+  for(const call of ['self.bump::do x','self.bump::call x','self.bump.do x','self.bump.! x',
+      'self.bump x','bump(x)','bump::do x','bump::call x']){
+    assert.deepEqual(compileToProgramIRV2(program(call)),ordinary,call);
+    assert.equal((await load(program(call))).main(),42n,call);
+  }
+  for(const bad of ['self.bump::ref','self.bump::call!','self.bump::call::do x','self.bump::arity::ref',
+      'self.bump::partial $','self.bump::do','self.bump::do(x)'])
+    assert.throws(()=>compileProgramV2(program(bad)),bad);
+});
+
+test('zero-argument self invocations require a marker and preserve explicit value access',async()=>{
+  const program=call=>'define class C as mtd read():int{return 42;} pub mtd get():int{return '+call+';} end '+
+    'pub fnc main():int{return new C().get();}';
+  for(const call of ['self.read::do!','self.read::call!','self.read.!','read::call!'])
+    assert.equal((await load(program(call))).main(),42n);
+  for(const call of ['self.read','self.read::call','self.read::do','self.read::call()'])
+    assert.throws(()=>compileProgramV2(program(call)));
+});

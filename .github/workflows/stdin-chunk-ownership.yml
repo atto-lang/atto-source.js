@@ -1,0 +1,15 @@
+name: Stdin chunk ownership
+on:
+  pull_request:
+    paths: ['**/stdin-line-provider.mjs','verification/stdin-chunk-ownership.mjs','.github/workflows/stdin-chunk-ownership.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  chunk-ownership:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: node verification/stdin-chunk-ownership.mjs src/stdin-line-provider.mjs

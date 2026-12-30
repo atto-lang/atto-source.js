@@ -36,6 +36,7 @@ function programBodyFromLegacy(body){
   fail('unsupported legacy method body');
 }
 function projectLegacy(program){
+  if(program.classes?.some(cls=>cls.finalInt))fail("legacy profile requires fieldless classes");
   if(program.modules.length||program.functions.length||!program.classes?.length)
     fail('legacy profile requires class declarations only');
   return validateClassMethodIRV1({

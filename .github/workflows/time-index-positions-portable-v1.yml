@@ -1,0 +1,16 @@
+name: Portable temporal positions and canonical pin synchronization
+on:
+  pull_request:
+    paths: ['tests/fixtures/time-index-positions-guest-v1/**','tests/time-index-positions-portable-v1.test.mjs','.github/workflows/time-index-positions-portable-v1.yml','tests/shared-time-index-bounds-v1.test.mjs','tests/fixtures/shared-time-index-bounds-v1.atto','src/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: node --test tests/time-index-positions-portable-v1.test.mjs tests/shared-time-index-bounds-v1.test.mjs tests/time-index-positions-v1.test.mjs

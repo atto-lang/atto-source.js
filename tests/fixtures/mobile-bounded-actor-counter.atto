@@ -1,0 +1,19 @@
+define actor Counter as
+    let int total = 0;
+    receive(ActorMail<int> mail): void {
+        if mail.value eq 0 then
+            if self.total < 100 then
+                self.total = self.total + 1;
+            fi
+        fi
+        if mail.value eq 1 then
+            self.total = 0;
+        fi
+        stdio.println(self.total);
+        return;
+    }
+end
+pub fnc main(): int {
+    val counter = spawn Counter();
+    return 42;
+}

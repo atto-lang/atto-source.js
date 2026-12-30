@@ -101,7 +101,7 @@ export function transpile_result_int_parse_tokens(toks) {
   eat('pub');
   expect('fnc');expect('main');expect('(');expect(')');expect(':');
   expect('int');expect('{');
-  const returnMatch=eat('return');
+  const returnMatch=eat('return')||eat('^');
   expect('match');
   // One typed subject evaluated exactly once; not an arbitrary expression.
   const trappedSubject=eat_trap();

@@ -50,7 +50,7 @@ test('ternary precedence is below compare/arithmetic, and both nesting direction
   assert.equal(mod.grouped(false),42n);
 });
 
-test('if-then-fi is statement-only, requires explicit returns; legacy if-semicolon-do retained',async()=>{
+test('if-then-fi statement form requires explicit returns; legacy if-semicolon-do retained',async()=>{
   const source=[
     'pub fnc magnitude(int x): int {if x >= 0 then return x; else return -x; fi}',
     'pub fnc marker(bool b): int {if b then return 1; fi return 2;}',
@@ -72,7 +72,7 @@ test('unselected ternary arithmetic overflow is not evaluated',async()=>{
   assert.throws(()=>safe(false),/ORES_I64_OVERFLOW/);
 });
 
-test('reject invalid ternary source, non-bool conditions, missing arms and if expressions',()=>{
+test('reject invalid ternary and prefix expressions, non-bool conditions and missing arms',()=>{
   const sources=[
     'pub fnc bad(): int {return 1 ? 2 : 3;}',
     'pub fnc bad(bool b): int {return b ? true : 2;}',
@@ -81,7 +81,11 @@ test('reject invalid ternary source, non-bool conditions, missing arms and if ex
     'pub fnc bad(bool b): int {return b ? : 2;}',
     'pub fnc bad(bool b): int {return b ? 1 : ;}',
     'pub fnc bad(bool b): int {return b ? 1 : 2 ? 3 : 4;}',
-    'pub fnc bad(): int {return if true then 1 else 2 fi;}',
+    'pub fnc bad(): int {return if 1 then 1 else 2 fi;}',
+    'pub fnc bad(): int {return if true then 1 else false fi;}',
+    'pub fnc bad(): int {return if true then 1 fi;}',
+    'pub fnc bad(): int {return if true then 1 else 2;}',
+    'pub fnc bad(): int {return if true then 1 else missing fi;}',
     'pub fnc bad(): int {if true then 1; else return 2; fi}',
     'pub fnc bad(): int {if true then return 1; else 2; fi}',
     'pub fnc bad(bool? b): int {return 1;}'
@@ -178,4 +182,17 @@ test('negated conditional heads reject non-Boolean predicates and unsupported de
     'pub fnc unless(): int {return 1;}',
     'pub fnc bad(int ifnot): int {return 1;}'
   ]) assert.throws(()=>compileProgramV2(source),/error: program v2:|error: program IR:/,source);
+});
+
+test('prefix if expression preserves ternary IR, lazy arms and strict guard',async()=>{
+  const prefix='pub fnc choose(bool b): int {return if b then 42 else Integer.rem(1,0) fi;}';
+  const ternary='pub fnc choose(bool b): int {return b ? 42 : Integer.rem(1,0);}';
+  const ir=compileToProgramIRV2(prefix);
+  assert.deepEqual(ir,compileToProgramIRV2(ternary));
+  assert.equal(compileProgramV2(prefix),compileProgramV2(ternary));
+  assert.deepEqual(validateProgramIRV2(JSON.parse(JSON.stringify(ir))),ir);
+  const {choose}=await compiled(prefix);
+  assert.equal(choose(true),42n);
+  assert.throws(()=>choose(false),/ORES_I64_DIVISION_BY_ZERO/);
+  assert.throws(()=>choose(1n),/bool required/);
 });

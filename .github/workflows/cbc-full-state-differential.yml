@@ -1,0 +1,26 @@
+name: CBC full-state accounting differential (JS)
+on:
+  pull_request:
+    paths:
+      - 'verification/cbc-full-state-differential.mjs'
+      - '.github/workflows/cbc-full-state-differential.yml'
+permissions:
+  contents: read
+jobs:
+  full-state:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head differential and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node verification/cbc-full-state-differential.mjs
+          node --jitless verification/cbc-full-state-differential.mjs
+          git diff --exit-code

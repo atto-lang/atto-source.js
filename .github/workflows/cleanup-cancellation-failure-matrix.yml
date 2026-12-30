@@ -1,0 +1,31 @@
+name: Cleanup cancellation failure matrix
+on:
+  pull_request:
+    paths:
+      - 'src/unwind-context.mjs'
+      - 'formal/CleanupCancellationFailureMatrix.mjs'
+      - '.github/workflows/cleanup-cancellation-failure-matrix.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact source and verify receipt
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object src/unwind-context.mjs formal/CleanupCancellationFailureMatrix.mjs
+          node --version
+          timeout 60s node formal/CleanupCancellationFailureMatrix.mjs | tee "$RUNNER_TEMP/matrix.log"
+          printf '%s\n' 'CANCELLATION_FAILURE_MATRIX_PASS {"cases":54,"assertions":1134}' | diff - "$RUNNER_TEMP/matrix.log"
+          git diff --exit-code HEAD --

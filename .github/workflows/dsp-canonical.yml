@@ -1,0 +1,32 @@
+name: Canonical DSP and scalar set guest parity (exact head)
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/dsp-canonical/**'
+      - 'tests/dsp-canonical.test.mjs'
+      - '.github/workflows/dsp-canonical.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source identity
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          test "$(git hash-object tests/dsp-canonical/moving_average.atto)" = 82383c52ee509a95df805c33d498d3dc2f4b6a7c
+          test "$(git hash-object tests/dsp-canonical/legacy_moving_average.atto)" = db4f9b451b28dfe5bfb3383febd05d37999dc0db
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - run: node --test tests/dsp-canonical.test.mjs

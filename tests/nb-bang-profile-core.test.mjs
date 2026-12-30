@@ -1,0 +1,19 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {writeFile,unlink} from 'node:fs/promises';
+import {compileNbBangTokens as compile} from '../src/nb-bang-profile-core.mjs';
+// Fixture tokenizer ONLY: mirrors token positions for the closed ASCII grammar.
+// Production tokenizer integration is a separate test; these are actual ESM executions.
+function tokens(source){const t=[];for(const m of source.matchAll(/[A-Za-z_][A-Za-z_0-9]*|\d+|\S/g)){const value=m[0],before=source.slice(0,m.index);t.push({kind:/^\d/.test(value)?'int':/^[A-Za-z_]/.test(value)?'id':'sym',value,line:before.split('\n').length,col:m.index-before.lastIndexOf('\n')});}t.push({kind:'eof',value:'<eof>',line:1,col:source.length+1});return t;}
+const source=body=>'pub suspends fnc main(): int { '+body+' }';
+const ch='const Channel<int> ch = Channel.new<int>(1); ';
+let id=0;
+async function run(body){const code=compile(tokens(source(body))),file=new URL('../src/.nb-bang-profile-test-'+process.pid+'-'+id+++'.mjs',import.meta.url);await writeFile(file,code,{flag:'wx'});try{return await (await import(file.href)).main();}finally{await unlink(file);}}
+test('actual emitted ESM: pending reader, write, Future capture and value return',async()=>{assert.equal(await run(ch+'const Future<int> f = nb! readch ch; nb! writech ch, 42; return await f;'),42n);});
+test('both directional writes, operator read, join and value consumption',async()=>{assert.equal(await run(ch+'nb! (ch << 7); await (nb! (<< ch)); nb! (42 >> ch); const int v = await (nb! (<< ch)); return v;'),42n);});
+test('full write backpressures until reader; awaited void write and captured Future',async()=>{assert.equal(await run(ch+'await (nb! writech ch, 1); const Future<void> f = nb! writech ch, 42; await (nb! readch ch); await f; return await (nb! readch ch);'),42n);});
+test('discarded required work drains before return',async()=>{assert.equal(await run(ch+'nb! readch ch; nb! writech ch, 3; return 42;'),42n);});
+test('admission rejects type mismatch, retired spelling, invalid adjacency, repeated await and unsupported constructs',()=>{for(const body of [ch+'const int x = nb! readch ch; return x;',ch+'nb! writech ch, true; return 0;',ch+'nb ! readch ch; return 0;',ch+'nb readch ch; return 0;',ch+'nb! select; return 0;',ch+'nb! (ch < < 1); return 0;',ch+'const Future<int> f = nb! readch ch; await f; return await f;',ch+'const Future<void> f = nb! readch ch; return 0;', 'const Channel<int> ch = Channel.new<int>(0); return 0;',ch+'return 9223372036854775808;',ch+'return 0; nb! readch ch;'])assert.throws(()=>compile(tokens(source(body))),/E_NB_PROFILE/);});
+test('real child remains alive during consumed await; external abort retires waiting read',async()=>{const code=compile(tokens(source(ch+'return await (nb! readch ch);'))),file=new URL('../src/.nb-bang-profile-abort-'+process.pid+'.mjs',import.meta.url);await writeFile(file,code,{flag:'wx'});try{const child=spawnSync(process.execPath,['--input-type=module','-e',`const {main}=await import(${JSON.stringify(file.href)});const a=new AbortController();setTimeout(()=>a.abort(),30).unref();try{await main(a.signal);throw Error('unexpected success');}catch(e){if(e.message!=='E_REQUIRED_CANCELLED')throw e;console.log('cancelled');}`],{encoding:'utf8',timeout:3000});assert.equal(child.error,undefined);assert.equal(child.status,0,child.stderr);assert.equal(child.stdout.trim(),'cancelled');}finally{await unlink(file);}});
+test('mode-specific generated operations and non-profile admission',()=>{const code=compile(tokens(source(ch+'nb! writech ch, 7; await (nb! readch ch); nb! writech ch, 42; return await (nb! readch ch);')));assert.match(code,/_write\(_s,_v0,7n,"discard"\)/);assert.match(code,/_read\(_s,_v0,"join"\)/);assert.match(code,/_read\(_s,_v0,"value"\)/);assert.throws(()=>compile(tokens(source('return 42;'))),/requires nb!/);});

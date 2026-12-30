@@ -1,0 +1,5 @@
+# Four binding modes in the closed attached-value JS profile
+
+Candidate replaces the earlier fixed-only let compatibility slice. Ordinary attached-value bindings support independent rebinding (let) and mutable method permission (mut). Value replacement uses the same constructor/copy resolver as declaration, requires exact nominal identity, and emits ordinary JS assignment after RHS evaluation. Copies remain scalar-leaf snapshots. Array bindings, general classes, loans, exceptions, native storage and zero-GC are not covered.
+
+V8 execution with module syntax adapted and UTF-8 length shim: 63 successful guest cases, 30 diagnostic-specific rejects, 4/4 injected faults detected. Node ESM wrappers remain unexecuted in this session. The earlier fixed-only receipt is superseded for current semantics.

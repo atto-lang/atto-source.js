@@ -1,0 +1,25 @@
+name: Theatre settled outbox (HOST ONLY)
+on:
+  pull_request:
+    paths: ['verification/theatre-durable/settled-outbox-v1.mjs','verification/theatre-durable/committed-effect-proof.mjs','.github/workflows/theatre-settled-outbox.yml']
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact source and host outbox reference
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          node verification/theatre-durable/settled-outbox-v1.mjs
+          node --jitless verification/theatre-durable/settled-outbox-v1.mjs
+          node verification/theatre-durable/committed-effect-proof.mjs
+          node --jitless verification/theatre-durable/committed-effect-proof.mjs

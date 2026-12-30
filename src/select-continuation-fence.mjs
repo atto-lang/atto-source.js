@@ -135,6 +135,23 @@ export class SelectContinuationFence {
 
   #claim(ticket){
     if(!this.#matches(ticket,true)||this.#closed)return null;
+    const lease=this.#newExecution();
+    this.#clear(TICKETS.get(ticket).index);
+    this.#executing++;
+    return lease;
+  }
+
+  // Trusted host retains physical I/O credit before starting; only physical
+  // completion may close the lease. Observer cancellation does not release it.
+  tryRetainExternal(expectedGeneration){
+    if(this.#closed||expectedGeneration!==this.#generation||
+       this.#pending+this.#executing>=this.#slots.length)return null;
+    const lease=this.#newExecution();
+    this.#executing++;
+    return lease;
+  }
+
+  #newExecution(){
     const generation=this.#generation;
     let active=true;
     // Construct the lease before consuming the pending slot.
@@ -144,8 +161,6 @@ export class SelectContinuationFence {
       this.#executing--;
       return true;
     }});
-    this.#clear(TICKETS.get(ticket).index);
-    this.#executing++;
     return lease;
   }
 

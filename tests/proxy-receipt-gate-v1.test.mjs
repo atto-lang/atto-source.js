@@ -68,3 +68,33 @@ test('missing and forged identity fields fail closed', () => {
   assert.equal(gate.apply_verified(hostile, 'admitted'), false);
   assert.equal(invoked, 0);
 });
+
+test('identity snapshot is immune to inherited setters and protocol accessor fallback', () => {
+  const foreign = {...id, tenant: 99n};
+  const protocolAccessor = {...id};
+  let setterCalls = 0, accessorCalls = 0;
+  Object.defineProperty(protocolAccessor, 'protocol_major', {get(){ accessorCalls++; return 1; }});
+  let same, mismatch, invalid, snapshotOwn;
+  const previousTenant = Object.getOwnPropertyDescriptor(Object.prototype, 'tenant');
+  const previousValue = Object.getOwnPropertyDescriptor(Object.prototype, 'value');
+  try {
+    Object.defineProperty(Object.prototype, 'tenant', {configurable:true, set(){setterCalls++;}});
+    const gate = new ProxyReceiptGateV1(id);
+    mismatch = gate.apply_verified(foreign, 'admitted');
+    same = gate.apply_verified(id, 'admitted');
+    // Accessor descriptors have no own value; inherited value must not count.
+    Object.defineProperty(Object.prototype, 'value', {configurable:true, value:1});
+    try { new ProxyReceiptGateV1(protocolAccessor); invalid = false; }
+    catch { invalid = true; }
+  } finally {
+    if(previousTenant) Object.defineProperty(Object.prototype,'tenant',previousTenant);
+    else delete Object.prototype.tenant;
+    if(previousValue) Object.defineProperty(Object.prototype,'value',previousValue);
+    else delete Object.prototype.value;
+  }
+  assert.equal(mismatch,false);
+  assert.equal(same,true);
+  assert.equal(invalid,true);
+  assert.equal(setterCalls,0);
+  assert.equal(accessorCalls,0);
+});

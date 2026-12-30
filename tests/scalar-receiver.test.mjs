@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {compileProgramV2 as compile,compileToProgramIRV2 as ir} from '../src/program-v2.mjs';
+
+const cls=`define class Counter as
+  private let int count = 0;
+  pub add(int delta): int { set self.count <- self.count + delta; return self.count; }
+  pub tick(): int { set self.count <- self.count + 1; return self.count; }
+  pub read(): int { return self.count; }
+end `;
+const start='const mut c=new Counter();const f=c.add::ref;';
+const main=body=>'pub fnc main():int{'+body+'}';
+const program=body=>cls+main(start+body);
+async function run(source){
+  const module=await import('data:text/javascript;base64,'+Buffer.from(compile(source)).toString('base64'));
+  return module.main();
+}
+test('aliases see updates, separate constructions retain independent state',async()=>{
+  const body='const g=f::ref;val other=new Counter();const h=other.add::ref;'+
+    'const a=f(1);const b=g(2);const d=h(1);return a*100+b*10+d;';
+  assert.equal(await run(program(body)),131n);
+});
+test('zero argument update and read observe one receiver',async()=>{
+  assert.equal(await run(program('const step=c.tick::ref;const a=f(41);const b=step!;return c.read();')),42n);
+});
+test('lowering leaves no receiver, method table or escaping environment',()=>{
+  assert.deepEqual(ir(program('const a=f(20);return f(22);')),ir(main('const a=0+20;return a+22;')));
+});
+test('unused update traps before subsequent calls',async()=>{
+  await assert.rejects(run(program('const a=f(9223372036854775807);const b=f(1);return 0;')),/overflow/i);
+});
+test('reject escape, immutable writes, unsupported effects and malformed class bodies',()=>{
+  for(const source of [program('return f;'),program('return c;'),program('return f(f(1));'),
+    program('return f();'),program('return f(1);').replace('const mut','const'),
+    program('return f(1);').replace('self.count +','self.other +'),
+    program('return f(1);').replace('pub add','private add'),
+    program('return f(1);').replace('new Counter()','new Counter(1)'),
+    program('return f(1);').replace('return self.count;', 'return self;'),
+    program('return f(1);').replace('count = 0','count = setup()')])
+      assert.throws(()=>compile(source),e=>e.name==='ProgramCompileError',source);
+});
+test('nominal method names cannot capture scoped intrinsics',async()=>{
+  const src=body=>program(body).replace('pub read()', 'pub arity()');
+  for(const op of ['call','partial'])assert.throws(()=>compile(program('return c::'+op+'!;').replace('pub read()', 'pub '+op+'()')),/E_RECEIVER_CAPTURE/);
+  assert.throws(()=>compile(src('return c::arity!;')),/E_RECEIVER_CAPTURE/);
+  assert.equal(await run(src('const g=c.arity::ref;const a=f(42);return g!;')),42n);
+});
+
+const pair=`define class PairCounter as
+  private let int left = 10;
+  private let int right = 3;
+  pub update(int x): int { set self.left <- self.left + x; return self.right; }
+  pub adjust(int y): int { set self.right <- self.left - y; return self.right; }
+  pub first(): int { return self.left; }
+  pub second(): int { return self.right; }
+end `;
+const two=body=>pair+main('const mut c=new PairCounter();const f=c.update::ref;'+body);
+test('write, return, and source fields resolve independently',async()=>{
+  const source=two('const old=f(5);const b=c.adjust(2);const a=c.first();return old*10000+a*100+b;');
+  assert.equal(await run(source),31513n);
+});
+test('receiver versions are private to each construction and visible through aliases',async()=>{
+  const source=two('val d=new PairCounter();const g=f::ref;const h=d.update::ref;'+
+    'const a=f(4);const b=g(6);const q=h(1);const l=c.first();const r=d.first();return l*100+r;');
+  assert.equal(await run(source),2011n);
+});
+test('discarded write still traps, including in tail position',async()=>{
+  for(const body of ['return f(9223372036854775807);','const a=f(9223372036854775807);return 0;'])
+    await assert.rejects(run(two(body)),/overflow/i);
+});
+test('reject bad fields even on unused methods',()=>{
+  const source=two('return 1;');
+  for(const bad of [source.replace('int right','int left'),source.replace('pub first','pub right'),
+    source.replace('self.left -','self.absent -'),source.replace('return self.left','return self.unknown'),
+    source.replace('set self.right','set self.missing')])
+    assert.throws(()=>compile(bad),/E_RECEIVER_FIELD/);
+});

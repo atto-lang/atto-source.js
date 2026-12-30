@@ -1,0 +1,20 @@
+name: Node role-bound ACK verification
+on:
+  push:
+    paths: ['src/proxy-*ack-v1*', 'src/proxy-ack-envelope-v1*', 'src/proxy-session-keys-v1*', '.github/workflows/proxy-ack-envelope-v1.yml']
+  pull_request:
+    paths: ['src/proxy-*ack-v1*', 'src/proxy-ack-envelope-v1*', 'src/proxy-session-keys-v1*', '.github/workflows/proxy-ack-envelope-v1.yml']
+permissions:
+  contents: read
+jobs:
+  ack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test src/proxy-ack-envelope-v1.test.mjs src/proxy-role-ack-v1.test.mjs src/proxy-session-keys-v1.test.mjs

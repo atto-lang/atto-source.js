@@ -1,7 +1,5 @@
-// atto-source.js backend-owned .atto stage for std/json.
-// This source is NOT registered/compiled by this backend until a real
-// compiler import/link/guest execution test proves it works. Do not
-// count source presence or another backend's CI as target parity.
+// Shared AttoLang std source: stdlib/std/json.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
 // std/json -- strict, bounded JSON document admission in Atto source.
 // No Java/JS/C host JSON parser, reflection, network I/O or hidden GC.
 // Parses Unicode scalar text with RFC 8259 lexical rules, rejects duplicate
@@ -78,7 +76,9 @@ define module json as
         return false;
       fi
       self.index = self.index + 1;
-      self.decoded = new Array<int>();
+      // Only object keys need decoded storage; string values are validated in place.
+      // Keep the previous scratch untouched when capture is false.
+      if capture; do self.decoded = new Array<int>(); fi
       while self.index < self.length; do
         let int ch = self.source.get(self.index);
         self.index = self.index + 1;
@@ -261,7 +261,7 @@ define module json as
       return false;
     }
 
-    read_value(mut self)(int depth): bool {
+    pub read_value(mut self)(int depth): bool {
       if depth > 64 || self.nodes >= 262144; do return false; fi
       self.skip_space();
       if self.index >= self.length; do return false; fi
@@ -279,12 +279,12 @@ define module json as
       return false;
     }
 
-    finished(): bool {
+    pub finished(mut self)(): bool {
       self.skip_space();
       return self.index == self.length;
     }
-    node_count(): int { return self.nodes; }
-    start_kind(): int {
+    pub node_count(): int { return self.nodes; }
+    pub start_kind(mut self)(): int {
       self.skip_space();
       if self.index >= self.length; do return 0; fi
       let int ch = self.source.get(self.index);
@@ -295,7 +295,7 @@ define module json as
       if ch == 123; do return 6; fi
       return 3;
     }
-    length_in_scalars(): int { return self.length; }
+    pub length_in_scalars(): int { return self.length; }
   end
 
   // Quotas: <=1,048,576 Unicode scalars, 64 levels, 262,144 values,

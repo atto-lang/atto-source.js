@@ -1,0 +1,24 @@
+name: Worker staged completion fairness (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/worker-control-loop.mjs'
+      - 'tests/worker-staged-completion-fairness-v1.test.mjs'
+      - '.github/workflows/worker-staged-completion-fairness-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          git rev-parse HEAD HEAD^{tree}
+          node --test tests/worker-staged-completion-fairness-v1.test.mjs tests/worker-ordinary-control-fairness-v1.test.mjs tests/worker-completion-ticket-retention.test.mjs
+          node tests/worker-completion-lifecycle-product.mjs

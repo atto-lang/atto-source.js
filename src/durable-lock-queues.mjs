@@ -5,6 +5,7 @@ const positive = (value, name) => {
 };
 export class DurableLockQueues {
   #generation;
+  #byOperation;
   #limits;
   #lanes = new Map();
   #operations = new Set();
@@ -15,10 +16,12 @@ export class DurableLockQueues {
   #bytes = 0;
   #accepting = true;
   constructor(generation, {maxLocks = 1024, maxEntries = 8192,
-      maxPerLock = 128, maxBytes = 16 * 1024 * 1024} = {}) {
+      maxPerLock = 128, maxBytes = 16 * 1024 * 1024, byOperation = false} = {}) {
     positive(generation, 'generation');
     for (const [name, v] of Object.entries({maxLocks, maxEntries, maxPerLock, maxBytes})) positive(v, name);
     this.#generation = generation;
+    if (typeof byOperation !== "boolean") throw new TypeError("invalid byOperation");
+    this.#byOperation = byOperation;
     this.#limits = {maxLocks, maxEntries, maxPerLock, maxBytes};
   }
   #resolve(ticket) {
@@ -55,13 +58,19 @@ export class DurableLockQueues {
     this.#bytes += bytes;
     return {ticket, head};
   }
+  #slot(entry) { return this.#byOperation ? entry.operationId : entry.actor; }
+  cancelQueued(ticket) {
+    const entry = this.#resolve(ticket);
+    if (this.#lanes.get(entry.lockId)[0] === entry) this.cancelHead(ticket);
+    else this.cancelWaiter(ticket);
+  }
   claim(ticket) {
     if (!this.#accepting) throw new Error('quiescing: new claims forbidden');
     const entry = this.#head(ticket);
     if (entry.claimed) throw new Error('double claim');
-    if (this.#running.has(entry.actor)) return false;
+    if (this.#running.has(this.#slot(entry))) return false;
     entry.claimed = true;
-    this.#running.add(entry.actor);
+    this.#running.add(this.#slot(entry));
     return true;
   }
   #removeHead(entry) {
@@ -76,8 +85,8 @@ export class DurableLockQueues {
   }
   finish(ticket) {
     const entry = this.#head(ticket);
-    if (!entry.claimed || !this.#running.has(entry.actor)) throw new Error('unclaimed finish');
-    this.#running.delete(entry.actor);
+    if (!entry.claimed || !this.#running.has(this.#slot(entry))) throw new Error('unclaimed finish');
+    this.#running.delete(this.#slot(entry));
     return this.#removeHead(entry);
   }
   cancelHead(ticket) {
@@ -104,11 +113,11 @@ export class DurableLockQueues {
   readyHeads() {
     if (!this.#accepting) return [];
     return [...this.#lanes.values()].filter(lane => !lane[0].claimed &&
-      !this.#running.has(lane[0].actor)).map(lane => lane[0].ticket);
+      !this.#running.has(this.#slot(lane[0]))).map(lane => lane[0].ticket);
   }
   quiesce() { this.#accepting = false; }
   get drained() { return !this.#accepting && this.#count === 0 && this.#running.size === 0; }
   snapshot() { return Object.freeze({generation: this.#generation, entries: this.#count,
-      locks: this.#lanes.size, bytes: this.#bytes, runningActors: this.#running.size,
+      locks: this.#lanes.size, bytes: this.#bytes, runningActors: this.#byOperation ? new Set([...this.#lanes.values()].filter(lane => lane[0].claimed).map(lane => lane[0].actor)).size : this.#running.size,
       accepting: this.#accepting}); }
 }

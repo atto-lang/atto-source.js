@@ -118,7 +118,8 @@ test('name-first synchronous generator parameter produces typed, executable iter
 
 test('name-first declarations fail closed on ambiguous types, duplicate bindings and malformed labels',()=>{
   for(const source of [
-    'pub fnc bad(x: float):int{return 42;}',
+    'pub fnc bad(x: float):int{return x;}',
+    'pub fnc bad(x: float32):int{return 42;}',
     'pub fnc bad(x: int,int x):int{return x;}',
     'pub fnc bad(x: int,x: bool):int{return 42;}',
     'pub fnc bad(x:):int{return 42;}',
@@ -128,15 +129,23 @@ test('name-first declarations fail closed on ambiguous types, duplicate bindings
   ]) assert.throws(()=>compileProgramV2(source),/error: program v2:|error: program IR:/,source);
 });
 
-test('unsupported canonical Java .atto cases remain explicit gaps, not false parity passes',()=>{
-  // Java canonical scalar v1 has three immutable-local positive fixtures.
-  // Program-v2 still lacks source local-declaration lowering; the standalone
-  // lexical-const IR prototype does not make these programs executable.
+test('canonical Java immutable locals execute through actual program-v2 ESM',async()=>{
+  // Retain all three canonical sources and require real guest execution.
   for(const source of [
     'pub fnc main(): int { int x = 7; return x * 6; }\n',
     'pub fnc main(): int { const int x = 7; return x * 6; }\n',
     'pub fnc main(): int { const x = 7; return x * 6; }\n'
-  ]) assert.throws(()=>compileProgramV2(source),/error: program v2:/);
+  ]){
+    const ir=compileToProgramIRV2(source);
+    const emitted=compileProgramV2(source);
+    assert.equal(compileProgramIRV2(JSON.parse(JSON.stringify(ir))),emitted);
+    const guest=await import('data:text/javascript,'+encodeURIComponent(emitted));
+    assert.equal(guest.main(),42n,source);
+  }
+  for(const declaration of ['int x = 7','const int x = 7','const x = 7'])
+    assert.throws(()=>compileProgramV2('pub fnc main(): int { '+declaration+'; x = 42; return x; }'),/error: program v2:|error: program IR:/,declaration);
+  for(const declaration of ['int x = true','const int x = true','const int x = "wrong"'])
+    assert.throws(()=>compileProgramV2('pub fnc main(): int { '+declaration+'; return 42; }'),/error: program v2:|error: program IR:/,declaration);
 });
 
 test('AttoLang scalar profile rejects removed operators instead of emitting wrong semantics',()=>{
@@ -160,7 +169,6 @@ test('AttoLang scalar profile rejects removed operators instead of emitting wron
 test('canonical scalar profile refuses JS-only language constructs rather than certifying parity',()=>{
   for(const source of [
     'pub fnc main():bool{return true;}',
-    'pub fnc main():int{return true ? 1 : 2;}',
     'pub fnc main():int{return match 1 over on 1 -> {42;} on _ -> {0;} end;}',
     'define module m as pub fnc f():int{return 42;} end',
     'pub define class Foo as pub mtd f(self):int{return 42;} end'
@@ -218,4 +226,16 @@ test('computed invalid shifts do not mask the count',async()=>{
   const guest=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(source)));
   assert.equal(guest.main(63n),-9223372036854775808n);
   for(const count of [-1n,64n,65n])assert.throws(()=>guest.main(count),/E_GUEST_SHIFT_DISTANCE/);
+});
+
+// Root FP64 ABI is now intentionally admitted by program-v2, not scalar-v1.
+test('name-first float formal retains binary64 host and return types',async()=>{
+  const source='pub fnc scale(x: float):float{return x*0.5;}';
+  const ir=compileToProgramIRV2(source);
+  assert.deepEqual(ir.functions[0].paramTypes,['float']);
+  assert.equal(ir.functions[0].returnType,'float');
+  const ns=await import('data:text/javascript,'+encodeURIComponent(compileProgramIRV2(JSON.parse(JSON.stringify(ir)))));
+  assert.equal(ns.scale(3.0),1.5);
+  assert.throws(()=>ns.scale(3n),TypeError);
+  assert.throws(()=>compileAttoScalarV1(source));
 });

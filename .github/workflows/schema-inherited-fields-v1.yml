@@ -1,0 +1,28 @@
+name: Inherited schema field preservation (metadata only)
+on:
+  pull_request:
+    paths:
+      - 'src/schema-inherited-fields-v1.mjs'
+      - 'src/schema-header-resolution-v1.mjs'
+      - 'src/schema-field-contract-v1.mjs'
+      - 'tests/schema-inherited-fields-v1.test.mjs'
+      - '.github/workflows/schema-inherited-fields-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inherited-fields:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify revision and execute metadata tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          node --version
+          node --test tests/schema-inherited-fields-v1.test.mjs

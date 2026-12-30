@@ -1,0 +1,36 @@
+name: Actual worker completion trace refinement
+on:
+  pull_request:
+    paths:
+      - 'src/worker-control-loop.mjs'
+      - 'src/select-continuation-fence.mjs'
+      - 'tests/worker-completion-trace-refinement.mjs'
+      - '.github/workflows/worker-completion-trace-refinement.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Bind shared public trace checker and execute actual host code
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          curl --fail --silent --show-error --location --proto '=https' --max-time 30 https://raw.githubusercontent.com/atto-lang/atto-platform-conformance/4f54bbd086d70aeb226c55107874212c95e4512f/formal/CompletionTraceAdmission.mjs -o "$RUNNER_TEMP/CompletionTraceAdmission.mjs"
+          test "$(git hash-object "$RUNNER_TEMP/CompletionTraceAdmission.mjs")" = 1724241ea9deb18f0f8dc3963ecdfa9f2c8ca468
+          node tests/worker-completion-trace-refinement.mjs "$RUNNER_TEMP/CompletionTraceAdmission.mjs"
+          node tests/worker-completion-lifecycle-product.mjs
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

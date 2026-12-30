@@ -1,0 +1,24 @@
+name: Arena preflight implementation refinement
+on:
+  pull_request:
+    paths:
+      - 'verification/control-plane-arena-v1/control-plane-arena32.mjs'
+      - 'tests/arena-preflight-refinement.test.mjs'
+      - '.github/workflows/arena-preflight-refinement.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute actual arena against independent bounded model
+        run: |
+          set -euo pipefail
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node tests/arena-preflight-refinement.test.mjs
+          git diff --exit-code
