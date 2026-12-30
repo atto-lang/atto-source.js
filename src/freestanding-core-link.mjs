@@ -30,10 +30,13 @@ export function compileToLinkedFreestandingIR({coreSource,appSource,moduleName='
   const combined=coreSource+'\n'+userSource;
   if(new TextEncoder().encode(combined).length>MAX_COMBINED_BYTES)
     throw new FreestandingCoreError('combined source budget exceeded');
-  const ir=compileToProgramIRV2(combined);
+  const ir=compileToProgramIRV2(combined,{freestandingCore:true});
   if(ir.sourceNamespace!==null||ir.modules.length!==1||ir.modules[0]!==moduleName)
     throw new FreestandingCoreError('application may not declare another module or namespace');
-  const coreIR=compileToProgramIRV2(coreSource);
+  // Validate the application as well as the supplied core unit.
+  if(ir.classes?.length||ir.generators?.length)
+    throw new FreestandingCoreError('E_CORE_LAYER: linked application requires pure file functions');
+  const coreIR=compileToProgramIRV2(coreSource,{freestandingCore:true});
   const count=coreIR.functions.length;
   if(ir.functions.length<=count || ir.functions.slice(0,count).some(f=>f.module!==moduleName) ||
      ir.functions.slice(count).some(f=>f.module!==null))

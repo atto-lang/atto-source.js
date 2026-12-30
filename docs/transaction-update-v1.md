@@ -19,3 +19,19 @@ revision atomically with publication.
 This compiler intrinsic is opt-in. General imports, arbitrary transaction
 bodies, multi-key atomicity and direct lock handles are outside this profile.
 The scalarSource output allows another backend to compile just the transition.
+
+## Two-key transfer
+
+Compile [transfer.atto](../tests/fixtures/coordination/transfer.atto) with
+`compileTransactionTransferV1` in `src/transaction-transfer-v1.mjs`. This separate
+closed profile admits one local LockGuard (guard or guard followed by digits)
+and exactly one consuming transfer. No other operations may intervene.
+Acquisition and consumption lower together to one trusted provider call.
+This is structural admission for this grammar only. General MIR ownership
+checking and arbitrary lock bodies remain separate work.
+
+The host binds the two accounts, owner and persistent operation ID before
+calling `transfer(provider, request, amount, signal)`. The provider must
+compare every lease and value revision, write both accounts and record the
+decision in one transaction. Reconcile a lost reply with that same request
+and amount. Cancellation after dispatch can race a successful commit.

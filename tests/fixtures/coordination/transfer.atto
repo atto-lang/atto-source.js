@@ -1,0 +1,7 @@
+import module lock from std.distributed.lock;
+import module transaction from std.transaction;
+
+pub suspends fnc transfer(int amount): int {
+    let LockGuard guard = await lock.acquire();
+    return await transaction.transfer(guard, amount);
+}
