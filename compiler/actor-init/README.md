@@ -1,5 +1,17 @@
 # Experimental integer actor initialization
 
+## Backend integration
+
+Both transpile_to_worker and transpile_actor_group now lower a single initialized integer counter. The caller supports checked addition and subtraction with integer locals. Thirteen targeted Node tests passed, including private snapshots and failure before readiness.
+
+Run from the checkout root.
+
+```sh
+node --test tests/worker-init.test.mjs tests/actor-worker.test.mjs tests/actor-memory-group.test.mjs
+```
+
+## Initial experimental runner
+
 Generated trusted ESM uses a private linear memory slot per incarnation. The caller drives one turn at a time.
 
 From the repository root, run these commands with Node.js.

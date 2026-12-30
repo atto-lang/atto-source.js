@@ -660,11 +660,52 @@ function transpile_actor_tokens(tokens, linear = false) {
     return {backend:'js',trusted:true,guest_abi:'atto.js.browser.actor-subset.v1',module_source:code};
   }
   if(received==='bool')throw new TranspileError('E_ACTOR_RECEIVES');
+  const schema=new Map();
+  if(peek()==='init'){
+    i++;expect('{');
+    while(peek()!=='}'){
+      if(peek()!=='int')throw new TranspileError('E_INIT_TYPE');
+      i++;
+      const key=identifier();
+      if(schema.has(key))throw new TranspileError('E_INIT_DUPLICATE');
+      if(schema.size===256)throw new TranspileError('E_INIT_LIMIT');
+      schema.set(key,schema.size);
+      expect(';');
+    }
+    expect('}');
+    if(!schema.size)throw new TranspileError('E_INIT_SCHEMA');
+  }
+  // Only generated indices, checked i64 literals and fixed operators reach ESM.
+  function expression(operand){
+    let value=operand(), count=1;
+    while(peek()==='+'||peek()==='-'){
+      if(++count>64)throw new TranspileError('E_INIT_LIMIT');
+      const op=tokens[i++];
+      value='checked('+value+op+'('+operand()+'))';
+    }
+    return value;
+  }
   expect('let');expect('int');
   const field=identifier();
-  expect('=');
-  const initial=literal();
-  expect(';');
+  let initial=0n,start;
+  if(schema.size){
+    expect(';');expect('on_start');expect('(');expect(')');expect(':');expect('void');expect('{');
+    if(!['val','const'].includes(peek()))throw new TranspileError('E_INIT_TAKE');
+    i++;
+    const binding=identifier();
+    if(binding==='self')throw new TranspileError('E_INIT_TAKE');
+    expect('=');expect('self');expect('.');expect('take_init');expect('(');expect(')');expect(';');
+    expect('self');expect('.');expect(field);expect('=');
+    start=expression(()=>{
+      expect(binding);expect('.');
+      const slot=schema.get(identifier());
+      if(slot===undefined)throw new TranspileError('E_INIT_UNKNOWN');
+      return 'inputs['+slot+']';
+    });
+    expect(';');expect('return');expect(';');expect('}');
+  }else{
+    expect('=');initial=literal();expect(';');
+  }
   if(peek()==='susp')i++; // inert marker in the fixed no-await actor subset
   expect('receive');expect('(');
   expect('ActorMail');expect('<');
@@ -677,7 +718,7 @@ function transpile_actor_tokens(tokens, linear = false) {
   // field/mail occurrence. No arbitrary statement or expression lowering.
   const bounded=peek()==='if';
   if(bounded){
-    if(initial!==0n)throw new TranspileError('E_UNSUPPORTED_ACTOR_LITERAL');
+    if(schema.size||initial!==0n)throw new TranspileError('E_UNSUPPORTED_ACTOR_LITERAL');
     const fieldRef=()=>{expect('self');expect('.');expect(field);};
     const mailRef=()=>{expect(mail);expect('.');expect('value');};
     expect('if');mailRef();expect('eq');expect('0');expect('then');
@@ -697,9 +738,41 @@ function transpile_actor_tokens(tokens, linear = false) {
   if(peek()==='pub')i++;
   if(peek()==='susp')i++; // still no general async/continuation lowering
   expect('fnc');expect('main');expect('(');expect(')');expect(':');
-  expect('int');expect('{');expect('val');
-  identifier(); // The local actor binding is not exposed to JavaScript.
+  expect('int');expect('{');
+  const locals=new Map(), startup=[];
+  const operand=()=>{
+    if(locals.has(peek()))return locals.get(tokens[i++]);
+    if(peek()!=='-'&&!/^[0-9]+$/.test(peek()))throw new TranspileError('E_INIT_TYPE');
+    return literal()+'n';
+  };
+  while(schema.size&&peek()==='let'){
+    i++;expect('int');const name=identifier();
+    if(locals.has(name)||['true','false','self'].includes(name))throw new TranspileError('E_DUPLICATE');
+    const local='local'+locals.size;
+    expect('=');startup.push('const '+local+'='+expression(operand)+';');expect(';');
+    locals.set(name,local);
+  }
+  if(schema.size&&peek()==='const'){i++;if(peek()==='ActorRef')i++;}
+  else expect('val');
+  if(locals.has(identifier()))throw new TranspileError('E_DUPLICATE');
   expect('=');expect('spawn');expect(actor);expect('(');expect(')');
+  if(schema.size){
+    if(peek()!=='with')throw new TranspileError('E_INIT_MISSING');
+    i++;expect('{');expect('init');expect('{');
+    const seen=new Set();
+    startup.push('const inputs=[];');
+    while(peek()!=='}'){
+      const key=identifier();
+      if(!schema.has(key))throw new TranspileError('E_INIT_UNKNOWN');
+      if(seen.has(key))throw new TranspileError('E_SPAWN_OPTION_DUPLICATE');
+      seen.add(key);expect('=');
+      startup.push('inputs['+schema.get(key)+']='+expression(operand)+';');
+      expect(';');
+    }
+    expect('}');expect('}');
+    if(seen.size!==schema.size)throw new TranspileError('E_INIT_MISSING');
+    startup.push((linear?'slot.value':'total')+'='+start+';');
+  }
   expect(';');if(peek()==='^')i++;else expect('return');
   const main_value=literal();
   expect(';');expect('}');
@@ -716,6 +789,7 @@ function transpile_actor_tokens(tokens, linear = false) {
     ' return {',
     '  async on_message(){',
     "   if(initialized)throw new Error('E_MAIN_ALREADY_CALLED');",
+    ...startup,
     '   initialized=true;',
     "   return {value:'"+main_value+"',stdout:'',actors:1};",
     '  },',
