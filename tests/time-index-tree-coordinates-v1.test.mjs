@@ -30,3 +30,16 @@ test('compiled canonical 50-case tree coordinates and independent differential',
  }
  console.log('ATTO_TREE_COORDINATE_GUEST_PASS cases=50 backend=js differential='+count);
 });
+
+test('tree guest detects a wrong right child and Some(0) in place of None', async () => {
+  const source = Buffer.concat(parts).toString('utf8');
+  for (const [before, after, expected] of [
+    ['return Some(node + node + 1);', 'return Some(node + node + 0);', 45n],
+    ['if node <= 0 || node >= leaf_base', 'if node < 0 || node >= leaf_base', 50n],
+  ]) {
+    assert.equal(source.split(before).length, 2);
+    const code = compileProgramV2(source.replace(before, after));
+    const guest = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+    assert.equal(guest.main(), expected);
+  }
+});
