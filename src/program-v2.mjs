@@ -2152,6 +2152,13 @@ class Parser {
         this.readPatternEnum();
         continue;
       }
+      if(this.peek().value==='define'&&this.tokens[this.i+1]?.value==='fnc'&&
+          this.tokens[this.i+3]?.value==='('&&this.tokens[this.i+4]?.value==='Pattern'){
+        if(functions.length||modules.length||classes.length||generators.length||exportDeclarations.length||namespace!==null)
+          fail('E_PATTERN_DECLARATION_PREFIX',this.peek());
+        this.readPatternProjection();
+        continue;
+      }
       if(this.peek().value==='const'&&this.tokens[this.i+1]?.value==='Regex'){
         if(functions.length||modules.length||classes.length||generators.length||exportDeclarations.length||namespace!==null)
           fail('E_REGEX_DECLARATION_PREFIX',this.peek());
@@ -2238,7 +2245,7 @@ class Parser {
     // intentionally conservative until the full lexical resolver supports it.
     for(let i=0;i<this.tokens.length;i++){
       const t=this.tokens[i];
-      if(t.kind==='id'&&(this.regexConstants.has(t.value)||this.patternConstants.has(t.value)||this.patternEnums.has(t.value))&&!this.patternUses.has(i))
+      if(t.kind==='id'&&(this.patternProjections.has(t.value)||this.regexConstants.has(t.value)||this.patternConstants.has(t.value)||this.patternEnums.has(t.value))&&!this.patternUses.has(i))
         fail('compile-time Pattern name cannot escape or be shadowed',t);
       if(t.kind==='id'&&(this.patternTypeAliases.has(t.value)||this.unaryAliases.has(t.value))&&!this.patternAliasUses.has(i))
         fail('scalar pattern alias requires a resolved type position; general alias use unsupported',t);
@@ -3053,10 +3060,39 @@ class Parser {
   // Pattern descriptors exist only inside the parser. The existing checked
   // scalar match IR receives bounded canonical literals or an int-domain proof.
   regexConstants = new Map();
+  patternProjections = new Map();
+  readPatternProjection() {
+    if(this.patternProjections.size>=32)fail('E_PATTERN_FUNCTION_LIMIT',this.peek());
+    this.expect('define');this.expect('fnc');
+    const checkedName=()=>{
+      const t=this.peek(),name=this.name();
+      if(name==='_'||['Pattern','Regex','regex','is','on','first'].includes(name)||
+         GENERATOR_RESERVED.has(name)||isProtectedPreludeIdentity(name)||this.hasPatternName(name)||
+         this.regexConstants.has(name)||this.patternEnums.has(name)||this.patternProjections.has(name)||
+         this.patternTypeAliases.has(name)||this.unaryAliases.has(name))fail('E_PATTERN_FUNCTION_NAME',t);
+      return name;
+    };
+    const index=this.i,name=checkedName(),params=[];
+    this.patternUses.add(index);
+    this.expect('(');
+    do {
+      if(params.length>=16)fail('E_PATTERN_PARAMETER_LIMIT',this.peek());
+      this.expect('Pattern');
+      const parameter=checkedName();
+      if(parameter===name||params.includes(parameter))fail('E_PATTERN_PARAMETER_NAME',this.peek());
+      params.push(parameter);
+    } while(this.eat(','));
+    this.expect(')');this.expect(':');this.expect('Pattern');
+    this.expect('{');this.expect('return');
+    const slot=params.indexOf(this.name());
+    if(slot<0)fail('E_PATTERN_RETURN',this.peek());
+    this.expect(';');this.expect('}');
+    this.patternProjections.set(name,{arity:params.length,slot});
+  }
   readRegexConstant() {
     this.expect('const');this.expect('Regex');
     const index=this.i,name=this.name();
-    if(this.regexConstants.size>=32||this.unaryAliases.has(name)||this.regexConstants.has(name)||this.patternConstants.has(name)||
+    if(this.patternProjections.has(name)||this.regexConstants.size>=32||this.unaryAliases.has(name)||this.regexConstants.has(name)||this.patternConstants.has(name)||
        this.patternTypeAliases.has(name)||this.patternEnums.has(name)||GENERATOR_RESERVED.has(name)||
        isProtectedPreludeIdentity(name)||['Regex','Pattern','_'].includes(name))
       fail('E_REGEX_NAME',this.tokens[index]);
@@ -3128,7 +3164,7 @@ class Parser {
   }
   readPatternTypeAlias() {
     this.expect('type');const index=this.i,name=this.name();
-    if(this.regexConstants.has(name)||this.unaryAliases.has(name)||this.patternConstants.has(name)||this.patternTypeAliases.has(name)||this.patternEnums.has(name)||
+    if(this.patternProjections.has(name)||this.regexConstants.has(name)||this.unaryAliases.has(name)||this.patternConstants.has(name)||this.patternTypeAliases.has(name)||this.patternEnums.has(name)||
        GENERATOR_RESERVED.has(name)||['Pattern','Int','String','string','float','f64','boolean','bool','int'].includes(name))
       fail('duplicate or reserved scalar pattern alias',this.tokens[index]);
     if(this.patternTypeAliases.size+this.unaryAliases.size>=128)fail('scalar pattern alias declaration limit',this.peek());
@@ -3240,6 +3276,20 @@ class Parser {
   }
   patternDescriptor(depth=0) {
     if(depth>32)fail('compile-time pattern nesting limit',this.peek());
+    const projection=this.patternProjections.get(this.peek().value);
+    if(projection){
+      this.patternUses.add(this.i++);
+      this.expect('(');
+      let result;
+      for(let i=0;i<projection.arity;i++){
+        if(i)this.expect(',');
+        // Full validation is required even when the body returns another argument.
+        const arg=this.hasPatternName(this.peek().value)?this.directPatternRef():this.patternDescriptor(depth+1);
+        if(i===projection.slot)result=arg;
+      }
+      this.expect(')');
+      return result;
+    }
     if(this.eat('on')){
       if(this.hasPatternName(this.peek().value))return this.patternRef(false);
       if(['Some','None','Ok','Err'].includes(this.peek().value))return {values:[],types:[],variants:[{tag:this.name(),kind:'variant'}]};
@@ -3264,7 +3314,7 @@ class Parser {
     const array=!sigil&&this.eat('[');
     if(array)this.expect(']');
     const index=this.i,name=this.name();
-    if(this.regexConstants.has(name)||this.unaryAliases.has(name)||this.patternConstants.has(name)||this.patternTypeAliases.has(name)||this.patternEnums.has(name)||GENERATOR_RESERVED.has(name)||name==='Pattern')
+    if(this.patternProjections.has(name)||this.regexConstants.has(name)||this.unaryAliases.has(name)||this.patternConstants.has(name)||this.patternTypeAliases.has(name)||this.patternEnums.has(name)||GENERATOR_RESERVED.has(name)||name==='Pattern')
       fail('duplicate or reserved compile-time Pattern name',this.tokens[index]);
     if(this.patternConstants.size>=128)fail('compile-time Pattern declaration limit',this.peek());
     this.expect('=');
@@ -3530,7 +3580,7 @@ class Parser {
       if(canonicalDefault||legacyElse) {
         if(family==='adt')fail('ADT match requires exhaustive named variants, not default',this.peek());
         family='int';tag='wildcard';
-      } else if(hasOver&&['in','is','regex!'].includes(this.peek().value)){
+      } else if(hasOver&&(this.patternProjections.has(this.peek().value)||['in','is','regex!'].includes(this.peek().value))){
         admitDescriptor(this.patternDescriptor());
       } else {
         const prefixed=this.eat('on');

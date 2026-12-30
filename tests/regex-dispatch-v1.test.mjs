@@ -90,3 +90,26 @@ test('algebra computes inclusion, overlap, equivalence and complement witnesses'
 test('quoted regex does not silently erase unescaped backslashes',()=>{
   assert.throws(()=>compileProgramV2(fixture.replace('[0-9]+','\\d+')),/E_REGEX_ESCAPE/);
 });
+
+test('private Pattern parameters and results specialize before dispatch',async()=>{
+  const projected=fixture.replace('define pub fnc',
+    'define fnc pick_pattern(Pattern left, Pattern right): Pattern { return right; }\n'+
+    'define fnc keep_pattern(Pattern item): Pattern { return item; }\ndefine pub fnc')
+    .replace('ps[2] ->','pick_pattern(ps[1], keep_pattern(ps[2])) ->')
+    .replace('p ->','keep_pattern(p) ->');
+  const badCalls=[
+    projected.replace('ps[1]', 'ps[3]'),
+    projected.replace('ps[1]', 'regex! missing'),
+    projected.replace('ps[1], ', ''),
+    projected.replace('keep_pattern(p)', 'keep_pattern(p, p)'),
+    projected.replace('return right;', 'return missing;'),
+    projected.replace('Pattern left', 'Pattern right'),
+    projected.replace('return right;', 'return left;'),
+    projected.replace('keep_pattern(p)', 'keep_pattern('.repeat(34)+'p'+')'.repeat(34)),
+    projected.replace('keep_pattern(p)', 'keep_pattern(ps[2])')
+  ];
+  assert.equal(compileProgramV2(projected),compileProgramV2(fixture));
+  const m=await load(compileProgramV2(projected));
+  for(const n of [-1n,0n,42n])assert.equal(m.classify(n),n<0n?7n:42n);
+  for(const source of badCalls)assert.throws(()=>compileProgramV2(source),undefined,source);
+});
