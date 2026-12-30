@@ -66,3 +66,27 @@ test('DFA differential against fullMatch on 780 pattern/input pairs',()=>{
     }
   }
 });
+
+import {regexLanguage} from '../src/regex-dispatch-v1.mjs';
+test('algebra computes inclusion, overlap, equivalence and complement witnesses',()=>{
+  const query=(a,b,op)=>regexLanguage(a,b,op,assert.fail);
+  assert.equal(query('[0-9]{3}','[0-9]+','difference').witness,null);
+  assert.equal(query('[0-9]+','[0-9]{3}','difference').witness,'0');
+  assert.equal(query('a|ab','ab?','symmetricDifference').witness,null);
+  assert.equal(query('a*','b*','intersection').witness,'');
+  assert.equal(query('a*','','complement').witness,'\0');
+  for(const [op,predicate] of [
+    ['union',(a,b)=>a||b],['intersection',(a,b)=>a&&b],
+    ['difference',(a,b)=>a&&!b],['complement',a=>!a],['symmetricDifference',(a,b)=>a!==b]
+  ]){
+    const table=query('a*','a|ab',op);
+    for(const s of ['','a','b','aa','ab','😀']){
+      let q=0;
+      for(const c of s)q=table.rows[q][table.cuts.findLastIndex(v=>v<=c.codePointAt(0))];
+      assert.equal(table.accept[q],predicate(/^a*$/.test(s),s==='a'||s==='ab'));
+    }
+  }
+});
+test('quoted regex does not silently erase unescaped backslashes',()=>{
+  assert.throws(()=>compileProgramV2(fixture.replace('[0-9]+','\\d+')),/E_REGEX_ESCAPE/);
+});

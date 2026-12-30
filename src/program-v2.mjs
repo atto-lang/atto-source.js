@@ -351,6 +351,7 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
     } else if(c==='"'||c==="'"){
       const quote=c;
       advance();let value='';
+      let unknownEscape=false;
       while(pos<source.length&&source[pos]!==quote){
         let ch=source[pos];advance();
         if(sourceLineEnd(ch)||ch.charCodeAt(0)<32)
@@ -359,6 +360,7 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
           if(pos>=source.length)fail('E_STRING_ESCAPE: truncated escape',start);
           ch=source[pos];advance();
           if(sourceLineEnd(ch))fail('E_STRING_ESCAPE: multiline continuation unsupported',start);
+          if(!['u','n','t','r','\\','"',"'"].includes(ch))unknownEscape=true;
           if(ch==='u'){
             const hex=source.slice(pos,pos+4);
             if(!/^[0-9A-Fa-f]{4}$/.test(hex))fail('E_STRING_ESCAPE: invalid Unicode escape',start);
@@ -375,6 +377,7 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
       // Never let quoted payload text masquerade as a keyword or delimiter.
       emit('localString','<local-string>',start);
       result.at(-1).literal=value;
+      if(unknownEscape)result.at(-1).unknownEscape=true;
     } else if (c==='⧖'||c==='∂') {
       emit('id','suspends',start); result.at(-1).lexeme=c; advance();
     } else if (isIdentifierStart(identifierCharAt(source,pos))) {
@@ -1053,14 +1056,26 @@ class Parser {
     if(isProtectedPreludeIdentity(name))
       fail('E_PRELUDE_SPOOF: cannot define compiler-owned core class '+name,this.peek());
     this.expect('as');
+    // One private final scalar, initialized once by an identity constructor.
+    // Other constructors require a general definite-initialization analysis.
+    let finalInt;
+    if(this.peek().value==='final'&&this.tokens[this.i+1]?.value==='int'&&
+       this.tokens[this.i+3]?.value===';'){
+      this.i+=2;finalInt=this.classIdentifier();this.expect(';');
+      this.expect('constructor');this.expect('(');this.expect('int');
+      const param=this.classIdentifier();
+      this.expect(')');this.expect('{');this.expect('self');this.expect('.');
+      if(this.classIdentifier()!==finalInt)fail('E_FINAL_FIELD: constructor must initialize the declared field');
+      this.expect('=');
+      if(this.classIdentifier()!==param)fail('E_FINAL_FIELD: expected the constructor parameter');
+      this.expect(';');this.expect('}');
+    }
     const methods=[],slots=new Set();
     while(!this.eat('end')) {
       if(this.peek().kind==='eof')fail('unterminated class '+name,this.peek());
       if(methods.length>=256)fail('method count limit',this.peek());
       const methodPub=this.eat('pub');
-      // This profile has checked method-only classes. Field declarations
-      // need typed storage, initialization and ownership lowering; do not
-      // misreport them as malformed callable names or accept them as methods.
+      // Other field layouts still need storage and ownership lowering.
       const fieldHead=this.peek();
       if(['let','val','final','const'].includes(fieldHead.value)&&
          this.tokens[this.i+1]?.value!=='(')
@@ -1075,6 +1090,7 @@ class Parser {
         if(!this.eat('<-')&&!this.eat('•')&&bare)fail('missing method prefix separator',this.peek());
       }
       const methodName=this.callableName();
+      if(methodName===finalInt)fail('E_FINAL_FIELD: conflicting member name');
       this.expect('(');
       if(this.eat('self')){
         if(this.eat(',')){
@@ -1122,7 +1138,7 @@ class Parser {
       slots.add(slot);
       methods.push({name:methodName,pub:methodPub,params,paramTypes,returnType,body});
     }
-    return {name,pub,methods,...(writtenPrivate?{writtenPrivate:true}:{})};
+    return {name,pub,methods,...(finalInt?{finalInt}:{}),...(writtenPrivate?{writtenPrivate:true}:{})};
   }
   generatorStart() {
     let j=this.i;
@@ -1531,15 +1547,17 @@ class Parser {
         const typed=prefixTyped||suffixTyped;
         const localType=typed?'int':'inferredInt';
         statements.push({kind:'local',name,init,immutablePairAlias:!typed&&!constMut,constPairAlias:!constMut,localType,writable:false,taskWritable:false,lexicalLet:false,bindingTransfer:false});
-      } else if(this.peek().value==='let'&&this.tokens[this.i+1]?.kind==='id'&&
-                this.tokens[this.i+2]?.value==='='&&this.tokens[this.i+3]?.value==='new'){
+      } else if(['val','let'].includes(this.peek().value)&&this.tokens[this.i+1]?.kind==='id'&&
+                this.tokens[this.i+2]?.value==='='&&(this.tokens[this.i+3]?.value==='new'||
+                  (this.tokens[this.i+3]?.kind==='id'&&this.tokens[this.i+4]?.value==='::'&&
+                   this.tokens[this.i+5]?.value==='new'))){
         // A fresh receiver only. The closed local plan rejects reassignment,
         // effects and escape. Do not grant it scalar or const-binding privileges.
         if(depth!==0)fail('LOCAL_BRANCH_SCOPE_UNSUPPORTED',this.peek());
         this.i++;
         const name=this.name();this.expect('=');
         const init=this.expression();this.expect(';');
-        if(init.kind!=='newClass'||init.args.length)fail('expected a fresh fieldless receiver');
+        if(init.kind!=='newClass')fail('expected a fresh receiver');
         statements.push({kind:'local',name,init,localType:'receiver'});
       } else if(this.peek().value==='val'||this.peek().value==='const'||
                  (this.peek().value==='int'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='=')||
@@ -1938,7 +1956,7 @@ class Parser {
         case 'planArity':case 'functionRef':add(expr.target);break;
         case 'methodRef':add(expr.receiver);break;
         case 'invokePlan':case 'transform':add(expr.target);for(const arg of expr.args)add(arg.expr);break;
-        case 'partialHole':case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'caughtTypeTest':case 'stageArg':break;
+        case 'selfField':case 'partialHole':case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'caughtTypeTest':case 'stageArg':break;
         case 'pipeString':for(const hole of expr.holes)add(hole);break;
         case 'stageSelf':add(expr.inner);break;
         case 'closedNamedStage':add(expr.input);add(expr.body);break;
@@ -2685,6 +2703,10 @@ class Parser {
     if(this.peek().value==='await')
       fail('E_SUSPEND: await requires a susp/suspends callable',this.peek());
     if(this.eat('!')||this.eat('¬')||this.eat('not'))return {kind:'not',inner:this.expression(30)};
+    if(this.peek().value==='self'&&this.tokens[this.i+1]?.value==='.'){
+      this.i+=2;
+      return {kind:'selfField',name:this.classIdentifier()};
+    }
     // Both construction spellings enter the checked newClass path.
     const qualified=this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='::';
     if(qualified&&this.tokens[this.i+2]?.value==='make')
@@ -2886,6 +2908,7 @@ class Parser {
     this.expect('=');this.expect('Regex');this.expect('(');
     const token=this.peek();
     if(token.kind!=='localString')fail('E_REGEX_CONSTANT',token);
+    if(token.unknownEscape)fail('E_REGEX_ESCAPE: double the backslash inside a quoted string',token);
     this.i++;this.expect(')');this.expect(';');
     try { booleanInstructions(token.literal); }
     catch(e) { fail('E_REGEX_COMPILE: '+e.message,token); }
@@ -3655,6 +3678,7 @@ function resolveProgram(parsed, indexLocals) {
       case 'symbol':return 'symbol';
       case 'string':case 'stringCapture':case 'pipeString':return 'string';
       case 'boolCapture':return 'bool';
+      case 'selfField':return 'int';
       case 'param':return owner.paramTypes?.[expr.index]??'int';
       case 'newClass':return 'class:'+expr.classIndex;
       case 'methodCall':case 'namedMethodCall':
@@ -4130,11 +4154,21 @@ function resolveProgram(parsed, indexLocals) {
           fail('VOID_STATEMENT_REQUIRES_VOID_RETURN');
         return {kind:'seqVoidCall',call,value:resolve(expr.value,owner,depth+1,bindings)};
       }
+      case 'selfField':
+        if(owner.ownerKind!=='method'||classes[owner.classIndex].finalInt!==expr.name)
+          fail('E_FINAL_FIELD: unknown or inaccessible field');
+        return {kind:'selfField'};
       case 'newClass': {
         if(owner.ownerKind==='method')
           fail('class construction inside method body unsupported in convergence slice');
         const classIndex=classByName.get(expr.name);
         if(classIndex===undefined)fail('unknown class '+expr.name);
+        if(classes[classIndex].finalInt){
+          const [a]=expr.args;
+          if(expr.args.length!==1||a.name!==null||a.expr.kind!=='int')
+            fail('E_FINAL_FIELD: expected one positional integer literal');
+          return {kind:'newClass',classIndex,initial:a.expr.value};
+        }
         if(expr.args.length!==0)fail('fieldless constructor arity mismatch for '+expr.name);
         return {kind:'newClass',classIndex};
       }
@@ -4566,6 +4600,9 @@ function emitProgram(program, options) {
   ];
   for(const [index,bytes] of kernels)out.push('const _wasmKernel'+index+'=new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from('+JSON.stringify(bytes)+'))).exports.run;');
   if(hosted)out.push('function _writeStdout(sink,message){try{if(sink(message)!==undefined)throw new TypeError("stdout sink must return undefined");}catch{throw new TypeError("stdout capability failed");}}');
+  // Local immutable literal receivers have no visible identity. Reuse each
+  // class/value pair within one call only, lazily on its first executed path.
+  let receivers=null;
   function emitExpr(expr,depth=0) {
     if(depth > MAX_DEPTH) fail('codegen depth exceeded');
     switch(expr.kind) {
@@ -4706,7 +4743,14 @@ function emitProgram(program, options) {
       case 'seqVoidCall':
         return '(()=>{'+emitExpr(expr.call,depth+1)+';return '+
           emitExpr(expr.value,depth+1)+';})()';
-      case 'newClass':return 'new _class'+expr.classIndex+'()';
+      case 'selfField':return 'this.#value';
+      case 'newClass':{
+        if(!Object.hasOwn(expr,'initial'))return 'new _class'+expr.classIndex+'()';
+        const init='new _class'+expr.classIndex+'('+expr.initial+'n)';
+        if(!receivers)return init;
+        if(!receivers.has(init))receivers.set(init,'_bound'+receivers.size);
+        return '('+receivers.get(init)+'??='+init+')';
+      }
       case 'methodCall': {
         const method=program.classes[expr.classIndex].methods[expr.methodIndex];
         return '('+emitExpr(expr.receiver,depth+1)+')['+JSON.stringify(method.name)+']('+
@@ -4966,7 +5010,10 @@ function emitProgram(program, options) {
   );
   (program.classes??[]).forEach((cls,classIndex)=>{
     const local='_class'+classIndex;
-    out.push('class '+local+' {','#oresBrand=1;',
+    out.push('class '+local+' {','#oresBrand=1;');
+    if(cls.finalInt)out.push('#value;',
+      'constructor(..._args){if(new.target!=='+local+'||_args.length!==1)throw new TypeError("invalid final field constructor");this.#value=_check(_args[0]);Object.preventExtensions(this);}');
+    else out.push(
       'constructor(..._args){if(new.target!=='+local+')throw new TypeError("unsupported class derivation");if(_args.length!==0)throw new TypeError("constructor arity mismatch");Object.preventExtensions(this);}');
     const families=new Map();
     cls.methods.forEach((method,methodIndex)=>{
@@ -5030,6 +5077,8 @@ function emitProgram(program, options) {
       if(!check)fail('unsupported portable parameter type');
       out.push(check+'('+p+');');
     });
+    const insertion=out.length;
+    receivers=new Map();
     const returnType=fn.returnType??'int';
     const check={int:'_check',float:'_checkfloat',bool:'_checkbool',symbol:'_checksymbol','option<int>':'_checkoption','result<int,int>':'_checkresult'}[returnType];
     // Private string Result has a separate checked representation; preserve it.
@@ -5045,6 +5094,8 @@ function emitProgram(program, options) {
     else if(returnType==='string'&&fn.body.kind==='string')out.push('return '+emitExpr(fn.body)+';');
     else if(returnType==='result<int,string>'&&!fn.pub)out.push('return '+emitExpr(fn.body)+';');
     else fail('unsupported portable return type');
+    if(receivers.size)out.splice(insertion,0,'let '+[...receivers.values()].join(',')+';');
+    receivers=null;
     out.push('}');
   });
   let dispatcherNumber=0;

@@ -1,0 +1,3 @@
+pub fnc main(int balance, int delta): int {
+    return balance + delta;
+}

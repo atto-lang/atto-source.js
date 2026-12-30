@@ -1,0 +1,17 @@
+name: Actor coordination host
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  coordination:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: node --test tests/actor-coordination.test.mjs tests/durable-lock-queues*.mjs tests/durable-queue-*.mjs

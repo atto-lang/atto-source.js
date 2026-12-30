@@ -3,7 +3,7 @@ import {booleanInstructions} from './text-pattern-v1.mjs';
 // BFS over joint epsilon-closed subsets. Every discovered subset has a
 // shortest replayable prefix. Each output is the first accepting arm or
 // the sentinel sources.length, which denotes the uncovered complement.
-export function regexDispatch(sources, first, fallback, fail) {
+function buildSubsets(sources, fail) {
   if (!sources.length || sources.length > 16) fail('E_REGEX_ARM_LIMIT');
   const starts=[], ops=[];
   for (const [arm,source] of sources.entries()) {
@@ -36,7 +36,7 @@ export function regexDispatch(sources, first, fallback, fail) {
     if(signature!==previous){cuts.push(cp);classes.push(hits);}
     previous=signature;
   }
-  const ids=new Map(),states=[],words=[],rows=[],winners=[],live=new Set();
+  const ids=new Map(),states=[],words=[],rows=[],outputs=[];
   function intern(stack,word){
     const seen=new Set(), terminals=[];
     while(stack.length){
@@ -58,11 +58,7 @@ export function regexDispatch(sources, first, fallback, fail) {
     if(ids.has(key))return ids.get(key);
     if(states.length>=512||(states.length+1)*cuts.length>16384)fail('E_REGEX_PROOF_BUDGET');
     const accepting=terminals.filter(i=>ops[i].op==='match').map(i=>ops[i].arm);
-    if(!first&&accepting.length>1)
-      fail('E_REGEX_OVERLAP: arms '+accepting.map(i=>i+1).join(',')+' witness '+JSON.stringify(word));
-    const winner=accepting[0]??sources.length;
-    live.add(winner);
-    winners.push(winner);
+    outputs.push(accepting);
     ids.set(key,states.length);
     words.push(word);
     states.push(terminals);
@@ -76,6 +72,36 @@ export function regexDispatch(sources, first, fallback, fail) {
       return intern(next,words[q]+String.fromCodePoint(cuts[k]));
     }));
   }
+  return {cuts,rows,outputs,words};
+}
+
+// Closed algebra over the same complete transition graph. Complement is
+// relative to valid scalar strings. An absent witness means proven empty
+// only after full exploration. Resource errors propagate to the caller.
+export function regexLanguage(left,right,operation,fail){
+  const {cuts,rows,outputs,words}=buildSubsets([left,right],fail);
+  const accept=outputs.map(arms=>{
+    const a=arms.includes(0),b=arms.includes(1);
+    switch(operation){
+      case 'union':return a||b;
+      case 'intersection':return a&&b;
+      case 'difference':return a&&!b;
+      case 'complement':return !a;
+      case 'symmetricDifference':return a!==b;
+      default:fail('E_REGEX_OPERATION');
+    }
+  });
+  return {cuts,rows,accept,witness:words[accept.indexOf(true)]??null};
+}
+
+export function regexDispatch(sources, first, fallback, fail){
+  const {cuts,rows,outputs,words}=buildSubsets(sources,fail);
+  const winners=outputs.map((accepting,q)=>{
+    if(!first&&accepting.length>1)
+      fail('E_REGEX_OVERLAP: arms '+accepting.map(i=>i+1).join(',')+' witness '+JSON.stringify(words[q]));
+    return accepting[0]??sources.length;
+  });
+  const live=new Set(winners);
   for(let i=0;i<sources.length;i++)if(!live.has(i))fail('E_REGEX_UNREACHABLE: arm '+(i+1));
   const uncovered=winners.indexOf(sources.length);
   if(!fallback&&uncovered>=0)fail('E_REGEX_COVERAGE: witness '+JSON.stringify(words[uncovered]));
