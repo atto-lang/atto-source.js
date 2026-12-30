@@ -177,7 +177,7 @@ function parseSource(src) {
 }
 
 // ---------- compiler: AST -> Pike VM program ----------
-function compile(ast, maxProgram) {
+function compile(ast, maxProgram, workLimit = Infinity) {
   const prog = [];
   const emit = (ins) => {
     if (prog.length >= maxProgram) throw new PatternError('E_PATTERN_BUDGET', `compiled program exceeds ${maxProgram} instructions`);
@@ -185,6 +185,8 @@ function compile(ast, maxProgram) {
     return prog.length - 1;
   };
   function gen(n) {
+    // Count empty repeated bodies even when no instruction is emitted.
+    if (--workLimit < 0) throw new PatternError('E_PATTERN_BUDGET', 'expansion limit');
     switch (n.type) {
       case 'char': emit({ op: 'char', pred: n.pred }); return;
       case 'bol': emit({ op: 'bol' }); return;
@@ -239,6 +241,14 @@ function compile(ast, maxProgram) {
   emit({ op: 'save', slot: 1 });
   emit({ op: 'match' });
   return prog;
+}
+
+// Predicates stay in the compiler. The guest receives only numeric tables.
+export function booleanInstructions(source) {
+  const program = compile(parseSource(source).ast, 512, 4096);
+  if (program.some(op => op.op === 'bol' || op.op === 'eol'))
+    throw new PatternError('E_PATTERN_UNSUPPORTED', 'anchors unavailable in full-string DFA profile');
+  return program;
 }
 
 // ---------- Pike VM ----------

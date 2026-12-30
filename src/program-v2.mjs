@@ -1,3 +1,5 @@
+import {booleanInstructions} from './text-pattern-v1.mjs';
+import {regexDispatch} from './regex-dispatch-v1.mjs';
 import {specializeLocalCalls} from './local-call-specialization.mjs';
 import {hasPipeTemplateOpener,scanPipeTemplate} from './pipe-template-v1.mjs';
 import {instantiateSharedReturnV1} from './shared-return-lifetime-v1.mjs';
@@ -419,6 +421,11 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
           ((result.at(-1)?.kind==='id' && result.at(-1).value==='define') ||
            (result.at(-1)?.kind==='id' && result.at(-1).value==='pub' && result.at(-2)?.kind==='id' && result.at(-2).value==='define')))
         fail('STATE_CONTAINER_BACKEND_UNSUPPORTED: typed protected-state loans and native ESM lowering required',start);
+      if(word==='regex'&&source[pos]==='!'&&source[pos+1]!=='='&&
+         !(source.startsWith('!eq',pos)&&!isIdentifierPart(identifierCharAt(source,pos+3)))){
+        if(!/[ \t\r\n\v\f]/.test(source[pos+1]??''))fail('E_REGEX_SEPARATOR',start);
+        advance();emit('sym','regex!',start);continue;
+      }
       if(word==='return'&&source[pos]==='?'){
         advance();word+='?';
         if(source[pos]==='='){advance();word+='=';}
@@ -2028,6 +2035,12 @@ class Parser {
         this.readPatternEnum();
         continue;
       }
+      if(this.peek().value==='const'&&this.tokens[this.i+1]?.value==='Regex'){
+        if(functions.length||modules.length||classes.length||generators.length||exportDeclarations.length||namespace!==null)
+          fail('E_REGEX_DECLARATION_PREFIX',this.peek());
+        this.readRegexConstant();
+        continue;
+      }
       if((this.peek().value==='const'&&this.tokens[this.i+1]?.value==='Pattern')||(this.peek().value==='Pattern'&&this.tokens[this.i+1]?.value==='@')){
         if(functions.length||modules.length||classes.length||generators.length||exportDeclarations.length)
           fail('compile-time Pattern declarations must precede runtime declarations in this profile',this.peek());
@@ -2099,7 +2112,7 @@ class Parser {
     // intentionally conservative until the full lexical resolver supports it.
     for(let i=0;i<this.tokens.length;i++){
       const t=this.tokens[i];
-      if(t.kind==='id'&&(this.patternConstants.has(t.value)||this.patternEnums.has(t.value))&&!this.patternUses.has(i))
+      if(t.kind==='id'&&(this.regexConstants.has(t.value)||this.patternConstants.has(t.value)||this.patternEnums.has(t.value))&&!this.patternUses.has(i))
         fail('compile-time Pattern name cannot escape or be shadowed',t);
       if(t.kind==='id'&&this.patternTypeAliases.has(t.value)&&!this.patternAliasUses.has(i))
         fail('scalar pattern alias requires a resolved type position; general alias use unsupported',t);
@@ -2862,6 +2875,23 @@ class Parser {
   }
   // Pattern descriptors exist only inside the parser. The existing checked
   // scalar match IR receives bounded canonical literals or an int-domain proof.
+  regexConstants = new Map();
+  readRegexConstant() {
+    this.expect('const');this.expect('Regex');
+    const index=this.i,name=this.name();
+    if(this.regexConstants.size>=32||this.regexConstants.has(name)||this.patternConstants.has(name)||
+       this.patternTypeAliases.has(name)||this.patternEnums.has(name)||GENERATOR_RESERVED.has(name)||
+       isProtectedPreludeIdentity(name)||['Regex','Pattern','_'].includes(name))
+      fail('E_REGEX_NAME',this.tokens[index]);
+    this.expect('=');this.expect('Regex');this.expect('(');
+    const token=this.peek();
+    if(token.kind!=='localString')fail('E_REGEX_CONSTANT',token);
+    this.i++;this.expect(')');this.expect(';');
+    try { booleanInstructions(token.literal); }
+    catch(e) { fail('E_REGEX_COMPILE: '+e.message,token); }
+    this.patternUses.add(index);
+    this.regexConstants.set(name,token.literal);
+  }
   hasPatternName(name) {
     return this.patternConstants.has(name)||coreVariantPattern(name)!==null;
   }
@@ -2886,8 +2916,9 @@ class Parser {
     return entry.pattern;
   }
   combinePatterns(parts) {
-    const values=[],types=[],variants=[];
+    const values=[],types=[],variants=[],regexes=[];
     for(const part of parts){
+      regexes.push(...(part.regexes??[]));
       for(const v of part.variants??[]){
         if(variants.some(x=>x.tag===v.tag))fail('duplicate variant domain in pattern set',this.peek());
         variants.push(v);
@@ -2900,11 +2931,11 @@ class Parser {
         if(types.includes(t))fail('duplicate canonical type in pattern set',this.peek());
         types.push(t);
       }
-      if(values.length+types.length+variants.length>64)fail('compile-time pattern expansion limit',this.peek());
+      if(values.length+types.length+variants.length+regexes.length>64)fail('compile-time pattern expansion limit',this.peek());
     }
-    if(!values.length&&!types.length&&!variants.length)fail('empty pattern set',this.peek());
-    if(variants.length&&(values.length||types.length))fail('mixed scalar and variant Pattern set unsupported in this profile',this.peek());
-    return {values,types,...(variants.length?{variants}:{})};
+    if(!values.length&&!types.length&&!variants.length&&!regexes.length)fail('empty pattern set',this.peek());
+    if(variants.length&&(values.length||types.length||regexes.length))fail('mixed scalar and variant Pattern set unsupported in this profile',this.peek());
+    return {values,types,...(variants.length?{variants}:{}),...(regexes.length?{regexes}:{})};
   }
   scalarPatternTypeAtom() {
     const builtin=new Map([['int','int'],['Int','int'],['bool','bool'],['boolean','bool'],
@@ -2936,14 +2967,14 @@ class Parser {
     const list=this.eat('in'),parts=[];
     if(list&&this.peek().value!=='['){
       const entry=this.patternRef(true);
-      if(entry.values.length||(entry.variants??[]).some(v=>v.kind!=='type'))fail('is in requires type-test-only Pattern[]',this.peek());
+      if(entry.regexes||entry.values.length||(entry.variants??[]).some(v=>v.kind!=='type'))fail('is in requires type-test-only Pattern[]',this.peek());
       return entry;
     }
     if(list)this.expect('[');
     do {
       if(list&&this.hasPatternName(this.peek().value)){
         const p=this.patternRef(false);
-        if(p.values.length||(p.variants??[]).some(v=>v.kind!=='type'))fail('is in requires type-test-only patterns',this.peek());
+        if(p.regexes||p.values.length||(p.variants??[]).some(v=>v.kind!=='type'))fail('is in requires type-test-only patterns',this.peek());
         parts.push(p);
       }else if(['Some','None','Ok','Err'].includes(this.peek().value)){
         parts.push({values:[],types:[],variants:[{tag:this.name(),kind:'type'}]});
@@ -3027,6 +3058,12 @@ class Parser {
       if(['Some','None','Ok','Err'].includes(this.peek().value))return {values:[],types:[],variants:[{tag:this.name(),kind:'variant'}]};
       return {values:[this.patternLiteral()],types:[]};
     }
+    if(this.eat('regex!')){
+      const operand=this.peek();
+      if(operand.kind!=='id'||!this.regexConstants.has(operand.value))fail('E_REGEX_OPERAND: expected Regex',operand);
+      this.patternUses.add(this.i++);
+      return {values:[],types:[],regexes:[this.regexConstants.get(operand.value)]};
+    }
     if(this.eat('match'))return this.closedMatcherPattern();
     if(this.eat('is'))return this.patternTypeList();
     if(this.eat('in'))return this.patternMembership(depth+1);
@@ -3040,7 +3077,7 @@ class Parser {
     const array=!sigil&&this.eat('[');
     if(array)this.expect(']');
     const index=this.i,name=this.name();
-    if(this.patternConstants.has(name)||this.patternTypeAliases.has(name)||this.patternEnums.has(name)||GENERATOR_RESERVED.has(name)||name==='Pattern')
+    if(this.regexConstants.has(name)||this.patternConstants.has(name)||this.patternTypeAliases.has(name)||this.patternEnums.has(name)||GENERATOR_RESERVED.has(name)||name==='Pattern')
       fail('duplicate or reserved compile-time Pattern name',this.tokens[index]);
     if(this.patternConstants.size>=128)fail('compile-time Pattern declaration limit',this.peek());
     this.expect('=');
@@ -3273,6 +3310,9 @@ class Parser {
     // dynamically-dispatched container or unchecked JS pattern primitive.
     const typed=this.eat('<');
     if(typed){this.expect('int');this.expect('>');}
+    const next=this.tokens[this.i+1];
+    const first=typed&&injectedSubject===null&&this.peek().value==='first'&&
+      (next?.kind==='localString'||(next?.kind==='id'&&next.value!=='over'))&&this.eat('first');
     const subject=injectedSubject??this.expression();
     const hasOver=this.eat('over');
     if(injectedSubject!==null&&!hasOver)fail('pipeline match requires over and takes its subject from the left-hand value',this.peek());
@@ -3285,6 +3325,11 @@ class Parser {
     while(!ended()&&this.peek().kind!=='eof') {
       let tag=null, bind=null, value=null, interval=null, resolvedTypeWildcard=false, guardFalse=false, payloadConstraint=null, constCapture=false, variantTags=null;
       const admitDescriptor=p=>{
+        if(p.regexes){
+          if(!hasOver||p.regexes.length!==1||p.values.length||p.types.length||p.variants)
+            fail('E_REGEX_DESCRIPTOR: use a single or indexed Pattern',this.peek());
+          family='int';tag='regex';value=p.regexes[0];return;
+        }
         if(p.variants?.length){
           if(family==='int'||p.values.length||p.types.length)fail('cannot mix scalar and ADT patterns',this.peek());
           family='adt';variantTags=p.variants.map(v=>v.tag);tag=variantTags[0];
@@ -3298,7 +3343,7 @@ class Parser {
       if(canonicalDefault||legacyElse) {
         if(family==='adt')fail('ADT match requires exhaustive named variants, not default',this.peek());
         family='int';tag='wildcard';
-      } else if(hasOver&&(this.peek().value==='in'||this.peek().value==='is')){
+      } else if(hasOver&&['in','is','regex!'].includes(this.peek().value)){
         admitDescriptor(this.patternDescriptor());
       } else {
         const prefixed=this.eat('on');
@@ -3402,7 +3447,7 @@ class Parser {
         // ADT coverage belongs to the resolved subject family. A foreign
         // alternative in a mixed collection must not shadow another arm.
         // Keep all original groups until checked specialization.
-      } else if(tag!=='range') {
+      } else if(tag!=='range'&&tag!=='regex') {
         const key=tag==='integer'?'int:'+value:payloadConstraint!==null?
           'payload:'+tag+':'+(typeof payloadConstraint==='string'?'literal:'+payloadConstraint:'name:'+payloadConstraint.name):tag;
         if(seen.has(key))fail('duplicate match pattern '+key);
@@ -3468,6 +3513,13 @@ class Parser {
       if(arms.length>256)fail('match arm limit');
     }
     this.expect(braced?'}':'end');
+    if(arms.some(a=>a.tag==='regex')){
+      if(!typed||arms.some((a,i)=>a.tag!=='regex'&&
+         !(i===arms.length-1&&a.tag==='wildcard'&&!a.resolvedTypeWildcard)))
+        fail('E_REGEX_MATCH: require match<int> with regex arms and optional final fallback');
+      return {kind:'match',subjectType:'string',first:!!first,subject,arms:arms.map(({value,body})=>({value,body}))};
+    }
+    if(first)fail('ordered mode requires regex arms in this profile');
     if(family==='adt') {
       const tags=new Set(arms.map(arm=>arm.tag));
       const option=tags.has('Some')||tags.has('None');
@@ -4315,7 +4367,7 @@ function resolveProgram(parsed, indexLocals) {
       case 'match':
         if(owner.ownerKind==='method')
           fail('match inside method body unsupported in convergence slice');
-        return {kind:'match',...(expr.subjectType==='bool'?{subjectType:'bool'}:{}),subject:resolve(expr.subject,owner,depth+1,bindings),
+        return {kind:'match',...(expr.subjectType==='string'?{subjectType:'string',first:expr.first}:expr.subjectType==='bool'?{subjectType:'bool'}:{}),subject:resolve(expr.subject,owner,depth+1,bindings),
         arms:expr.arms.map(arm=>({value:arm.value,body:resolve(arm.body,owner,depth+1,bindings),...(arm.guardFalse?{guardFalse:true}:{})}))};
       case 'adtMatch': {
         if(owner.ownerKind==='method')
@@ -4497,6 +4549,7 @@ function resolveProgram(parsed, indexLocals) {
   };
 }
 function emitProgram(program, options) {
+  const regexTables=[];
   const kernels=selectCheckedI64KernelsV1(program,options?.wasmKernels);
   const hosted=program.functions.some(f=>hasStdout(f.body));
   function hasStdout(n){return !!n&&typeof n==='object'&&(['rootStdoutDefer','stdoutSeq','taskDefer','loopStdoutDefer'].includes(n.kind)||Object.values(n).some(hasStdout));}
@@ -4703,6 +4756,18 @@ function emitProgram(program, options) {
         return lines.join('');
       }
       case 'match': {
+        if(expr.subjectType==='string'){
+          const fallback=expr.arms.at(-1).value===null;
+          const dfa=regexDispatch(expr.arms.filter(a=>a.value!==null).map(a=>a.value),expr.first,fallback,fail);
+          const table='_rx'+regexTables.length;
+          regexTables.push('const '+table+'='+JSON.stringify(dfa)+';');
+          const lines=['(()=>{const input='+emitExpr(expr.subject,depth+1)+',t='+table+';let q=0;',
+            'for(const ch of input){const cp=ch.codePointAt(0);let lo=0,hi=t.cuts.length;',
+            'while(lo+1<hi){const mid=(lo+hi)>>>1;if(t.cuts[mid]<=cp)lo=mid;else hi=mid;}q=t.rows[q][lo];}',
+            'switch(t.winners[q]){'];
+          expr.arms.forEach((arm,i)=>lines.push('case '+i+':return '+emitExpr(arm.body,depth+1)+';'));
+          return lines.join('')+'}})()';
+        }
         // _subject is evaluated exactly once. A branch returns immediately,
         // so no fallthrough and unmatched arm expressions stay lazy.
         const lines=['(()=>{const _subject='+emitExpr(expr.subject,depth+1)+';switch(_subject){'];
@@ -5025,7 +5090,7 @@ function emitProgram(program, options) {
     if(cls.pub)out.push('export { _class'+i+' as '+JSON.stringify(cls.name)+' };');
   });
   if(hasSymbol)out.push('export { _symbolWireV1 as "@oreslang/symbol-wire-v1" };');
-  return out.join('\n')+'\n';
+  return [...regexTables,...out].join('\n')+'\n';
 }
 // This is not ambient file importing. The browser compiler embeds only the
 // exact .atto testing module owned by THIS backend. No runtime IO, dynamic

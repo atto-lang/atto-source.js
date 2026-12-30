@@ -1,3 +1,4 @@
+import {regexDispatch} from './regex-dispatch-v1.mjs';
 import {snapshotIRData} from './ir-data-snapshot.mjs';
 import {isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {validateNamedStageBody} from './closed-named-stage.mjs';
@@ -336,6 +337,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
   let taskDepth=0;
   const caughtSlots=owners.map(()=>new Set());
   const errorSlots=owners.map(()=>new Set());
+  let regexMatches=0;
   function node(expr,owner,depth=0,expected='int',active=[]){
     if(++nodes>LIMIT_NODES||depth>LIMIT_DEPTH)fail('expression complexity exceeded');
     if(!expr||typeof expr!=='object'||Array.isArray(expr))fail('invalid expression');
@@ -960,6 +962,21 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         return {kind:'adtMatch',adt:expr.adt,subject,arms:checked};
       }
       case 'match': {
+        if(Object.hasOwn(expr,'subjectType')&&expr.subjectType==='string'){
+          record(expr,['kind','subjectType','first','subject','arms'],'regex match');
+          if(allowScalarWhile===true||expected!=='int'||typeof expr.first!=='boolean'||++regexMatches>16)
+            fail('E_REGEX_PROFILE');
+          const subject=node(expr.subject,owner,depth+1,'string',active);
+          const arms=sequence(expr.arms,17,'regex arms');
+          if(!arms.length)fail('E_REGEX_COVERAGE');
+          const checked=arms.map((arm,i)=>{
+            record(arm,['value','body'],'regex arm');
+            if(!(i===arms.length-1&&arm.value===null)&&!validLocalString(arm.value))fail('E_REGEX_ARM');
+            return {value:arm.value,body:node(arm.body,owner,depth+1,'int',active)};
+          });
+          regexDispatch(checked.filter(a=>a.value!==null).map(a=>a.value),expr.first,checked.at(-1).value===null,fail);
+          return {kind:'match',subjectType:'string',first:expr.first,subject,arms:checked};
+        }
         const typed=Object.hasOwn(expr,'subjectType');
         record(expr,typed?['kind','subjectType','subject','arms']:['kind','subject','arms'],'match');
         if(typed&&expr.subjectType!=='bool')fail('invalid explicit match domain');
