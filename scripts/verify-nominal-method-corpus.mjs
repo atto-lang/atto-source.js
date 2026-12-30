@@ -7,6 +7,8 @@ import { pathToFileURL } from 'node:url';
 
 const CORPUS = '9fa4f22c0b1ea9468aad2657cfff7b5b02869cde';
 const COMPILER_BLOBS = Object.freeze({
+  'text-pattern-v1': '4499fbca2dd4714848e48caad7189f8c85935472',
+  'regex-dispatch-v1': '965e27bdf8e343de79153900afc1a61cee0e713f',
   'automatic-prelude': '7dd1f2367eeef34b47e501545a904619bf7238c1',
   'bang-keyword-separator': '211d4130fabe98b05856852de2e16ed7f20257e6',
   'closed-named-stage': 'c81a000c0f38c051a56a1943c7a85f8819e3cbc8',
@@ -18,12 +20,12 @@ const COMPILER_BLOBS = Object.freeze({
   'http-actor-admission': '68e5c40ed87b963b4f3eac3634ae9e2879d13076',
   'ir-data-snapshot': '50529a0b404ea1f531be405f1e59955d989ac16c',
   'lifetime-regions-v1': '8bfe2211125d13cf114b9a1cc73b47fa14fe361c',
-  'local-call-specialization': 'bda9d6bc56a218ac362f7e69bbf1682002a49321',
+  'local-call-specialization': '94f1b80c7c1b26800a4903edc281faabe5a231d5',
   'measure-prelude': '76e66e9cd9df793524ae9c61de606b99f66f1be4',
   'pipe-template-v1': '374322c940398656bd57f5c076cd3388e0a2c802',
   'portable-unicode-identifier-v1': '7292c531d0e15569398f65a02d1045c037290adc',
-  'program-ir-v2': '3078dae88efc37c1a0e81334a70b2498016d3406',
-  'program-v2': '14261ee610dfedb23c3b6def97e576ea8a0b0c7e',
+  'program-ir-v2': 'efbf5467f7a0d4b68d9f8fbec7266ba1f1c141ac',
+  'program-v2': 'ad6d1b465f59aefa8bbeb20fca26affe0656bbef',
   'scalar-receiver': 'fe8a7b2cbcee925855d7be6cfaa590e15e978822',
   'shared-return-lifetime-v1': '7b3ef282796f0a48d3d58f2285c6a2196c4ef8f9',
   'trap-status-projection-v2': '19095fd14c6d8a3f7146177ebd1f06e11547d5b9',

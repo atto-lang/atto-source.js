@@ -305,7 +305,10 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       if(e.kind!=='call')return null;
       if(e.qualifier===null)return plans.get(e.name);
       if(instances.has(e.qualifier))return method({receiver:variable(e.qualifier),name:e.name});
-      if(e.name==='call')return plans.get(e.qualifier);
+      if(e.name==='call'){
+        if(e.virtualPath&&roots.has(e.qualifier))return target(variable(e.qualifier),0,e.args.length);
+        return plans.get(e.qualifier);
+      }
       return null;
     }
     const locals=[];
@@ -374,8 +377,8 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
         const declaration=libraryRef(e.target);
         if(['compose','and_then'].includes(declaration))return {kind:'int',value:'2'};
       }
-      if(e.kind==='planArity'||(e.virtualPath&&e.name==='arity'&&plans.has(e.qualifier)&&!e.args.length)){
-        const p=e.kind==='planArity'?target(e.target):plans.get(e.qualifier);
+      if(e.kind==='planArity'||(e.virtualPath&&e.name==='arity'&&(plans.has(e.qualifier)||roots.has(e.qualifier))&&!e.args.length)){
+        const p=e.kind==='planArity'?target(e.target):target(variable(e.qualifier));
         return {kind:'int',value:String(p.curry?1:p.arity)};
       }
       if(e.kind==='variable'&&signatures.has(e.name))reject('signature is not an integer');

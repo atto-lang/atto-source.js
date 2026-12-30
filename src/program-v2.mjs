@@ -856,6 +856,12 @@ class Parser {
         if(['call','do','ref'].includes(t[i+2].value)||!['call','do'].includes(suffix))
           fail('E_VIRTUAL_CHAIN: complete the operation before another selection',t[i+4]);
       }
+      if(scoped&&virtual&&['call','arity'].includes(t[i+2].value)){
+        for(let j=i;j<i+2;j++){
+          if(t[j].line!==t[j+1].line||t[j].col+t[j].value.length!==t[j+1].col)
+            fail('E_VIRTUAL_PATH: expected contiguous callable operation',t[j]);
+        }
+      }
       if(scoped&&virtual&&t[i+2].value==='signature'){
         for(let j=i;j<i+(suffix?4:2);j++){
           if(t[j].line!==t[j+1].line||t[j].col+t[j].value.length!==t[j+1].col)
