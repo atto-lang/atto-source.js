@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {compileLiveSelectV1,lowerLiveSelectV1} from '../src/live-select-compiler-v1.mjs';
+
+const source=body=>'pub susp fnc main(): int { val Channel<int> a = Channel.new<int>(0); '+
+  'val Channel<int> b = Channel.new<int>(1); val SelectPlan<int> p = SelectPlan.new<int>(); '+body+' }';
+const lower=s=>lowerLiveSelectV1(s,{rendezvous:true});
+
+test('zero storage is opt-in for native IR consumers only',()=>{
+  const s=source('p.put(1,a); await select from p; return 0;');
+  assert.throws(()=>compileLiveSelectV1(s),/integer out of range/);
+  assert.throws(()=>lowerLiveSelectV1(s),/integer out of range/);
+  assert.throws(()=>lowerLiveSelectV1(s,{rendezvous:1}),/integer out of range/);
+  assert.deepEqual(lower(s).body[0][3],['channel','0','int']);
+  for (const n of ['-1','257']) assert.throws(()=>lower(s.replace('(0)','('+n+')')),/integer out of range/);
+});
+
+test('compound receives require buffered endpoints until multi-party commit exists',()=>{
+  for (const mode of ['all','any','quorum=1']) {
+    const s=source('const int v = await select<int> { when<'+mode+'>(b >> val x,a >> val y) -> 42; }; return v;');
+    assert.throws(()=>lower(s),/unbuffered compound group/);
+  }
+  for (const args of ['all(1,a,b)','any(1,b,a)','quorum(1,1,a,b)'])
+    assert.throws(()=>lower(source('p.add_'+args+'; await select from p; return 0;')),/unbuffered compound group/);
+});

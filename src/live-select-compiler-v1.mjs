@@ -28,8 +28,11 @@ export function compileLiveSelectUnit(source) { return parseUnit(source,false); 
 
 // Structured lowering for native consumers. No emitted ESM or guest names
 // enter this interface. Decimal strings preserve all signed 64-bit literals.
-export function lowerLiveSelectV1(source) { return parseUnit(source,true); }
-function parseUnit(source,ir) {
+// Only opt in for an emitter that can reserve both sides of a handoff.
+export function lowerLiveSelectV1(source,{rendezvous=false}={}) {
+  return parseUnit(source,true,rendezvous===true);
+}
+function parseUnit(source,ir,rendezvous=false) {
   const sites=[];
   const tokens = tokenizeCountedProfileSource(source);
   let i = 0, selections = 0, statements = 0;
@@ -147,6 +150,7 @@ function parseUnit(source,ir) {
       do {
         const ch = ref('Channel');
         if (channels.includes(ch)) fail('duplicate endpoint');
+        if (mode && ch.unbuffered) fail('unbuffered compound group');
         if (++endpoints>256 || channels.length>=64) fail('arm capacity');
         channels.push(ch);
         need('>'); need('>'); need('val');
@@ -256,7 +260,7 @@ function parseUnit(source,ir) {
         if (channelType()!==payload) fail('channel initializer type mismatch');
       } else generic();
       need('(');
-      if (ir) code=type==='Channel'?['channel',literal(1n,256n),payload]:['plan'];
+      if (ir) code=type==='Channel'?['channel',literal(rendezvous?0n:1n,256n),payload]:['plan'];
       else code = type === 'Channel' ? 'new _Channel('+literal(1n,256n)+')' : '_plan()';
       need(')');
     } else if (type === 'Future') code = start(result);
@@ -267,7 +271,7 @@ function parseUnit(source,ir) {
     // Straight-line profile: membership and widths are exactly known
     // here. Charge physical endpoints, even for a single logical arm.
     const widths = type==='SelectPlan' ? new Map() : null;
-    slots.set(key,{id,slot:slots.size,type,payload,result,used:false,widths,paused:widths && new Set(),identities:widths && new Map(),handle});
+    slots.set(key,{id,slot:slots.size,type,payload,unbuffered:ir && type==='Channel' && code[1]==='0',result,used:false,widths,paused:widths && new Set(),identities:widths && new Map(),handle});
     return ir?['let',slots.size-1,type,code]:'const '+id+'='+code;
   }
   function statement() {
@@ -350,6 +354,7 @@ function parseUnit(source,ir) {
         need(',');
         const ch=ref('Channel');
         if (channels.includes(ch)) fail('duplicate endpoint');
+        if (ch.unbuffered) fail('unbuffered compound group');
         channels.push(ch);
         if (eat('>')) {
           need('>'); need('val');
