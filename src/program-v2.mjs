@@ -163,7 +163,7 @@ export function tokenizeScheduledUnwindSource(source) { return tokenize(source,t
 // Explicit metadata lexer entry preserves source locations and ordinary
 // trivia; default compiler tokenization still rejects annotation markers.
 export function tokenizeClosedMetadataProfileSource(source) { return tokenize(source,false,true); }
-function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, allowPipeStdout=false, allowPipeLocals=false, localConstSigil=false) {
+function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, allowPipeStdout=false, allowPipeLocals=false, localConstSigil=false, captureOperands=false) {
   validateSourceText(source);
   if (new TextEncoder().encode(source).length > MAX_BYTES) fail('oversized or invalid source');
   requireWellFormedCheckedI64Header(source,allowPipeStdout||allowPipeLocals);
@@ -392,7 +392,7 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
         fail('E_REMOVED_RT_FAIL: use typed throw! or raise!',result.at(-1));
       if (word==='unsafe') fail('E_UNSAFE_UNSUPPORTED: unsafe effects and native grants are unavailable in JS guest code',start);
       // Never parse a contextual ownership bang as a macro or ordinary call;
-      // this ESM compiler lacks typechecked move/borrow/share lowering.
+      // only local scalar plans may discharge a captureTake token.
       if (missingBangKeywordSeparator(word, source.slice(pos)))
         fail('E_BANG_KEYWORD_WHITESPACE: ASCII whitespace required after '+word+'!',start);
       if(word==='mut' && source[pos]==='!' && source[pos+1]!=='=' &&
@@ -401,7 +401,8 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
           source[pos+1]!=='=' &&
           !(source.slice(pos+1,pos+3)==='eq' && !isIdentifierPart(identifierCharAt(source,pos+3))))
         {
-          if(scheduledFutureFormals&&word==='take'){advance();word='take!';}
+          if(captureOperands&&word==='take'){advance();emit('captureTake','take!',start);continue;}
+          else if(scheduledFutureFormals&&word==='take'){advance();word='take!';}
           else if(word==='copy'){advance();word+='!';if(source[pos]==='!'){advance();word+='!';}}
           else fail('OWNERSHIP_BANG_BACKEND_UNSUPPORTED: typed ownership and worker transfer lowering required',start);
         }
@@ -2087,7 +2088,7 @@ class Parser {
         case 'stageSelf':add(expr.inner);break;
         case 'closedNamedStage':add(expr.input);add(expr.body);break;
         case 'tryCatch':add(expr.body);add(expr.handler);break;
-        case 'neg':case 'not':case 'trap':case 'scalarCopy':case 'immediateAwait':case 'intTypeTest':case 'inlineScalarTask':add(expr.inner);break;
+        case 'neg':case 'not':case 'trap':case 'scalarCopy':case 'scalarTake':case 'immediateAwait':case 'intTypeTest':case 'inlineScalarTask':add(expr.inner);break;
         case 'binary':case 'compare':add(expr.left);add(expr.right);break;
         case 'closedRecur':
           for(const state of expr.states)add(state.init);
@@ -2864,6 +2865,10 @@ class Parser {
       const invert=this.tokens[this.i++].value!=='if';
       const condition=this.expression();
       return this.valueChain(invert?{kind:'not',inner:condition}:condition);
+    }
+    if(this.peek().kind==='captureTake'){
+      const token=this.tokens[this.i++];
+      return {kind:'scalarTake',token,inner:this.expression(30)};
     }
     if(this.eat('copy!')||this.eat('copy!!'))return {kind:'scalarCopy',inner:this.expression(30)};
     if(this.peek().kind==='id' && this.peek().value==='spawn' && this.tokens[this.i+1]?.kind==='id')
@@ -5693,7 +5698,8 @@ function admitUnusedRefinementsBeforeCheckedUnwrap(tokens){
 }
 
 export function compileToProgramIRV2(source, options) {
-  const sourceTokens=tokenize(source,false,false,options?.stdout===true,true,true);
+  const sourceTokens=tokenize(source,false,false,options?.stdout===true,true,true,true);
+  const transfers=new Set(sourceTokens.filter(t=>t.kind==='captureTake'));
   const tokens=lowerContextualScalar(sourceTokens,fail,GENERATOR_RESERVED,isProtectedPreludeIdentity,MAX_TOKENS);
   rejectExecutionDomains(tokens,fail,{inlineScalarTasks:true});
   rejectUnsupportedHttpActors(tokens,fail);
@@ -5706,6 +5712,7 @@ export function compileToProgramIRV2(source, options) {
   const quantity=mixed===null?lowerVerifiedQuantitySource(
     implicit?[...tokenize(MEASURE_SOURCE).slice(0,-1),...tokens]:tokens,fail):null;
   if(implicit&&quantity===null)fail('E_VERIFY_UNSUPPORTED: measurement prelude requires typed quantity source',tokens[0]);
+  if(quantity!==null&&transfers.size)fail('OWNERSHIP_BANG_BACKEND_UNSUPPORTED: take! outside a local plan');
   if(quantity!==null)return validateProgramIRV2({
     schemaVersion:PROGRAM_IR_VERSION,dialect:PROGRAM_IR_DIALECT,integerModel:PROGRAM_IR_INT_MODEL,...quantity
   });
@@ -5718,7 +5725,8 @@ export function compileToProgramIRV2(source, options) {
   lowerScalarReceivers(parsed,fail,
     name=>GENERATOR_RESERVED.has(name)||CLASS_METHOD_RESERVED.has(name)||isProtectedPreludeIdentity(name));
   specializeLocalCalls(parsed,fail,parser.partialSlots??0,
-    name=>GENERATOR_RESERVED.has(name)||CLASS_METHOD_RESERVED.has(name)||isProtectedPreludeIdentity(name));
+    name=>GENERATOR_RESERVED.has(name)||CLASS_METHOD_RESERVED.has(name)||isProtectedPreludeIdentity(name),transfers);
+  if(transfers.size)fail('OWNERSHIP_BANG_BACKEND_UNSUPPORTED: take! outside a local plan');
   const program=resolveProgram(parsed,options?.indexLocals);
   return validateProgramIRV2({
     schemaVersion:PROGRAM_IR_VERSION,

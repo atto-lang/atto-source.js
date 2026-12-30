@@ -2,7 +2,7 @@ import {fncNames} from './fnc-names.mjs';
 // Specialize nonescaping, fixed scalar callables before ordinary checked resolution.
 // Only immutable scalar captures and read-only scalar or fieldless receivers qualify.
 // Plans store stages in evaluation order. Bound both composition and expansion.
-export function specializeLocalCalls(program,fail,remaining,reserved){
+export function specializeLocalCalls(program,fail,remaining,reserved,transfers=new Set()){
   const roots=new Map(),classes=new Map(),occupied=new Set(program.modules);
   for(const f of program.functions)if(f.module===null){
     if(!roots.has(f.name))roots.set(f.name,[]);
@@ -127,6 +127,20 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     if(!descriptor&&(!start||!needsForwarding(start)&&!builtin(start)&&!['local','invokePlan','planArity'].includes(start.kind)))continue;
     if(!descriptor&&!scalar(owner))reject('requires a unique fixed int signature');
     const values=new Map(owner.params.map(name=>[name,'int'])),used=new Set(owner.params),plans=new Map(),instances=new Map();
+    // Fixed scalar roots keep the same runtime value after transfer.
+    // Check later source reads, but leave already checked slots reusable.
+    const moved=new Set();
+    function checkRead(name){
+      if(moved.has(name))fail('E_MOVED: use of moved value '+name);
+    }
+    function transfer(expr,expected){
+      const source=expr.inner;
+      if(source.kind!=='variable'||!values.has(source.name)||values.get(source.name)!==expected||
+         !transfers.delete(expr.token))reject('take! requires a named scalar of the expected type');
+      checkRead(source.name);
+      moved.add(source.name);
+      return source;
+    }
     const aliases=new Map(),signatures=new Map();
     function libraryRef(e){
       if(e.kind==='methodRef'&&e.receiver.kind==='variable'&&e.receiver.name==='Fnc'&&
@@ -201,23 +215,26 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       // val and const mut both fix the binding. Neither grants write
       // access to the factory's immutable captured integer.
       const owned=creates(n.init)&&n.mutableReceiver===true;
-      // val and const mut fix the root. Admit only literal int/bool
+      // val and const mut fix the root. Admit only scalar literal
       // locals here, never mutable plans, references or aliases.
       const fixedScalar=n.mutableReceiver===true&&!n.writable&&!n.lexicalLet&&!n.bindingTransfer&&
         (n.init.kind==='int'&&['int','inferredInt'].includes(n.localType)||
-         n.init.kind==='bool'&&['bool','inferredInt'].includes(n.localType));
+         n.init.kind==='bool'&&['bool','inferredInt'].includes(n.localType)||
+         n.init.kind==='float'&&['float','inferredInt'].includes(n.localType));
       if((!receiver&&!fixedScalar&&((!n.constPairAlias&&!owned)||n.localType!=='inferredInt'))||used.has(n.name)||
          roots.has(n.name)||occupied.has(n.name)||reserved(n.name)||n.name==='_')
         reject('requires fresh const bindings');
       used.add(n.name);
     }
     function inert(a,expected){
+      if(a.name===null&&a.expr.kind==='scalarTake')return arg(transfer(a.expr,expected));
       // A scalar copy of a proven scalar read is inert even if the
       // plan is reused. Keep the copy node for ordinary type checking.
       const read=a.expr.kind==='scalarCopy'?a.expr.inner:a.expr;
       if(a.name!==null||!(scalarType(a.expr.kind)||
         (read.kind==='variable'&&values.has(read.name))))
         reject('only positional scalar literals and immutable scalar values can be fused');
+      if(read.kind==='variable')checkRead(read.name);
       const actual=read.kind==='variable'?values.get(read.name):a.expr.kind;
       if(actual!==expected)reject('bound value has the wrong scalar type');
       return a;
@@ -359,10 +376,10 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
           plans.set(node.name,target(init));
         else{
           // Keep scalar temporaries in source order, including unused traps.
-          const localType=node.mutableReceiver&&init.kind==='bool'&&node.localType==='inferredInt'
-            ?'bool':node.localType;
+          const localType=node.mutableReceiver&&['bool','float'].includes(init.kind)&&node.localType==='inferredInt'
+            ?init.kind:node.localType;
           locals.push({...node,localType,init:expand(init)});
-          values.set(node.name,localType==='bool'?'bool':'int');
+          values.set(node.name,localType==='inferredInt'?'int':localType);
         }
       }
       node=node.body;
@@ -381,6 +398,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       if(e.kind==='binary'&&['+','-','*'].includes(e.op))
         return {...e,left:expand(e.left,depth+1),right:expand(e.right,depth+1)};
       if(e.kind==='neg'||e.kind==='scalarCopy')return {...e,inner:expand(e.inner,depth+1)};
+      if(e.kind==='variable')checkRead(e.name);
       if(scalarType(e.kind)||(e.kind==='variable'&&values.has(e.name)))return e;
       if(descriptor&&isSignature(e))return describe(e);
       if(e.kind==='planArity'){
@@ -427,7 +445,8 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       if(e===node&&scalar(owner)&&plan.output!=='int')reject('incompatible callback return type');
       if(e.args.length!==plan.arity||plan.curry||e.args.some(a=>a.name!==null))
         reject('wrong positional argument count');
-      return apply(plan,e.args.map(a=>arg(expand(a.expr,depth+plan.stages.length))));
+      return apply(plan,e.args.map((a,i)=>arg(e===node&&a.expr.kind==='scalarTake'
+        ?transfer(a.expr,plan.inputs[i]):expand(a.expr,depth+plan.stages.length))));
     }
     function apply(plan,args){
       const stages=plan.stages;

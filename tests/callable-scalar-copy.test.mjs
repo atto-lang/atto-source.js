@@ -30,7 +30,9 @@ for(const [name,body] of [
   ['wrong type','val n=true;const f=sub::partial $,copy! n;return f::arity!;'],
   ['repeated name','val n=8;val n=9;const f=sub::partial $,copy! n;return f(50);'],
   ['plan','const f=sub::ref;const g=sub::partial $,copy! f;return g(50);'],
-  ['transfer','val n=8;const f=sub::partial $,take! n;return f(n);'],
   ['escape','val n=8;const f=sub::partial $,copy! n;return f;'],
   ['effectful','const f=sub::partial $,copy! sub(9,1);return f::arity!;'],
 ])test('reject '+name,()=>assert.throws(()=>compile(program(body)),/E_STATIC_CALLABLE|OWNERSHIP_BANG_BACKEND_UNSUPPORTED/));
+test('transfer invalidates the source',()=>{
+  assert.throws(()=>compile(program('val n=8;const f=sub::partial $,take! n;return f(n);')),/E_MOVED/);
+});
