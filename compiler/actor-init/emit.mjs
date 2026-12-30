@@ -31,7 +31,7 @@ export function emit(p) {
       out.push('s' + i + '[' + a.slot + ']=' + a.value + 'n;');
       if (a.trace) out.push('write(String(s' + i + '[' + a.slot + ']));');
     }
-    if (p.counter) out.push('return ()=>spawn(s0.slice());');
+    if (p.counter) out.push('let starts=0;return ()=>{if(starts++>16){s0.length=0;throw Error("E_RESTART_LIMIT");}return spawn(s0.slice());};');
     else out.push('const a' + i + '=spawn(s' + i + ');s' + i + '.length=0;');
   }
   if (!p.counter) {
