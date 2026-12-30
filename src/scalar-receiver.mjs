@@ -32,18 +32,35 @@ export function readScalarReceiver(parser,name,fail){
     }
     if(!p.eat('->'))p.expect(':');
     p.expect('int');p.expect('{');
-    let op=null,delta=null,destination=null,source=null;
-    if(p.eat('set')){
-      destination=fieldAccess();p.expect('<-');source=fieldAccess();
-      op=p.peek().value;
+    function arithmetic(){
+      const source=fieldAccess(),op=p.peek().value;
       if(!['+','-'].includes(op))fail('E_RECEIVER_FIELD: expected checked update');
       p.i++;
       if(param!==null)p.expect(param);
-      else delta=p.integer();
+      return {source,op,delta:param===null?p.integer():null};
+    }
+    const writes=[];
+    while(p.eat('set')){
+      if(writes.length>=32)fail('E_RECEIVER_FIELD: update limit');
+      const destination=fieldAccess();
+      p.expect('<-');
+      if(p.eat('if')){
+        if(param===null)fail('E_RECEIVER_FIELD: condition requires parameter');
+        p.expect(param);
+        const op=p.peek().value;
+        if(!['<','>','<=','>=','==','!=','eq','neq'].includes(op))
+          fail('E_RECEIVER_FIELD: expected comparison');
+        p.i++;
+        const value=p.integer(p.eat('-'));
+        p.expect('then');const yes=arithmetic();
+        p.expect('else');const no=arithmetic();p.expect('fi');
+        writes.push({destination,op:op==='eq'?'==':op==='neq'?'!=':op,value,yes,no});
+      }else writes.push({destination,yes:arithmetic()});
       p.expect(';');
-    }else if(param!==null)fail('E_RECEIVER_FIELD: getter must be nullary');
+    }
+    if(!writes.length&&param!==null)fail('E_RECEIVER_FIELD: getter must be nullary');
     p.expect('return');const output=fieldAccess();p.expect(';');p.expect('}');
-    methods.set(method,{destination,source,output,op,delta,arity:param===null?0:1});
+    methods.set(method,{writes,output,param,arity:param===null?0:1});
   }
   if(!methods.size)fail('E_RECEIVER_FIELD: missing method');
   return {name,pub:false,methods:[],scalarReceiver:{fields,methods}};
@@ -78,7 +95,7 @@ export function lowerScalarReceivers(program,fail,reserved){
     function select(base,name){
       const receiver=objects.get(base),method=receiver?.type.methods.get(name);
       if(!method)reject('unknown receiver or method');
-      if(method.op&&!receiver.mutable)reject('write requires mutable receiver');
+      if(method.writes.length&&!receiver.mutable)reject('write requires mutable receiver');
       return {receiver,method};
     }
     let version=0;
@@ -90,18 +107,27 @@ export function lowerScalarReceivers(program,fail,reserved){
         reject('invalid bound call');
       const {receiver,method}=ref;
       const read=key=>receiver.versions.get(key)??{kind:'int',value:receiver.type.fields.get(key)};
-      if(!method.op)return read(method.output);
-      const update={kind:'binary',op:method.op,left:read(method.source),
-        right:method.arity?scalar(e.args[0].expr):{kind:'int',value:method.delta}};
-      if(method.destination===method.output){
-        if(binding!==null)receiver.versions.set(method.destination,{kind:'variable',name:binding});
-        return update;
+      function save(init){
+        if(locals.length>=512)reject('receiver expansion limit');
+        const name='$receiver_update_'+version++;
+        locals.push({kind:'local',name,init,localType:'inferredInt'});
+        return {kind:'variable',name};
       }
-      // Preserve the checked write even if its value is never read. Keep
-      // the returned field distinct from the updated field's SSA version.
-      const name='$receiver_update_'+version++;
-      locals.push({kind:'local',name,init:update,localType:'inferredInt'});
-      receiver.versions.set(method.destination,{kind:'variable',name});
+      // Capture once before any writes. The lazy if node must never evaluate
+      // arithmetic in the unselected arm, even when that arm would overflow.
+      let argument=method.arity?scalar(e.args[0].expr):null;
+      if(argument&&(method.writes.length>1||method.writes[0].no))argument=save(argument);
+      const arithmetic=arm=>({kind:'binary',op:arm.op,left:read(arm.source),
+        right:argument??{kind:'int',value:arm.delta}});
+      for(const [i,w] of method.writes.entries()){
+        const update=w.no?{kind:'if',condition:{kind:'compare',op:w.op,left:argument,
+          right:{kind:'int',value:w.value}},yes:arithmetic(w.yes),no:arithmetic(w.no)}:arithmetic(w.yes);
+        if(i===method.writes.length-1&&w.destination===method.output){
+          if(binding!==null)receiver.versions.set(w.destination,{kind:'variable',name:binding});
+          return update;
+        }
+        receiver.versions.set(w.destination,save(update));
+      }
       return read(method.output);
     }
     let node=fn.body;

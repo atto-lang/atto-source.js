@@ -75,3 +75,26 @@ test('reject bad fields even on unused methods',()=>{
     source.replace('set self.right','set self.missing')])
     assert.throws(()=>compile(bad),/E_RECEIVER_FIELD/);
 });
+
+const multi=body=>two(body).replace('set self.left <- self.left + x;',
+  'set self.left <- if x > 0 then self.left + x else self.left - x fi; '+
+  'set self.right <- self.left + x;');
+test('sequential checked writes use the latest field through callback aliases',async()=>{
+  assert.equal(await run(multi('const g=f::ref;const a=f(2);const b=g(0-3);const l=c.first();return a*10000+b*100+l;')),141215n);
+});
+test('conditional updates are lazy and overwritten writes still trap',async()=>{
+  const body='return f(1);';
+  const src=multi(body).replace('left = 10','left = -9223372036854775808');
+  assert.equal(await run(src),-9223372036854775806n);
+  await assert.rejects(run(multi(body).replace('left = 10','left = 9223372036854775807')
+    .replace('set self.right <- self.left','set self.left <- self.right')),/overflow/i);
+  assert.throws(()=>compile(multi(body).replace('else self.left','else self.missing')),/E_RECEIVER_FIELD/);
+  assert.throws(()=>compile(multi(body).replace('const mut','const')),/E_RECEIVER_CAPTURE/);
+});
+test('mutable receiver obligations are checked before scalar replacement',async()=>{
+  const src='define interface Step as update(int x):int; end '+
+    multi('return f(16);').replace('PairCounter as','PairCounter implements Step as');
+  assert.equal(await run(src),42n);
+  assert.throws(()=>compile(src.replace('update(int x)','update(int y)')),/E_IMPL_SIGNATURE/);
+  assert.throws(()=>compile(src.replace('update(int x)','missing(int x)')),/MISSING_INSTANCE_OBLIGATION/);
+});

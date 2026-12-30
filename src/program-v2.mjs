@@ -1142,7 +1142,7 @@ class Parser {
     }
     this.expect('as');
     if(!pub&&this.peek().value==='private'&&this.tokens[this.i+1]?.value==='let')
-      return readScalarReceiver(this,name,fail);
+      return {...readScalarReceiver(this,name,fail),implementsNames};
     // One private final scalar, initialized once by an identity constructor.
     // Other constructors require a general definite-initialization analysis.
     let finalInt;
@@ -2214,6 +2214,11 @@ class Parser {
     const usedContracts=new Set();
     for(const cls of classes){
       const slots=new Map(cls.methods.map(method=>[method.name+'/'+method.params.length,method]));
+      // Mutable scalar methods are erased before IR construction. Validate
+      // their public signatures while the original parameter names exist.
+      if(cls.scalarReceiver)for(const [name,m] of cls.scalarReceiver.methods)
+        slots.set(name+'/'+m.arity,{pub:true,returnType:'int',
+          params:m.arity?[m.param]:[],paramTypes:m.arity?['int']:[]});
       for(const name of cls.implementsNames){
         const contract=contracts.get(name);
         if(!contract)fail('E_IMPL_UNRESOLVED: unknown local interface or trait '+name);
