@@ -95,3 +95,63 @@ test('equal slot IDs on separate worker endpoints have independent lifetimes',as
   assert.equal((await right(route(1,2n))).stdout,'15\n');
   await right({id:1,op:'stop'});
 });
+
+test('frame exhaustion retires only the owning worker slot', async t => {
+  const ask = await worker(t, '@ActorFrameBudget(16) @ActorLifetimeFrameBudget(1) '+counter);
+  for (const id of [1,2]) await ask({op:'start',id});
+  await assert.rejects(ask({...route(1,1n),buffer:new ArrayBuffer(7)}), /WIRE/);
+  assert.equal((await ask(route(1,9n))).stdout, '9\n');
+  await assert.rejects(ask(route(1,8n)), /E_ACTOR_FRAME_BUDGET/);
+  await assert.rejects(ask(route(1,1n)), /INACTIVE/);
+  assert.equal((await ask(route(2,42n))).stdout, '42\n');
+});
+
+test('zero depth panics once, fresh incarnations have independent credit', async () => {
+  async function build(prefix) {
+    const {module_source} = transpile_to_worker(prefix+counter);
+    return import('data:text/javascript;charset=utf-8,'+encodeURIComponent(module_source));
+  }
+  const mail = {...route(1,1n), actor_id:1};
+  const zero = await build('@ActorFrameBudget(0) ');
+  const a = await zero.create_tenant({tenant:'x',generation:1});
+  await a.on_message();
+  await assert.rejects(a.on_route(mail), e => {
+    assert.equal(e.actor_failure.kind,'panic');
+    assert.equal(e.actor_failure.reason,'E_ACTOR_FRAME_BUDGET');
+    return true;
+  });
+  await assert.rejects(a.on_route(mail),/TERMINATED/);
+  const bounded = await build('@ActorLifetimeFrameBudget(64) @ActorFrameBudget(1) ');
+  for (const generation of [2,3]) {
+    const b = await bounded.create_tenant({tenant:'x',generation});
+    await b.on_message();
+    for (let i=1;i<=64;i++) assert.equal((await b.on_route(mail)).stdout,i+'\n');
+    await assert.rejects(b.on_route(mail),/FRAME_BUDGET/);
+  }
+});
+
+test('sealed-state drain charges execution and invalid Boolean mail costs nothing', async t => {
+  const limit = '@ActorLifetimeFrameBudget(1) ';
+  const ask = await worker(t,limit+await fixture('actor-attached-state-v1/pass/inline_counter'));
+  await ask({id:1,op:'start'});
+  await assert.rejects(ask(route(1,3n)),/PENDING/);
+  assert.equal((await ask({id:1,op:'drain'})).stdout,'1\n');
+  await assert.rejects(ask(route(1,3n)),/FRAME_BUDGET/);
+  await assert.rejects(ask(route(1,3n)),/INACTIVE/);
+  const flag = await worker(t,limit+await fixture('actor-bool-never-parity-v1'));
+  await flag({id:1,op:'start'});
+  const send = n=>flag({id:1,op:'route',wire_type:'bool',buffer:Uint8Array.of(n).buffer});
+  await assert.rejects(send(2),/WIRE/);
+  assert.equal((await send(1)).stdout,'true\n');
+  await assert.rejects(send(0),/FRAME_BUDGET/);
+});
+
+test('invalid and misplaced frame policies fail closed', () => {
+  for (const compile of [transpile_to_worker,transpile_actor_group]) {
+    for (const attr of ['ActorFrameBudget(17)','ActorLifetimeFrameBudget(0)',
+      'ActorLifetimeFrameBudget(65)','ActorFrameBudget(-1)','ActorFrameBudget(001)',
+      'ActorFrameBudget(1) @ActorFrameBudget(2)','ActorLifetimeFrameBudget(2) @ActorLifetimeFrameBudget(1)'])
+      assert.throws(()=>compile('@'+attr+' '+counter),/E_ACTOR_FRAME_BUDGET/);
+    assert.throws(()=>compile('@ActorFrameBudget(1) pub fnc main(): int { return 0; }'), /E_ACTOR_FRAME_TARGET/);
+  }
+});

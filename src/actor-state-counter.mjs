@@ -5,7 +5,26 @@ import {memorySlot} from './actor-memory-group.mjs';
 // Exact actor state and guarded mode proof is required before compilation.
 const MAX = 9223372036854775807n;
 
-export function compile_actor_state_counter(tokens, fail, linear = false) {
+// Emit only validated numeric constants. Keep the counter and terminal flag
+// inside create_tenant, never in the shared module or group dispatcher.
+export function frameGuard(actor, limit) {
+  if (limit === undefined) return [];
+  if (!Number.isInteger(limit) || limit < 0 || limit > 64 ||
+      typeof actor !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(actor))
+    throw new Error('E_ACTOR_FRAME_BUDGET');
+  return [
+    ` let framesLeft=${limit};`,
+    ' function chargeFrame(){',
+    '  if(framesLeft<0)throw new Error("E_ACTOR_TERMINATED");',
+    '  if(framesLeft-- > 0)return;',
+    '  const error=new Error("E_ACTOR_FRAME_BUDGET");',
+    `  error.actor_failure={kind:'panic',actor_id:1,parent_id:0,actor_type:'${actor}',reason:'E_ACTOR_FRAME_BUDGET'};`,
+    '  throw error;',
+    ' }'
+  ];
+}
+
+export function compile_actor_state_counter(tokens, fail, linear = false, limit) {
   let i = 0;
   const peek = () => tokens[i];
   const take = token => peek() === token ? (i++, true) : false;
@@ -123,10 +142,14 @@ export function compile_actor_state_counter(tokens, fail, linear = false) {
     ' let started=false,retired=false,draining=false;',
     linear ? memorySlot(initial+'n') : ` let count=${initial}n;`,
     ' let pending=false;',
+    ...frameGuard(actor,limit),
     ' const check_live=()=>{if(retired)throw new Error("E_ACTOR_RETIRED");};',
     ' const deliver=(value)=>{',
     '  check_live();',
     '  if(typeof value!=="bigint")throw new Error("E_ROUTE_WIRE");',
+    ...(limit === undefined ? [] : [
+      '  try{chargeFrame();}catch(error){retired=true;pending=false;throw error;}'
+    ]),
     linear ? '  const next=slot.value+value;' : '  const next=count+value;',
     '  if(next>MAX||next<MIN){',
     "   retired=true;pending=false;const e=new Error('E_GUEST_PANIC_1');",

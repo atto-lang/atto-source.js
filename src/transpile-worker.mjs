@@ -1,6 +1,6 @@
 import {lowerOwnedRegion} from './rir2-core.mjs';
 import {memorySlot,groupHandler} from './actor-memory-group.mjs';
-import {compile_actor_state_counter} from './actor-state-counter.mjs';
+import {compile_actor_state_counter,frameGuard} from './actor-state-counter.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
 import {preflightCoreFutureOwnership} from './core-future-ownership.mjs';
 import { transpile_result_int_parse_tokens } from './result-int-parse-compiler.mjs';
@@ -31,6 +31,11 @@ function tokenize(source) {
     const tail = source.slice(i);
     const match = /^(?:[\s\u0085]+|\/\/[^\r\n\u0085\u2028\u2029]*|\/\*[\s\S]*?\*\/)/.exec(tail);
     if (match) { i += match[0].length; continue; }
+    if (tail[0] === '@' && /^@Actor(?:Lifetime)?FrameBudget\b/.test(tail)) {
+      if (tokens.push('@') > MAX_TOKENS) throw new TranspileError('E_TOKEN_LIMIT');
+      i++;
+      continue;
+    }
     const contextualWord = /^[A-Za-z_][A-Za-z_0-9]*/.exec(tail)?.[0];
     if (contextualWord && missingBangKeywordSeparator(contextualWord, tail.slice(contextualWord.length)))
       throw new TranspileError('E_BANG_KEYWORD_WHITESPACE');
@@ -160,6 +165,30 @@ function preflight_worker_future_formals(tokens){
   // Preserve the previous no-ownership-token behavior outside this preflight.
   if(tokens.includes('!'))throw new TranspileError('E_UNSUPPORTED_TOKEN');
 }
+// Same bounds as LLVM. A scalar Worker has one receiver frame, so every
+// positive depth admits that frame. Unspecified lifetime is unlimited.
+function actorPolicy(tokens) {
+  if (tokens[0] !== '@') return {tokens};
+  const seen = new Set();
+  let depth = 16, lifetime, i = 0;
+  while (tokens[i] === '@') {
+    const attribute = tokens[++i];
+    const cumulative = attribute === 'ActorLifetimeFrameBudget';
+    const value = tokens[i + 2];
+    if ((!cumulative && attribute !== 'ActorFrameBudget') || seen.has(attribute) ||
+        tokens[i + 1] !== '(' || !/^[0-9]{1,2}$/.test(value ?? '') || tokens[i + 3] !== ')' ||
+        (cumulative ? +value < 1 || +value > 64 : +value > 16))
+      throw new TranspileError('E_ACTOR_FRAME_BUDGET');
+    seen.add(attribute);
+    if (cumulative) lifetime = +value;
+    else depth = +value;
+    i += 4;
+  }
+  if (tokens[i] !== 'define' || tokens[i + (tokens[i+1] === 'serial' ? 2 : 1)] !== 'actor')
+    throw new TranspileError('E_ACTOR_FRAME_TARGET');
+  return {tokens:tokens.slice(i), limit:depth === 0 ? 0 : lifetime};
+}
+
 function checked_tokens(source) {
   if (typeof source !== 'string' || new TextEncoder().encode(source).byteLength > MAX_SOURCE) throw new TranspileError('E_SOURCE_LIMIT');
   // Raw terminal controls and NUL must not be hidden in comments or
@@ -203,13 +232,13 @@ function checked_tokens(source) {
 // Explicit opt-in. Keep the default worker ABI and allocation cost unchanged.
 export function transpile_actor_group(source, {capacity = 64} = {}) {
   const handler = groupHandler(capacity);
-  const tokens = checked_tokens(source);
+  const {tokens,limit} = actorPolicy(checked_tokens(source));
   if (tokens[0] !== 'define' || tokens[1] === 'enum')
     throw new TranspileError('E_ACTOR_GROUP_UNSUPPORTED');
   if (tokens.includes('<<') || tokens.includes('>>')) throw new TranspileError('E_IO_UNSUPPORTED');
   const guest = tokens.includes('handle_state')
-    ? compile_actor_state_counter(tokens, code => { throw new TranspileError(code); }, true)
-    : transpile_actor_tokens(tokens, true);
+    ? compile_actor_state_counter(tokens, code => { throw new TranspileError(code); }, true, limit)
+    : transpile_actor_tokens(tokens, true, limit);
   return {...guest, guest_abi:'atto.js.actor-memory-group.v1', capacity,
     module_source:guest.module_source + handler};
 }
@@ -286,7 +315,7 @@ export function extract_rir2(source) {
 }
 
 function compile_worker(source, extract) {
-  let tokens=checked_tokens(source);
+  let {tokens,limit}=actorPolicy(checked_tokens(source));
   if (extract && (!['pub','fnc'].includes(tokens[0]) ||
       tokens.some(t=>['impl','Result','match','parse'].includes(t))))
     throw new TranspileError(extract===2 ? 'E_RIR2_UNSUPPORTED' : 'E_RIR1_UNSUPPORTED');
@@ -294,9 +323,9 @@ function compile_worker(source, extract) {
       (tokens[0]==='define' && tokens[1]==='struct')))tokens=lower_impl(tokens);
   if(tokens.includes('<<')||tokens.includes('>>'))throw new TranspileError('E_IO_UNSUPPORTED');
   if(tokens[0]==='define'&&tokens.includes('handle_state'))
-    return compile_actor_state_counter(tokens,code=>{throw new TranspileError(code);});
+    return compile_actor_state_counter(tokens,code=>{throw new TranspileError(code);},false,limit);
   if(tokens[0]==='define'&&tokens[1]==='enum')return transpile_nominal_enum_actor_tokens(tokens);
-  if(tokens[0]==='define')return transpile_actor_tokens(tokens);
+  if(tokens[0]==='define')return transpile_actor_tokens(tokens,false,limit);
   if(tokens.includes('Result')||tokens.includes('match')||tokens.includes('parse')) {
     try { return transpile_result_int_parse_tokens(tokens); }
     catch (error) {
@@ -558,7 +587,7 @@ function compile_worker(source, extract) {
 // a single actor with one signed-i64 state field, additive ActorMail<int>
 // receive, println, and main spawning exactly one actor. No JS source eval,
 // arbitrary guest expressions, or implicit widening of the language grammar.
-function transpile_actor_tokens(tokens, linear = false) {
+function transpile_actor_tokens(tokens, linear = false, limit) {
   let i=0;
   const peek=()=>tokens[i];
   const expect=token=>{
@@ -650,6 +679,7 @@ function transpile_actor_tokens(tokens, linear = false) {
       'export async function create_tenant({tenant,generation}={}){',
     " if(typeof tenant!==\"string\"||tenant.length===0||tenant.length>128||tenant.trim()!==tenant)throw new Error(\"E_TENANT_ID\");if(!Number.isSafeInteger(generation)||generation<1||generation>2147483647)throw new Error(\"E_TENANT_GENERATION\");",
       ' let initialized=false;',
+      ...frameGuard(actor,limit),
       linear ? memorySlot(initial,true) : ' let state='+initial+';',
       ' return {',
       '  async on_message(){',
@@ -664,6 +694,7 @@ function transpile_actor_tokens(tokens, linear = false) {
       "    throw new Error('E_ROUTE_WIRE');",
       '   const raw=new DataView(buffer).getUint8(0);',
       "   if(raw!==0&&raw!==1)throw new Error('E_ROUTE_WIRE');",
+      ...(limit === undefined ? [] : ['   chargeFrame();']),
       linear ? '   slot.value=raw===1; const state=slot.value;' : '   state=raw===1;',
       "   return {value:'delivered',stdout:String(state)+'\\n',actors:1};",
       '  }',
@@ -726,6 +757,7 @@ function transpile_actor_tokens(tokens, linear = false) {
     " if(typeof tenant!==\"string\"||tenant.length===0||tenant.length>128||tenant.trim()!==tenant)throw new Error(\"E_TENANT_ID\");if(!Number.isSafeInteger(generation)||generation<1||generation>2147483647)throw new Error(\"E_TENANT_GENERATION\");",
     ' let initialized=false;',
     ' let terminated=false;',
+    ...frameGuard(actor,limit),
     linear ? memorySlot(initial+'n') : ' let total='+initial+'n;',
     ' return {',
     '  async on_message(){',
@@ -740,6 +772,7 @@ function transpile_actor_tokens(tokens, linear = false) {
     "   if(wire_type!=='i64'||!(buffer instanceof ArrayBuffer)||buffer.byteLength!==8)",
     "    throw new Error('E_ROUTE_WIRE');",
     '   try {',
+    ...(limit === undefined ? [] : ['    chargeFrame();']),
     ...(linear ? ['    const total=slot.value;'] : []),
     bounded ? '    const command=new DataView(buffer).getBigInt64(0,true); const next=command===1n?0n:command===0n&&total<100n?total+1n:total;' : '    const next=checked(total+new DataView(buffer).getBigInt64(0,true));',
     linear ? '    slot.value=next;' : '    total=next;',
