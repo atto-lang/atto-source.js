@@ -21,7 +21,7 @@ test('aliases see updates, separate constructions retain independent state',asyn
   assert.equal(await run(program(body)),131n);
 });
 test('zero argument update and read observe one receiver',async()=>{
-  assert.equal(await run(program('const step=c.tick::ref;const a=f(41);const b=step!;return c.read();')),42n);
+  assert.equal(await run(program('const a=f(41);const step=c.tick::ref;const b=step!;return c.read();')),42n);
 });
 test('lowering leaves no receiver, method table or escaping environment',()=>{
   assert.deepEqual(ir(program('const a=f(20);return f(22);')),ir(main('const a=0+20;return a+22;')));
@@ -43,7 +43,7 @@ test('nominal method names cannot capture scoped intrinsics',async()=>{
   const src=body=>program(body).replace('pub read()', 'pub arity()');
   for(const op of ['call','partial'])assert.throws(()=>compile(program('return c::'+op+'!;').replace('pub read()', 'pub '+op+'()')),/E_RECEIVER_CAPTURE/);
   assert.throws(()=>compile(src('return c::arity!;')),/E_RECEIVER_CAPTURE/);
-  assert.equal(await run(src('const g=c.arity::ref;const a=f(42);return g!;')),42n);
+  assert.equal(await run(src('const a=f(42);const g=c.arity::ref;return g!;')),42n);
 });
 
 const pair=`define class PairCounter as
@@ -97,4 +97,39 @@ test('mutable receiver obligations are checked before scalar replacement',async(
   assert.equal(await run(src),42n);
   assert.throws(()=>compile(src.replace('update(int x)','update(int y)')),/E_IMPL_SIGNATURE/);
   assert.throws(()=>compile(src.replace('update(int x)','missing(int x)')),/MISSING_INSTANCE_OBLIGATION/);
+});
+
+const factory=body=>'type Handler = (int). => int; '+cls.replace('  pub add',`
+  pub get_handler(): Handler {return self.add::ref;}
+  pub observe(): Handler {return self.peek::ref;}
+  pub peek(int ignored):int {return self.count;}
+  pub add`)+main('val c=new Counter();'+body);
+test('returned handler borrows original self until the last alias use',async()=>{
+  const src=factory('const h=c.get_handler!;const a=h(10);const g=h::ref;const b=g(20);const d=h(12);return c.read!;');
+  assert.equal(await run(src),42n);
+  assert.deepEqual(ir(src),ir(main('const a=0+10;const b=a+20;const d=b+12;return d;')));
+  assert.equal(await run(factory('val other=new Counter();const h=c.get_handler();const g=other.get_handler!;const a=h(42);const b=g(1);return h(0);')),42n);
+});
+test('shared handlers overlap and still evaluate ignored operands',async()=>{
+  const body='const a=c.observe!;const b=c.observe!;const n=a(1);const m=b(2);return c.add(42);';
+  assert.equal(await run(factory(body)),42n);
+  await assert.rejects(run(factory(body.replace('a(1)','a(9223372036854775807+1)'))),/overflow/i);
+});
+test('reject conflicting direct and returned loans including aliases',()=>{
+  for(const body of [
+    'const h=c.get_handler!;const g=h;const a=c.read!;return g(1);',
+    'const h=c.get_handler!;const a=c.add(1);const g=h::ref;return g(1);',
+    'const h=c.observe!;const a=c.add(1);return h(2);',
+    'const h=c.add::ref;const step=c.tick::ref;const a=h(41);return step!;',
+    'const h=c.add::ref;const g=c.read::ref;const a=h(42);return g!;'
+  ])assert.throws(()=>compile(factory(body)),/E_RECEIVER_LOAN/);
+});
+test('reject escaping, wrongly typed, immutable and unresolved handlers',()=>{
+  const src=factory('const h=c.get_handler!;return h(42);');
+  for(const bad of [src.replace('val c','const c'),src.replace('h(42)','h'),
+    src.replace('h(42)','h::ref'),src.replace('self.add::ref','self.read::ref'),
+    src.replace('self.peek::ref','self.absent::ref'),src.replace('self.peek::ref','self.peek ::ref'),
+    src.replace('self.peek::ref','self.observe::ref'),factory('return c.get_handler!;'),
+    factory('const h=c.get_handler(1);return 0;')])
+    assert.throws(()=>compile(bad),e=>e.name==='ProgramCompileError',bad);
 });

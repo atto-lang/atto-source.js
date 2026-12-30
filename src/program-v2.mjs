@@ -811,6 +811,11 @@ class Parser {
       // expression so it cannot swallow operands or a trailing invocation.
       const method=t[i+1]?.value==='.'&&t[i+2]?.kind==='id';
       const sep=method?i+3:i+1;
+      if(method&&t[i+2].value!=='do'&&t[sep]?.value==='!'&&[';',')'].includes(t[sep+1]?.value)&&
+         t[sep].line===t[sep-1].line&&t[sep].col===t[sep-1].col+t[sep-1].value.length){
+        const qualifier=this.name();this.expect('.');const name=this.name();this.expect('!');
+        return {kind:'call',qualifier,name,args:[]};
+      }
       if(t[sep]?.value==='::'&&t[sep+1]?.value==='ref'){
         if(t[sep+2]?.value==='::'&&t[sep+3]?.value==='ref')fail('E_VIRTUAL_REFERENCE: cannot reference an intrinsic',t[sep+3]);
         for(let j=i;j<=sep;j++){
@@ -2217,7 +2222,7 @@ class Parser {
       // Mutable scalar methods are erased before IR construction. Validate
       // their public signatures while the original parameter names exist.
       if(cls.scalarReceiver)for(const [name,m] of cls.scalarReceiver.methods)
-        slots.set(name+'/'+m.arity,{pub:true,returnType:'int',
+        slots.set(name+'/'+m.arity,{pub:true,returnType:m.target?'unaryInt':'int',
           params:m.arity?[m.param]:[],paramTypes:m.arity?['int']:[]});
       for(const name of cls.implementsNames){
         const contract=contracts.get(name);
