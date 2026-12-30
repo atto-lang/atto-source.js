@@ -15,10 +15,11 @@ test('zero storage is supported by JS and opt-in for native IR consumers',()=>{
   for (const n of ['-1','257']) assert.throws(()=>lower(s.replace('(0)','('+n+')')),/integer out of range/);
 });
 
-test('compound receives require buffered endpoints until multi-party commit exists',()=>{
+test('native IR rejects unbuffered groups and JS rejects mixed groups',()=>{
   for (const mode of ['all','any','quorum=1']) {
     const s=source('const int v = await select<int> { when<'+mode+'>(b >> val x,a >> val y) -> 42; }; return v;');
     assert.throws(()=>lower(s),/unbuffered compound group/);
+    assert.throws(()=>compileLiveSelectV1(s),/mixed buffered/);
   }
   for (const args of ['all(1,a,b)','any(1,b,a)','quorum(1,1,a,b)'])
     assert.throws(()=>lower(source('p.add_'+args+'; await select from p; return 0;')),/unbuffered compound group/);

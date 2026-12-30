@@ -38,6 +38,11 @@ function parseUnit(source,ir,rendezvous=false) {
   let i = 0, selections = 0, statements = 0;
   const slots = new Map(), body = [];
   const peek = () => tokens[i];
+  function checkGroupEndpoint(channels,ch) {
+    if (ir && ch.unbuffered) fail('unbuffered compound group');
+    if (channels.length && channels[0].unbuffered!==ch.unbuffered)
+      fail('mixed buffered and unbuffered compound group');
+  }
   function fail(reason) {
     throw Error('E_LIVE_SELECT_PROFILE: '+reason+' at '+peek().line+':'+peek().col);
   }
@@ -150,7 +155,7 @@ function parseUnit(source,ir,rendezvous=false) {
       do {
         const ch = ref('Channel');
         if (channels.includes(ch)) fail('duplicate endpoint');
-        if (mode && ch.unbuffered) fail('unbuffered compound group');
+        if (mode) checkGroupEndpoint(channels,ch);
         if (++endpoints>256 || channels.length>=64) fail('arm capacity');
         channels.push(ch);
         need('>'); need('>'); need('val');
@@ -358,7 +363,7 @@ function parseUnit(source,ir,rendezvous=false) {
         need(',');
         const ch=ref('Channel');
         if (channels.includes(ch)) fail('duplicate endpoint');
-        if (ch.unbuffered) fail('unbuffered compound group');
+        checkGroupEndpoint(channels,ch);
         channels.push(ch);
         if (eat('>')) {
           need('>'); need('val');

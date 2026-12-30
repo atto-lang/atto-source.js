@@ -56,7 +56,18 @@ pub susp fnc main(): int {
 Both selections commit before losing timers or subscriptions are released.
 A live edit that keeps an endpoint preserves its place in the queue.
 Removing or disabling the endpoint withdraws the offer. A snapshot still
-uses its captured arms. Compound groups require buffered endpoints.
+uses its captured arms. A compound receive can use all zero-capacity channels
+or all buffered channels. Mixing the two in one group is rejected.
+
+For a zero-capacity group, each input needs a different pending sender.
+One sender offering two channels contributes at most one value. The matcher
+tries inputs in source order and can reassign an earlier match to another
+sender to reach the requested count. A partial match consumes nothing.
+Only a complete match spends policy credit. All selected waits become
+terminal before cleanup runs. Other senders remain available.
+
+This group behavior is specific to the experimental JS emitter in one
+isolate. The native IR path still rejects unbuffered groups.
 
 Host code uses `SelectableI64Channel.rendezvous()` and plan operations.
 Direct ring probes do not match pending offers. The structured IR API
@@ -84,7 +95,7 @@ a missing key is a compile error in this straight-line profile.
 An edit block publishes its changes together. A failed admission preserves
 the old registrations. A snapshot taken before the edit keeps its old
 membership. A live wait can follow a clear and subsequent insertion.
-Use put_write(key, channel, value) for a buffered send. Calling cancel()
+Use put_write(key, channel, value) for a send. Calling cancel()
 on a pending selection Future still requires joining it. A committed
 result survives cancellation.
 
@@ -102,7 +113,7 @@ scheduler progress or fairness between different callers.
 
 ## Compound reads
 
-The experimental CLI accepts a group of 2–64 distinct buffered integer
+The experimental CLI accepts a group of 2–64 distinct integer
 channels as one logical arm. Up to 256 physical endpoints can be admitted
 per plan. A pending live wait sees the group as one edit. A snapshot keeps
 the old arm. A failed edit rolls back the new subscriptions across every

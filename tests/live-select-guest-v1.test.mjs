@@ -321,3 +321,21 @@ for (const [index,c] of rendezvousCases.entries()) {
     });
   });
 }
+
+test('CLI unbuffered two-of-three joins two pending sends in source order',async()=>{
+  await guest(`pub susp fnc main(): int {
+    val Channel<int> a = Channel.new<int>(0);
+    val Channel<int> b = Channel.new<int>(0);
+    val Channel<int> c = Channel.new<int>(0);
+    val SelectPlan<int> p = SelectPlan.new<int>();
+    val SelectPlan<int> q = SelectPlan.new<int>();
+    p.add_quorum(7,2,a,b,c);
+    const Future<Selection<int>> r = select live from p;
+    q.put_write(1,c,2);
+    const Future<Selection<int>> f = select from q;
+    writech a,40;
+    const Selection<int> hit = await r;
+    await f;
+    return hit.value_at(0) + hit.ordinal_at(1);
+  }`,async main=>assert.equal(await main(),42n));
+});
