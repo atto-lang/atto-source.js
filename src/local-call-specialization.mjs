@@ -1,6 +1,6 @@
 import {fncNames} from './fnc-names.mjs';
 // Specialize nonescaping, fixed scalar callables before ordinary checked resolution.
-// Only immutable scalar captures and identity-free fieldless receivers qualify.
+// Only immutable scalar captures and read-only scalar or fieldless receivers qualify.
 // Plans store stages in evaluation order. Bound both composition and expansion.
 export function specializeLocalCalls(program,fail,remaining,reserved){
   const roots=new Map(),classes=new Map(),occupied=new Set(program.modules);
@@ -134,16 +134,22 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
     }
     function instance(e){
       const obj=e.kind==='variable'?instances.get(e.name):e;
-      if(obj?.kind!=='newClass'||obj.args.length||!classes.has(obj.name))
-        reject('requires a fieldless class with an empty constructor');
+      if(obj?.kind!=='newClass'||!classes.has(obj.name))reject('requires a known class');
+      // Metadata may erase the constructor. Accept only total, inert inputs.
+      if(classes.get(obj.name).finalInt){
+        const [a]=obj.args;
+        if(obj.args.length!==1||a.name!==null||a.expr.kind!=='int'||
+           BigInt(a.expr.value)<-(1n<<63n)||BigInt(a.expr.value)>=(1n<<63n))
+          reject('expected one positional integer literal');
+      }else if(obj.args.length)reject('requires a fieldless class with an empty constructor');
       return obj;
     }
     function method(e){
       const receiver=instance(e.receiver);
       const family=classes.get(receiver.name).methods.filter(m=>m.name===e.name);
       const m=family[0];
-      if(family.length!==1||!m.pub||m.returnType!=='int'||m.paramTypes.some(t=>t!=='int'))
-        reject('requires a unique public integer method');
+      if(family.length!==1||!m.pub||!scalarType(m.returnType)||!m.paramTypes.every(scalarType))
+        reject('requires a unique public scalar method');
       return {...signature(m),arity:m.params.length,stages:[{kind:'methodCall',receiver,name:e.name}]};
     }
     function fill(stage,positions){
