@@ -22,7 +22,7 @@ export class CompileError extends Error {
   constructor(message, where, code) {
     super('error: ' + message + (where ? ' at ' + where.line + ':' + where.col : ''));
     this.name = 'CompileError';
-    if (code !== undefined) this.code = code;
+    if (code !== undefined) { this.code = code; this.offset = where?.offset; }
   }
 }
 function validateSourceText(src) {
