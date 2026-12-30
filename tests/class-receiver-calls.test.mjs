@@ -296,3 +296,23 @@ test('zero-argument self invocations require a marker and preserve explicit valu
   for(const call of ['self.read','self.read::call','self.read::do','self.read::call()'])
     assert.throws(()=>compileProgramV2(program(call)));
 });
+
+test('noncallable parameter blocks bare receiver lookup but not explicit self',async()=>{
+  const program=[
+    'fnc read():int{return 99;}',
+    'define class ValueCell as',
+    '  read():int{return 40;}',
+    '  pub answer(int read):int{return read()+2;}',
+    'end',
+    'pub fnc main():int{return new ValueCell().answer(1);}'
+  ].join('\n');
+  assert.throws(()=>compileToProgramIRV2(program),/shadowed method target: read/);
+  assert.throws(()=>compileProgramV2(program),/shadowed method target: read/);
+  const explicit=await load(program.replace('return read()+2','return self.read()+2'));
+  assert.equal(explicit.main(),42n);
+  const ordinary=await load(program.replace('int read)','int other)'));
+  assert.equal(ordinary.main(),42n);
+  const mismatch=program.replace('int read)','int other)').replace(
+    'read():int{return 40;}', 'read(int n):int{return n;}');
+  assert.throws(()=>compileProgramV2(mismatch),/method arity mismatch/);
+});

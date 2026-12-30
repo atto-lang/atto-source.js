@@ -25,7 +25,7 @@ const COMPILER_BLOBS = Object.freeze({
   'pipe-template-v1': '374322c940398656bd57f5c076cd3388e0a2c802',
   'portable-unicode-identifier-v1': '7292c531d0e15569398f65a02d1045c037290adc',
   'program-ir-v2': 'efbf5467f7a0d4b68d9f8fbec7266ba1f1c141ac',
-  'program-v2': 'ad6d1b465f59aefa8bbeb20fca26affe0656bbef',
+  'program-v2': '5bce5dbe21e684b7a85f7bd44efc4787d5863f13',
   'scalar-receiver': 'fe8a7b2cbcee925855d7be6cfaa590e15e978822',
   'shared-return-lifetime-v1': '7b3ef282796f0a48d3d58f2285c6a2196c4ef8f9',
   'trap-status-projection-v2': '19095fd14c6d8a3f7146177ebd1f06e11547d5b9',

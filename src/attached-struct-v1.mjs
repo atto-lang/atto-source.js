@@ -147,7 +147,7 @@ class Reader{
         else { demand(option(type),'omission default required');fallback=val(type,'null'); }
       }
       f.push({type,name,fallback,none});
-      demand(f.reduce((n,x)=>n+(option(x.type)||variable(x.type)?1:this.leaves(x.type).length),0)<=8,'formal budget');
+      demand(f.length<=8&&f.reduce((n,x)=>n+(option(x.type)||variable(x.type)?1:this.leaves(x.type).length),0)<=8,'formal budget');
     }while(this.eat(','));
     this.need(')');
     return f;
@@ -284,8 +284,7 @@ class Reader{
     const o={name,index:this.owners.size,fields:[],leaves:[],ctors:[],ctorKeys:new Set(),calls:new Map(),methods:new Map()};
     const close=named&&this.eat('as')?'end':'}';
     if(close==='}')this.need('{');
-    while(!this.eat(close)){const type=this.type(),field=this.name();if(!this.eat(';'))demand(this.t.lineBreaks.has(this.i),'expected field terminator');demand(!o.fields.some(f=>f.name===field),'duplicate field');o.fields.push({name:field,type});for(const l of this.leaves(type))o.leaves.push({path:field+(l.path?'.'+l.path:''),type:l.type});demand(o.leaves.length<=8,'leaf limit')}
-    demand(o.fields.length,'empty struct');
+    while(!this.eat(close)){const type=this.type(),field=this.name();if(!this.eat(';'))demand(this.t.lineBreaks.has(this.i),'expected field terminator');demand(!o.fields.some(f=>f.name===field),'duplicate field');o.fields.push({name:field,type});for(const l of this.leaves(type))o.leaves.push({path:field+(l.path?'.'+l.path:''),type:l.type});demand(o.fields.length<=8&&o.leaves.length<=8,'leaf limit')}
     while(this.eat('with')){if(this.eat('{')){demand(this.peek()!=='}','empty attachment');while(!this.eat('}'))this.member(o)}else this.member(o)}
     this.owners.set(name,o);
   }
@@ -486,7 +485,7 @@ class Reader{
       this.code.push('function '+id+'('+params.join(',')+'){const _self=[];'+body.code+'return _self;}');
         o.ctors.push({formals:f,id,branch:true});return;
       }
-      while(!this.eat('}')){demand(this.peek()!=='constructor','delegation must be first');this.need('self');this.need('.');const field=this.name();this.need('=');const param=this.name();this.need(';');const a=o.fields.find(x=>x.name===field),j=f.findIndex(x=>x.name===param);demand(a&&j>=0&&a.type===f[j].type&&!assign.has(field),'invalid initialization');assign.set(field,j)}
+      while(!this.eat('}')){demand(this.peek()!=='constructor','delegation must be first');this.need('self');this.need('.');const field=this.name();this.need('=');const param=this.name();this.need(';');const a=o.fields.find(x=>x.name===field),j=f.findIndex(x=>x.name===param);demand(!assign.has(field),'duplicate initialization');demand(a&&j>=0&&a.type===f[j].type,'invalid initialization');assign.set(field,j)}
       demand(assign.size===o.fields.length,'missing initialization');
       const id='_c'+o.index+'_'+o.ctors.length;
       const params=f.map((_,i)=>'_a'+i);
@@ -687,17 +686,20 @@ class Reader{
   shapeValue(o,depth=0){
     demand(depth<16,'shape nesting limit');
     this.need('{');
-    demand(this.peek()!=='}','missing positional fields');
+    // A fieldless owner consumes no operands. It still has a nominal identity.
     const slots=[];
+    let mismatch;
     for(const [index,field] of o.fields.entries()){
+      demand(this.peek()!=='}','field count mismatch: missing positional fields');
       if(index)this.need(',');
       const value=this.shapeAhead()
         ?this.nestedShape(depth+1):this.operand();
-      demand(value.type===field.type,'shape field type mismatch');
+      if(value.type!==field.type)mismatch??=scalar(field.type)?'shape field type mismatch':'shape field type mismatch: field owner';
       // Flatten a fresh snapshot, evaluating each operand exactly once.
       slots.push(scalar(field.type)?value.code:'...('+value.code+')');
     }
-    this.need('}');
+    demand(this.eat('}'),'field count mismatch: extra positional fields');
+    if(mismatch)fail(mismatch);
     return val(o.name,'['+slots.join(',')+']');
   }
   shapeAhead(){
