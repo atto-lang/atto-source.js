@@ -1,0 +1,987 @@
+{
+  "schema": "atto-diagnostic-catalog-v1",
+  "owner": "js",
+  "source_revision": "df260ce53cad478f1cb18fab605eafd80268b852",
+  "definitions": [
+    {
+      "code": "E_JS_ACTOR_MEMORY_GUEST_UNSUPPORTED",
+      "title": "Actor memory guest unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_ACTOR_MEMORY_GUEST_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_AGGREGATE_DEPTH",
+      "title": "Aggregate depth",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_AGGREGATE_DEPTH"
+    },
+    {
+      "code": "E_JS_AGGREGATE_KIND",
+      "title": "Aggregate kind",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_AGGREGATE_KIND"
+    },
+    {
+      "code": "E_JS_ANNOTATION",
+      "title": "Annotation",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_ANNOTATION"
+    },
+    {
+      "code": "E_JS_ARCH_METADATA",
+      "title": "Arch metadata",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_ARCH_METADATA"
+    },
+    {
+      "code": "E_JS_ARRAY_BOUNDS",
+      "title": "Array bounds",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_ARRAY_BOUNDS"
+    },
+    {
+      "code": "E_JS_ARRAY_INDEX",
+      "title": "Array index",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_ARRAY_INDEX"
+    },
+    {
+      "code": "E_JS_CALLBACK_EFFECT",
+      "title": "Callback effect",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_CALLBACK_EFFECT"
+    },
+    {
+      "code": "E_JS_CONST",
+      "title": "Const",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_CONST"
+    },
+    {
+      "code": "E_JS_DESTRUCTURE_ARITY",
+      "title": "Destructure arity",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_DESTRUCTURE_ARITY"
+    },
+    {
+      "code": "E_JS_DESTRUCTURE_ARRAY_UNSUPPORTED",
+      "title": "Destructure array unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_DESTRUCTURE_ARRAY_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_DESTRUCTURE_CONVERSION_UNSUPPORTED",
+      "title": "Destructure conversion unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_DESTRUCTURE_CONVERSION_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_DESTRUCTURE_DUPLICATE",
+      "title": "Destructure duplicate",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_DESTRUCTURE_DUPLICATE"
+    },
+    {
+      "code": "E_JS_DESTRUCTURE_DUPLICATE_OR_DISCARD",
+      "title": "Destructure duplicate or discard",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_DESTRUCTURE_DUPLICATE_OR_DISCARD"
+    },
+    {
+      "code": "E_JS_DESTRUCTURE_FIELD",
+      "title": "Destructure field",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_DESTRUCTURE_FIELD"
+    },
+    {
+      "code": "E_JS_DESTRUCTURE_KIND",
+      "title": "Destructure kind",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_DESTRUCTURE_KIND"
+    },
+    {
+      "code": "E_JS_DESTRUCTURE_LIMIT",
+      "title": "Destructure limit",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_DESTRUCTURE_LIMIT"
+    },
+    {
+      "code": "E_JS_DESTRUCTURE_POLICY_UNSUPPORTED",
+      "title": "Destructure policy unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_DESTRUCTURE_POLICY_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_DESTRUCTURE_SOURCE_UNSUPPORTED",
+      "title": "Destructure source unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_DESTRUCTURE_SOURCE_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_DUPLICATE_EFFECT",
+      "title": "Duplicate effect",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_DUPLICATE_EFFECT"
+    },
+    {
+      "code": "E_JS_DUPLICATE_FIELD",
+      "title": "Duplicate field",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_DUPLICATE_FIELD"
+    },
+    {
+      "code": "E_JS_DUPLICATE_POLICY",
+      "title": "Duplicate policy",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_DUPLICATE_POLICY"
+    },
+    {
+      "code": "E_JS_DUPLICATE_TYPE",
+      "title": "Duplicate type",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_DUPLICATE_TYPE"
+    },
+    {
+      "code": "E_JS_EFFECT_ORDER",
+      "title": "Effect order",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_EFFECT_ORDER"
+    },
+    {
+      "code": "E_JS_EMPTY_AGGREGATE",
+      "title": "Empty aggregate",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_EMPTY_AGGREGATE"
+    },
+    {
+      "code": "E_JS_EOF",
+      "title": "Eof",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_EOF"
+    },
+    {
+      "code": "E_JS_INFER",
+      "title": "Infer",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_INFER"
+    },
+    {
+      "code": "E_JS_LITERAL_KIND",
+      "title": "Literal kind",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_LITERAL_KIND"
+    },
+    {
+      "code": "E_JS_MAP_SUBTYPE_ARITY",
+      "title": "Map subtype arity",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_MAP_SUBTYPE_ARITY"
+    },
+    {
+      "code": "E_JS_MAP_SUBTYPE_BINDING",
+      "title": "Map subtype binding",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_MAP_SUBTYPE_BINDING"
+    },
+    {
+      "code": "E_JS_MAP_SUBTYPE_CONVERSION",
+      "title": "Map subtype conversion",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_MAP_SUBTYPE_CONVERSION"
+    },
+    {
+      "code": "E_JS_MAP_SUBTYPE_GENERIC",
+      "title": "Map subtype generic",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_MAP_SUBTYPE_GENERIC"
+    },
+    {
+      "code": "E_JS_MAP_SUBTYPE_KEY",
+      "title": "Map subtype key",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_MAP_SUBTYPE_KEY"
+    },
+    {
+      "code": "E_JS_MAP_SUBTYPE_LIMIT",
+      "title": "Map subtype limit",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_MAP_SUBTYPE_LIMIT"
+    },
+    {
+      "code": "E_JS_MAP_SUBTYPE_METHOD",
+      "title": "Map subtype method",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_MAP_SUBTYPE_METHOD"
+    },
+    {
+      "code": "E_JS_MAP_SUBTYPE_NAME",
+      "title": "Map subtype name",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_MAP_SUBTYPE_NAME"
+    },
+    {
+      "code": "E_JS_MAP_SUBTYPE_PARAMETER",
+      "title": "Map subtype parameter",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_MAP_SUBTYPE_PARAMETER"
+    },
+    {
+      "code": "E_JS_MAP_SUBTYPE_PARENT",
+      "title": "Map subtype parent",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_MAP_SUBTYPE_PARENT"
+    },
+    {
+      "code": "E_JS_MAP_SUBTYPE_STORAGE",
+      "title": "Map subtype storage",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_MAP_SUBTYPE_STORAGE"
+    },
+    {
+      "code": "E_JS_MAP_SUBTYPE_VALUE",
+      "title": "Map subtype value",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_MAP_SUBTYPE_VALUE"
+    },
+    {
+      "code": "E_JS_MODULE_AGGREGATE_INFER_UNSUPPORTED",
+      "title": "Module aggregate infer unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_MODULE_AGGREGATE_INFER_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_NAMED_ARG",
+      "title": "Named arg",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NAMED_ARG"
+    },
+    {
+      "code": "E_JS_NATIVE_BYTES",
+      "title": "Native bytes",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NATIVE_BYTES"
+    },
+    {
+      "code": "E_JS_NATIVE_CLEANUP",
+      "title": "Native cleanup",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NATIVE_CLEANUP"
+    },
+    {
+      "code": "E_JS_NATIVE_DENIED",
+      "title": "Native denied",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NATIVE_DENIED"
+    },
+    {
+      "code": "E_JS_NATIVE_DOUBLE_CLOSE",
+      "title": "Native double close",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NATIVE_DOUBLE_CLOSE"
+    },
+    {
+      "code": "E_JS_NATIVE_HANDLE_BUSY",
+      "title": "Native handle busy",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NATIVE_HANDLE_BUSY"
+    },
+    {
+      "code": "E_JS_NATIVE_HANDLE_ESCAPE",
+      "title": "Native handle escape",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NATIVE_HANDLE_ESCAPE"
+    },
+    {
+      "code": "E_JS_NATIVE_HANDLE_LIMIT",
+      "title": "Native handle limit",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NATIVE_HANDLE_LIMIT"
+    },
+    {
+      "code": "E_JS_NATIVE_HANDLE_METHOD",
+      "title": "Native handle method",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NATIVE_HANDLE_METHOD"
+    },
+    {
+      "code": "E_JS_NATIVE_HANDLE_NAME",
+      "title": "Native handle name",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NATIVE_HANDLE_NAME"
+    },
+    {
+      "code": "E_JS_NATIVE_HANDLE_OPERAND",
+      "title": "Native handle operand",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NATIVE_HANDLE_OPERAND"
+    },
+    {
+      "code": "E_JS_NATIVE_HANDLE_TYPE",
+      "title": "Native handle type",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NATIVE_HANDLE_TYPE"
+    },
+    {
+      "code": "E_JS_NATIVE_LIVE_CHILD",
+      "title": "Native live child",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NATIVE_LIVE_CHILD"
+    },
+    {
+      "code": "E_JS_NATIVE_RESULT",
+      "title": "Native result",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NATIVE_RESULT"
+    },
+    {
+      "code": "E_JS_NATIVE_SOURCE",
+      "title": "Native source",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NATIVE_SOURCE"
+    },
+    {
+      "code": "E_JS_NATIVE_USE_AFTER_CLOSE",
+      "title": "Native use after close",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NATIVE_USE_AFTER_CLOSE"
+    },
+    {
+      "code": "E_JS_NESTING",
+      "title": "Nesting",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NESTING"
+    },
+    {
+      "code": "E_JS_NEWTYPE_ABI",
+      "title": "Newtype abi",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NEWTYPE_ABI"
+    },
+    {
+      "code": "E_JS_NEWTYPE_CONSTRUCTION",
+      "title": "Newtype construction",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NEWTYPE_CONSTRUCTION"
+    },
+    {
+      "code": "E_JS_NEWTYPE_DEPTH",
+      "title": "Newtype depth",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NEWTYPE_DEPTH"
+    },
+    {
+      "code": "E_JS_NEWTYPE_DUPLICATE",
+      "title": "Newtype duplicate",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NEWTYPE_DUPLICATE"
+    },
+    {
+      "code": "E_JS_NEWTYPE_LIMIT",
+      "title": "Newtype limit",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NEWTYPE_LIMIT"
+    },
+    {
+      "code": "E_JS_NEWTYPE_MAIN",
+      "title": "Newtype main",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NEWTYPE_MAIN"
+    },
+    {
+      "code": "E_JS_NEWTYPE_MATCH",
+      "title": "Newtype match",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NEWTYPE_MATCH"
+    },
+    {
+      "code": "E_JS_NEWTYPE_MISMATCH",
+      "title": "Newtype mismatch",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NEWTYPE_MISMATCH"
+    },
+    {
+      "code": "E_JS_NEWTYPE_SYNTAX",
+      "title": "Newtype syntax",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NEWTYPE_SYNTAX"
+    },
+    {
+      "code": "E_JS_NEWTYPE_UNKNOWN",
+      "title": "Newtype unknown",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NEWTYPE_UNKNOWN"
+    },
+    {
+      "code": "E_JS_NOALLOC",
+      "title": "Noalloc",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NOALLOC"
+    },
+    {
+      "code": "E_JS_NOCOPY",
+      "title": "Nocopy",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NOCOPY"
+    },
+    {
+      "code": "E_JS_NO_FIELD",
+      "title": "No field",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NO_FIELD"
+    },
+    {
+      "code": "E_JS_OVERFLOW",
+      "title": "Overflow",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_OVERFLOW"
+    },
+    {
+      "code": "E_JS_OWNERSHIP",
+      "title": "Ownership",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_OWNERSHIP"
+    },
+    {
+      "code": "E_JS_PAIR_KEY_TYPE",
+      "title": "Pair key type",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PAIR_KEY_TYPE"
+    },
+    {
+      "code": "E_JS_PAIR_KEY_UNSUPPORTED",
+      "title": "Pair key unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PAIR_KEY_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_PAIR_TUPLE_UNSUPPORTED",
+      "title": "Pair tuple unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PAIR_TUPLE_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_PAIR_TYPE",
+      "title": "Pair type",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PAIR_TYPE"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_BACKEND_UNSUPPORTED",
+      "title": "Pipe template backend unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_BACKEND_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_BRACE_LIMIT",
+      "title": "Pipe template brace limit",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_BRACE_LIMIT"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_COMMENT",
+      "title": "Pipe template comment",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_COMMENT"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_COMMENT_LIMIT",
+      "title": "Pipe template comment limit",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_COMMENT_LIMIT"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_DEPTH_LIMIT",
+      "title": "Pipe template depth limit",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_DEPTH_LIMIT"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_EMPTY_HOLE",
+      "title": "Pipe template empty hole",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_EMPTY_HOLE"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_EMPTY_TAG",
+      "title": "Pipe template empty tag",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_EMPTY_TAG"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_FENCE_LIMIT",
+      "title": "Pipe template fence limit",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_FENCE_LIMIT"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_HOLE_LIMIT",
+      "title": "Pipe template hole limit",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_HOLE_LIMIT"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_HOLE_UNTERMINATED",
+      "title": "Pipe template hole unterminated",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_HOLE_UNTERMINATED"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED",
+      "title": "Pipe template interpolation unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_MIXED_NESTING_UNSUPPORTED",
+      "title": "Pipe template mixed nesting unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_MIXED_NESTING_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_OPENER",
+      "title": "Pipe template opener",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_OPENER"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_QUOTE",
+      "title": "Pipe template quote",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_QUOTE"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_RAW_NESTING_UNSUPPORTED",
+      "title": "Pipe template raw nesting unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_RAW_NESTING_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_TAG_CHAR",
+      "title": "Pipe template tag char",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_TAG_CHAR"
+    },
+    {
+      "code": "E_JS_PIPE_TEMPLATE_UNTERMINATED",
+      "title": "Pipe template unterminated",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PIPE_TEMPLATE_UNTERMINATED"
+    },
+    {
+      "code": "E_JS_POINTER_SLOT_PROFILE",
+      "title": "Pointer slot profile",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_POINTER_SLOT_PROFILE"
+    },
+    {
+      "code": "E_JS_PRODUCT_CONVERSION",
+      "title": "Product conversion",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PRODUCT_CONVERSION"
+    },
+    {
+      "code": "E_JS_PRODUCT_ESCAPE_UNSUPPORTED",
+      "title": "Product escape unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PRODUCT_ESCAPE_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_PRODUCT_PROJECTION_UNSUPPORTED",
+      "title": "Product projection unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PRODUCT_PROJECTION_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_PRODUCT_SCOPE_UNSUPPORTED",
+      "title": "Product scope unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PRODUCT_SCOPE_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_PRODUCT_SHADOW",
+      "title": "Product shadow",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PRODUCT_SHADOW"
+    },
+    {
+      "code": "E_JS_RANGE_INVALID",
+      "title": "Range invalid",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RANGE_INVALID"
+    },
+    {
+      "code": "E_JS_RANGE_UNPROVEN",
+      "title": "Range unproven",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RANGE_UNPROVEN"
+    },
+    {
+      "code": "E_JS_RECORD_CAPTURE",
+      "title": "Record capture",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_CAPTURE"
+    },
+    {
+      "code": "E_JS_RECORD_CONTEXT",
+      "title": "Record context",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_CONTEXT"
+    },
+    {
+      "code": "E_JS_RECORD_FIELD",
+      "title": "Record field",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_FIELD"
+    },
+    {
+      "code": "E_JS_RECORD_KEY",
+      "title": "Record key",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_KEY"
+    },
+    {
+      "code": "E_JS_RECORD_KEY_CONST",
+      "title": "Record key const",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_KEY_CONST"
+    },
+    {
+      "code": "E_JS_RECORD_KEY_DOMAIN",
+      "title": "Record key domain",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_KEY_DOMAIN"
+    },
+    {
+      "code": "E_JS_RECORD_KEY_ESCAPE",
+      "title": "Record key escape",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_KEY_ESCAPE"
+    },
+    {
+      "code": "E_JS_RECORD_KEY_TYPE",
+      "title": "Record key type",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_KEY_TYPE"
+    },
+    {
+      "code": "E_JS_RECORD_LABEL",
+      "title": "Record label",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_LABEL"
+    },
+    {
+      "code": "E_JS_RECORD_SPREAD",
+      "title": "Record spread",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_SPREAD"
+    },
+    {
+      "code": "E_JS_RECORD_SUBTYPE_ARITY",
+      "title": "Record subtype arity",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_SUBTYPE_ARITY"
+    },
+    {
+      "code": "E_JS_RECORD_SUBTYPE_BINDING",
+      "title": "Record subtype binding",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_SUBTYPE_BINDING"
+    },
+    {
+      "code": "E_JS_RECORD_SUBTYPE_BODY",
+      "title": "Record subtype body",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_SUBTYPE_BODY"
+    },
+    {
+      "code": "E_JS_RECORD_SUBTYPE_FIELD",
+      "title": "Record subtype field",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_SUBTYPE_FIELD"
+    },
+    {
+      "code": "E_JS_RECORD_SUBTYPE_LIMIT",
+      "title": "Record subtype limit",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_SUBTYPE_LIMIT"
+    },
+    {
+      "code": "E_JS_RECORD_SUBTYPE_LITERAL",
+      "title": "Record subtype literal",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_SUBTYPE_LITERAL"
+    },
+    {
+      "code": "E_JS_RECORD_SUBTYPE_METHOD",
+      "title": "Record subtype method",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_SUBTYPE_METHOD"
+    },
+    {
+      "code": "E_JS_RECORD_SUBTYPE_NAME",
+      "title": "Record subtype name",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_SUBTYPE_NAME"
+    },
+    {
+      "code": "E_JS_RECORD_SUBTYPE_PARAMETER",
+      "title": "Record subtype parameter",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_SUBTYPE_PARAMETER"
+    },
+    {
+      "code": "E_JS_RECORD_SUBTYPE_PARENT",
+      "title": "Record subtype parent",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_SUBTYPE_PARENT"
+    },
+    {
+      "code": "E_JS_RECORD_SUBTYPE_PROFILE",
+      "title": "Record subtype profile",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_SUBTYPE_PROFILE"
+    },
+    {
+      "code": "E_JS_RECORD_SUBTYPE_SHAPE",
+      "title": "Record subtype shape",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_SUBTYPE_SHAPE"
+    },
+    {
+      "code": "E_JS_RECORD_SUBTYPE_TYPE",
+      "title": "Record subtype type",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RECORD_SUBTYPE_TYPE"
+    },
+    {
+      "code": "E_JS_RESERVED",
+      "title": "Reserved",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RESERVED"
+    },
+    {
+      "code": "E_JS_RETURN_ANNOTATION",
+      "title": "Return annotation",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_RETURN_ANNOTATION"
+    },
+    {
+      "code": "E_JS_SCHEMA_BODY",
+      "title": "Schema body",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_SCHEMA_BODY"
+    },
+    {
+      "code": "E_JS_SCHEMA_HEADER",
+      "title": "Schema header",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_SCHEMA_HEADER"
+    },
+    {
+      "code": "E_JS_SCHEMA_RESOLUTION",
+      "title": "Schema resolution",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_SCHEMA_RESOLUTION"
+    },
+    {
+      "code": "E_JS_SOURCE_LIMIT",
+      "title": "Source limit",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_SOURCE_LIMIT"
+    },
+    {
+      "code": "E_JS_SPAWN_OPTIONS_UNSUPPORTED",
+      "title": "Spawn options unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_SPAWN_OPTIONS_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_SUSPENDS_UNSUPPORTED",
+      "title": "Suspends unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_SUSPENDS_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_TUPLE_ARITY",
+      "title": "Tuple arity",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_TUPLE_ARITY"
+    },
+    {
+      "code": "E_JS_TYPE_INFER_AMBIGUOUS",
+      "title": "Type infer ambiguous",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_TYPE_INFER_AMBIGUOUS"
+    },
+    {
+      "code": "E_JS_TYPE_MISMATCH",
+      "title": "Type mismatch",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_TYPE_MISMATCH"
+    },
+    {
+      "code": "E_JS_TYPE_NAME",
+      "title": "Type name",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_TYPE_NAME"
+    },
+    {
+      "code": "E_JS_UNKNOWN_TYPE",
+      "title": "Unknown type",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_UNKNOWN_TYPE"
+    },
+    {
+      "code": "E_JS_UNSAFE_UNSUPPORTED",
+      "title": "Unsafe unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_UNSAFE_UNSUPPORTED"
+    },
+    {
+      "code": "E_JS_UNSUPPORTED_TYPE",
+      "title": "Unsupported type",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_UNSUPPORTED_TYPE"
+    }
+  ]
+}
