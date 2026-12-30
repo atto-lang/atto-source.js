@@ -38,8 +38,8 @@ callback, so these calls have no runtime destructor.
 The separate owned-callback-v1 host primitive exercises synchronous
 consumption and disposal for a transferred capture. Argument failure
 preserves the capture. Body admission consumes it, including on failure.
-It is not connected to Atto source lowering. A compiler must prove
-unique ownership, nonescaping results and synchronous execution first.
+The scheduled compiler uses this primitive for a final synchronous call
+with a private array of scalar captures. It has no general resource ABI.
 
 ## Returning immutable scalar snapshots
 
@@ -105,3 +105,39 @@ including rejection. A promise that never settles holds its resources.
 This helper relies on trusted callers for unique transfer and actor locality.
 The Atto compiler does not emit it. Run
 `node --test tests/owned-callback-v1.test.mjs` for the lifecycle tests.
+
+## A local callback across scheduled awaits
+
+The JS scheduled unwind compiler accepts the following closed form through
+`compileScheduledUnwindV1`.
+
+```atto
+pub suspends fnc run(take! Future<int> seed, take! Future<int> factor,
+  take! Future<int> operand, take! Future<int> cleanup): int {
+  defer await cleanup;
+  const offset = await seed;
+  const scale = await factor;
+  const transform = |x: int| -> x * scale + offset;
+  return transform::call await operand;
+}
+```
+
+With seed 2, factor 4 and operand 10, the result is 42 after the deferred
+Future settles successfully. The spelling `transform(await operand)`
+produces the same module. Each Future must be distinct and used once.
+
+The scheduler loads one to four immutable integers in declaration order.
+It keeps the frame alive while waiting for the operand. The callback runs
+synchronously in one scheduler turn. It starts with its argument and uses
+each captured value once with checked multiplication, addition or subtraction.
+Multiplications must precede additions and subtractions in this profile.
+
+The terminal call consumes the compiler-private environment. Unwind drops
+an incomplete environment if any await fails or is cancelled. Capture cleanup
+precedes earlier user defers and recovery. The compiler rejects returning
+the callback, storing it or passing it to another actor. The lambda body
+cannot suspend. This profile uses the scheduler directly and does not use
+the Promise-based host helper above.
+
+Run `node --test tests/scheduled-unwind-compiler.test.mjs` for pending
+Future, cancellation, overflow, recovery and Node Worker coverage.
