@@ -2,6 +2,10 @@ const prefix='pub susp fnc main(): int { val Channel<int> a = Channel.new<int>(1
 const wait='const Future<Selection<int>> f = select live from p; ';
 const zero='val Channel<int> z = Channel.new<int>(0); ';
 const plans=zero+'val SelectPlan<int> q = SelectPlan.new<int>(); p.put_write(1,z,40); q.put(2,z); ';
+const group=zero+'val Channel<int> b = Channel.new<int>(0); val Channel<int> c = Channel.new<int>(0); ';
+const flexible='p.put_write(1,z,1); p.put_write(2,b,2); '+wait;
+const all='const Future<int> r = select<int> { when<all>(z >> val x,b >> val y) -> x + y; }; ';
+const finish='await f; const int result = await r; return result;';
 export const rendezvousCases=[
   [plans+wait+'const Selection<int> r = await select from q; await f; return r.value + r.key;', {value:42}],
   [plans+'const Future<Selection<int>> reader = select from q; await select from p; '+
@@ -19,4 +23,12 @@ export const rendezvousCases=[
   [zero+'p.add_all(1,z,a); await select from p; return 0;', {reject:'unbuffered compound group'}],
   [zero+'const int v = await select<int> { upon<all>(z >> val x,a >> val y) -> x + y; }; return v;',
     {reject:'unbuffered compound group'}],
+  [group+all+flexible+'writech z,40; '+finish,{value:42}],
+  [group+flexible+all+'writech z,40; '+finish,{value:42}],
+  [group+flexible+'const int v = await select<int> { case<any>(z >> val x,b >> val y) -> 42; }; await f; return v;', {value:42}],
+  [group+'val SelectPlan<int> q = SelectPlan.new<int>(); q.add_quorum(7,2,z,b,c); '+
+    'const Future<Selection<int>> r = select live from q; p.put_write(1,c,2); '+wait+
+    'writech z,40; const Selection<int> hit = await r; await f; return hit.value_at(0) + hit.ordinal_at(1);',{value:42}],
+  [group+'const Future<int> r = select<int> { upon<all>(z >> val x,b >> val y) -> x + y; }; '+
+    'writech z,40; const int result = await r; return result;', {error:'E_LIVE_WRITE_WOULD_BLOCK'}],
 ].map(([body,expected])=>({source:prefix+body+' }',...expected}));

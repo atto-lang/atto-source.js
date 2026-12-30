@@ -66,8 +66,8 @@ sender to reach the requested count. A partial match consumes nothing.
 Only a complete match spends policy credit. All selected waits become
 terminal before cleanup runs. Other senders remain available.
 
-This group behavior is specific to the experimental JS emitter in one
-isolate. The native IR path still rejects unbuffered groups.
+The experimental JS and LLVM emitters support these groups on one owner lane.
+Native consumers must opt in with both `rendezvous:true` and `groupRendezvous:true`.
 
 Host code uses `SelectableI64Channel.rendezvous()` and plan operations.
 Direct ring probes do not match pending offers. The structured IR API

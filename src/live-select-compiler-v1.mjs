@@ -29,17 +29,17 @@ export function compileLiveSelectUnit(source) { return parseUnit(source,false,tr
 // Structured lowering for native consumers. No emitted ESM or guest names
 // enter this interface. Decimal strings preserve all signed 64-bit literals.
 // Only opt in for an emitter that can reserve both sides of a handoff.
-export function lowerLiveSelectV1(source,{rendezvous=false}={}) {
-  return parseUnit(source,true,rendezvous===true);
+export function lowerLiveSelectV1(source,{rendezvous=false,groupRendezvous=false}={}) {
+  return parseUnit(source,true,rendezvous===true,groupRendezvous===true);
 }
-function parseUnit(source,ir,rendezvous=false) {
+function parseUnit(source,ir,rendezvous=false,groupRendezvous=false) {
   const sites=[];
   const tokens = tokenizeCountedProfileSource(source);
   let i = 0, selections = 0, statements = 0;
   const slots = new Map(), body = [];
   const peek = () => tokens[i];
   function checkGroupEndpoint(channels,ch) {
-    if (ir && ch.unbuffered) fail('unbuffered compound group');
+    if (ir && !groupRendezvous && ch.unbuffered) fail('unbuffered compound group');
     if (channels.length && channels[0].unbuffered!==ch.unbuffered)
       fail('mixed buffered and unbuffered compound group');
   }
