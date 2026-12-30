@@ -26,6 +26,28 @@ export function lowerForwarding(tokens, fail, forbidden) {
     if(t?.kind!=='int'||!/^\d+$/.test(t.value)||BigInt(t.value)>9223372036854775807n) error();
     return t;
   }
+  // A finite 32-bit count is exact in Number. Only the open upper
+  // endpoint uses Infinity.
+  function bound() {
+    const t=tokens[pos++];
+    if(t?.kind!=='int'||!/^\d+$/.test(t.value)||BigInt(t.value)>4294967295n) error('ANNOTATION');
+    return Number(t.value);
+  }
+  function range() {
+    const tag=name();
+    if(bounds.has(tag)) return bounds.get(tag);
+    if(!['exactly','between','at_least','at_most'].includes(tag)||!take('(')) error('ANNOTATION');
+    const n=bound();
+    let lo=n,hi=n;
+    if(tag==='between') {
+      if(!take(',')) error('ANNOTATION');
+      hi=bound();
+    } else if(tag==='at_least') hi=Infinity;
+    else if(tag==='at_most') lo=0;
+    else if(!n) error('ANNOTATION');
+    if(!take(')')||lo>hi) error('ANNOTATION');
+    return [lo,hi];
+  }
   function ref() {
     const n=name();
     if(take('::')) need('ref');
@@ -36,9 +58,7 @@ export function lowerForwarding(tokens, fail, forbidden) {
     const slots=[], ranges=[], edges=[], names=new Map();
     do {
       need('@');
-      const range=bounds.get(name());
-      if(!range) error('ANNOTATION');
-      ranges.push(range);
+      ranges.push(range());
       while(take('@')) {
         const kind=name();
         if(kind!=='after'&&kind!=='before') error('ANNOTATION');
