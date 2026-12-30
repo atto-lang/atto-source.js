@@ -1,0 +1,28 @@
+name: Scalar wire canonicalization (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'tests/scalar-wire-v1.test.mjs'
+      - '.github/workflows/scalar-wire-v1-host.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scalar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact scalar wire reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/scalar-wire-v1.test.mjs)" = 0750bb535f49115415d071bf0033ede70589a9e9
+          node --version
+          node --test tests/scalar-wire-v1.test.mjs

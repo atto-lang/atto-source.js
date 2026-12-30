@@ -448,6 +448,128 @@ test('literal capture admission rejects mutable, unknown, duplicate and shadowed
   }
 });
 
+test('leading scalar const calls compose with checked terminal arithmetic', async () => {
+  for (const [head, terminal, expected] of [
+    ['|int x| -> x*2;', 'f(10)+f(11)', 42n],
+    ['|x: int| -> x+2;', 'f(20)-f(3)', 17n],
+    ['|int x| -> x;', 'f(3)+f(2)*f(13)', 29n],
+    ['|int x| -> x;', 'f(100)-(f(70)-f(1))', 31n],
+    ['|| -> 21;', 'f()+f()', 42n],
+    ['|int x| -> { return x*2; };', 'f(9)+f(12)', 42n],
+  ]) {
+    const source = prefix => 'pub fnc main(): int { const f = '+prefix+' '+head+' return '+terminal+'; }';
+    const angle=source('<int>'), bullet=source('int •');
+    assert.equal(compile(angle),compile(bullet),terminal);
+    assert.equal(await guest(angle),expected,angle);
+    assert.equal(await guest(bullet),expected,bullet);
+  }
+});
+
+test('terminal callable arithmetic checks every intermediate and rejects unsupported forms', async () => {
+  const source = (head, terminal) => 'pub fnc main():int { const f = '+head+'; return '+terminal+'; }';
+  for (const prefix of ['<int>', 'int •']) {
+    const head=prefix+' |int x| -> x';
+    for(const terminal of [
+      'f(9223372036854775807)+f(1)-f(1)',
+      'f(-9223372036854775808)-f(1)',
+      'f(9223372036854775807)*f(2)'
+    ]) {
+      const code=compile(source(head,terminal));
+      const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(code));
+      assert.throws(()=>mod.main(),/E_OVERFLOW/,terminal);
+    }
+    for(const terminal of ['f(1)+other(2)','f(1)+f(true)','f(1)+f()',
+      'f(1)+f(other(2))','f(1)+f','f(1)+f(2)/f(3)','f(1)+f(2)+outside'])
+      assert.throws(()=>compile(source(head,terminal)), /error:/,terminal);
+  }
+  assert.throws(()=>compile(source('<int> |x| -> 42','f(1)+f(true)')), {code:'E_TYPE'});
+  assert.throws(()=>compile(source('|int x| (: int) -> x','f(1)+f(2)')), /error:/);
+});
+
+test('leading prefix computed arguments preserve checked value, order and exact i64 limits', async () => {
+  const source = (prefix,head,call) => 'pub fnc main(): int { const f = '+prefix+' '+head+'; return '+call+'; }';
+  for (const [head,call,expected] of [
+    ['|int x,int y| -> x-y','f(3*7,1+3)',17n],
+    ['|int x,int y| -> x-y','f(1+3,3*7)',-17n],
+    ['|int x| -> x','f(-9223372036854775808)',-(1n<<63n)],
+    ['|int x| -> x+1','f(9223372036854775806)',(1n<<63n)-1n],
+    ['|int x| -> x','f((3+2)*13)',65n],
+    ['|int x| -> x','f(10+11)+f(3*7)',42n]
+  ]) {
+    const angle=source('<int>',head,call), bullet=source('int •',head,call);
+    assert.equal(compile(angle),compile(bullet),call);
+    assert.equal(await guest(angle),expected,angle);
+    assert.equal(await guest(bullet),expected,bullet);
+  }
+  for (const prefix of ['<int>','int •']) {
+    for (const call of ['f(42,9223372036854775807+1)','f(42,(9223372036854775807+1)-1)','f(42,-9223372036854775808-1)']) {
+      const code=compile(source(prefix,'|int x,int y| -> x',call));
+      const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(code));
+      assert.throws(()=>mod.main(),/E_OVERFLOW/,call);
+    }
+    for (const call of ['f(42,true)','f(42,1/0)','f(42,other(1))','f(42,1+true)','f(42)'])
+      assert.throws(()=>compile(source(prefix,'|int x,int y| -> x',call)),/error:/,call);
+  }
+});
+
+
+test('leading scalar body distinguishes binary operators from signed operands', async () => {
+  for (const prefix of ['<int>', 'int •']) {
+    for (const [body, arg, want] of [['x * -3', '13', -39n], ['x * -3', '-13', 39n], ['x + -3', '13', 10n], ['x - -3', '13', 16n], ['x - 3', '13', 10n], ['x * -9223372036854775808', '1', -(1n<<63n)]]) {
+      const source = 'pub fnc main(): int { const f = '+prefix+' |int x| -> '+body+'; return f('+arg+'); }';
+      assert.equal(await guest(source), want, source);
+    }
+    const source = 'pub fnc main(): int { const f = '+prefix+' |int x| -> x * -1; return f(-9223372036854775808); }';
+    const mod = await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compile(source)));
+    assert.throws(()=>mod.main(), /E_OVERFLOW/);
+  }
+});
+
+test('explicitly typed leading scalar closures admit bounded nested direct calls', async () => {
+  const source = (prefix, head, call) => 'pub fnc main():int { const offset = 2; const f = '+prefix+' '+head+'; return '+call+'; }';
+  for (const prefix of ['<int>', 'int •']) {
+    for (const [head,call,want] of [
+      ['|int x| -> x+offset','f(f(38))',42n],
+      ['|int x| -> x+offset','f(f(18))+f(18)',42n],
+      ['|int x| -> x+offset','f(f(10)+f(26))',42n],
+      ['|int x,int y| -> x-y','f(f(50,3),5)',42n],
+      ['|int x| -> x+offset','f(f(f(36)))',42n],
+      ['|int x| -> x+offset',Array(8).fill('f(f(0))').join('+'),32n]
+    ]) {
+      const input=source(prefix,head,call);
+      assert.equal(await guest(input),want,input);
+      assert.equal(await guest(input),want,input);
+    }
+    for (const call of ['f(f(9223372036854775807))','f(f(9223372036854775805))']) {
+      const code=compile(source(prefix,'|int x| -> x+offset',call));
+      const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(code));
+      assert.throws(()=>mod.main(),/E_OVERFLOW/);
+    }
+    for (const [head,call] of [
+      ['|x| -> x+offset','f(f(38))'],
+      ['|int x| -> x+offset','f(f(true))'],
+      ['|int x| -> x+offset','f(f())'],
+      ['|int x| -> x+offset','f(other(40))']
+    ]) assert.throws(()=>compile(source(prefix,head,call)),/error:/);
+    for (const call of ['f('.repeat(17)+'0'+')'.repeat(17),Array(9).fill('f(f(0))').join('+')])
+      assert.throws(()=>compile(source(prefix,'|int x| -> x+offset',call)),{code:'E_UNSUPPORTED'});
+  }
+});
+
+test('scalar closure helper is module-scoped, not constructed per guest entry', async () => {
+  for (const prefix of ['<int>', 'int •']) {
+    const source='pub fnc main():int { const offset = 2; const f = '+prefix+' |int x| -> x+offset; return f(f(19))+f(17+1); }';
+    const code=compile(source);
+    const entry=code.indexOf('export function main(){');
+    assert.equal(entry>0,true);
+    assert.equal(code.indexOf('function _lambda(')<entry,true);
+    assert.equal(code.indexOf('function _checked(')<entry,true);
+    assert.equal(code.slice(entry).includes('function _lambda('),false);
+    assert.equal(code.slice(entry).includes('function _checked('),false);
+    assert.equal(await guest(source),43n);
+    assert.equal(await guest(source),43n);
+  }
+});
 
 test('leading typed direct calls compose checked arithmetic without dropping arguments', async () => {
   const forms = ['<int>', 'int •'];
@@ -455,6 +577,9 @@ test('leading typed direct calls compose checked arithmetic without dropping arg
   for(const prefix of forms){
     for(const [head,terminal,want] of [
       ['|int x| -> x*2','f(10)+f(11)',42n],
+      ['|int x| -> x','(f(f(19))+2)*2',42n],
+      ['|int x| -> x','f(40)- -2',42n],
+      ['|int x| -> x','f(40)+1*2',42n],
       ['|int x,int y| -> x-y','f(3*7,1+3)',17n],
       ['|int x| -> x','f(3)+f(2)*f(13)',29n],
       ['|int x| -> x','f(100)-(f(70)-f(1))',31n],
@@ -470,7 +595,7 @@ test('leading typed direct calls compose checked arithmetic without dropping arg
     for(const [head,terminal] of [
       ['|int x| -> x','f()'],['|int x| -> x','f(true)'],
       ['|int x,int x| -> x','f(1,2)'],['|int x| -> x','f(1)+outside(2)'],
-      ['|int x| -> x','f(f(42))'],['|int x| -> x','f(1)+f']
+      ['|int x| -> x','f(f(true))'],['|int x| -> x','f(1)+f']
     ])assert.throws(()=>compile(source(prefix,head,terminal)),/error:/);
   }
 });

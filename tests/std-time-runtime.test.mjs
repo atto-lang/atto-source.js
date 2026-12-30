@@ -154,3 +154,42 @@ test('compiler refuses std/time imports and the full class module until supporte
   assert.throws(()=>compile('import module time from "std/time"; pub fnc main(): int { return time.seconds(1); }'),/error:/);
   assert.match(compile('pub fnc main(): int { return 42; }'),/export/);
 });
+
+
+test('retired physical callback cannot rearm, consume or cancel a newer registration',async()=>{
+  const h=clockHarness({limit:1});
+  const controller=new AbortController();
+  const p=h.adapter.sleep_ns(100n,{signal:controller.signal});
+  const stale=[...h.queue.values()][0].fn;
+  h.fireAt(20n);
+  const active=[...h.queue.entries()][0];
+  h.setAt(100n);
+  stale();stale();
+  assert.deepEqual([...h.queue.entries()],[active]);
+  assert.equal(h.adapter.pending,1);
+  controller.abort();
+  await assert.rejects(p,/TimerCancelled/);
+  assert.equal(h.queue.size,0);
+  assert.equal(h.adapter.pending,0);
+  active[1].fn();
+  assert.equal(h.queue.size,0);
+});
+
+test('throwing cancel callback cannot strand logical quota or promise',async()=>{
+  let callback;
+  const adapter=new StdTimeRuntime({
+    now_ns:()=>0n,schedule:fn=>{callback=fn;return 1;},
+    cancel:()=>{throw Error('cancel failed');},limit:1
+  });
+  const c=new AbortController();
+  const p=adapter.sleep_ns(100n,{signal:c.signal});
+  c.abort();
+  await assert.rejects(p,/TimerCancelled/);
+  callback();
+  assert.equal(adapter.pending,0);
+  const d=new AbortController();
+  const next=adapter.sleep_ns(100n,{signal:d.signal});
+  d.abort();
+  await assert.rejects(next,/TimerCancelled/);
+  assert.equal(adapter.pending,0);
+});

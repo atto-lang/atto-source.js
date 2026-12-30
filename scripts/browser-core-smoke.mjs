@@ -34,22 +34,31 @@ const chrome=spawn(process.env.CHROME_BIN||'google-chrome',[
   '--headless=new','--no-sandbox','--disable-dev-shm-usage','--no-first-run',
   '--disable-background-networking','--remote-debugging-port=0',
   '--user-data-dir='+profile,'about:blank'
-],{stdio:'ignore'});
-let exited=false,launchError=null,socket;
+],{stdio:['ignore','ignore','pipe']});
+let exited=false,launchError=null,exitStatus=null,socket;
+let stderrTail='';
+chrome.stderr.setEncoding('utf8');
+chrome.stderr.on('data',chunk=>{stderrTail=(stderrTail+chunk).slice(-16000);});
 chrome.once('error',e=>{launchError=e;exited=true;});
-chrome.once('exit',()=>{exited=true;});
+chrome.once('exit',(code,signal)=>{exitStatus={code,signal};exited=true;});
+const startupError=message=>new Error(message+'; launch='+String(launchError)+'; exit='+JSON.stringify(exitStatus)+'; stderr tail='+stderrTail);
 try {
   let port;
-  for(let tries=0;tries<90;tries++){
-    if(exited)throw new Error('browser process unavailable: '+launchError);
+  // Match the existing Worker smoke startup allowance. The guest result
+  // deadline and required PASS markers remain unchanged.
+  const startupDeadline=performance.now()+60000;
+  while(performance.now()<startupDeadline){
+    if(exited)throw startupError('browser process unavailable');
     try {
       const data=await readFile(join(profile,'DevToolsActivePort'),'utf8');
-      port=Number(data.split('\n')[0]);
-      if(Number.isInteger(port)&&port>0)break;
-    }catch{}
+      const candidate=Number(data.split('\n')[0]);
+      if(Number.isInteger(candidate)&&candidate>=1&&candidate<=65535){port=candidate;break;}
+    }catch(error){
+      if(error?.code!=='ENOENT')throw error;
+    }
     await sleep(100);
   }
-  if(!port)throw new Error('browser startup timed out');
+  if(!port)throw startupError('browser startup timed out after 60 seconds');
   const tabs=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();
   const tab=tabs.find(t=>t.type==='page');
   if(!tab?.webSocketDebuggerUrl)throw new Error('no Chrome debugging page');
@@ -72,7 +81,10 @@ try {
     socket.send(JSON.stringify({id,method,params}));
   });
   await send('Page.enable');await send('Runtime.enable');
-  await send('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/tests/core-browser-smoke.html'});
+  const linked=process.argv[2]==='linked';
+  if(process.argv.length>3||(process.argv[2]&&!linked))throw Error('usage: browser-core-smoke [linked]');
+  const fixture=linked?'tests/core-linked-browser-smoke.html':'tests/core-browser-smoke.html';
+  await send('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/'+fixture});
   let result='';
   for(let i=0;i<120;i++){
     await sleep(100);
@@ -83,7 +95,8 @@ try {
     if(result.startsWith('PASS_')||result.startsWith('FAIL_'))break;
   }
   console.log('Freestanding core real browser ESM: '+(result||'<no result>'));
-  if(result!=='PASS_BROWSER_FREESTANDING_CORE')throw Error('browser core test failed');
+  const expected=linked?'PASS_BROWSER_CORE_LINKED':'PASS_BROWSER_FREESTANDING_CORE';
+  if(result!==expected)throw Error('browser core test failed: '+result);
 } finally {
   socket?.close();
   chrome.kill('SIGTERM');

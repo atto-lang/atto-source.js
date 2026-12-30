@@ -1,0 +1,20 @@
+name: Actor i64 generated worker boundaries
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/actor-state-i64-boundary-execution.test.mjs'
+      - 'tests/fixtures/actor-attached-state-v1/**'
+      - '.github/workflows/actor-i64-boundary.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: node --test tests/actor-state-i64-boundary-execution.test.mjs

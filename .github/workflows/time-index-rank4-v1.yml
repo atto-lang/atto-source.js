@@ -1,0 +1,16 @@
+name: Actual bounded temporal rank4 guest
+on:
+  pull_request:
+    paths: ['tests/fixtures/time-index-rank4-v1/**','tests/time-index-rank4-v1.test.mjs','.github/workflows/time-index-rank4-v1.yml','src/**','tests/ordinary-scalar-loop.test.mjs']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: node --test tests/time-index-rank4-v1.test.mjs tests/ordinary-scalar-loop.test.mjs

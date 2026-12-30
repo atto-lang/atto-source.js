@@ -1,0 +1,300 @@
+import {fncNames} from './fnc-names.mjs';
+// Specialize nonescaping, fixed scalar callables before ordinary checked resolution.
+// Only immutable scalar captures and read-only scalar or fieldless receivers qualify.
+// Plans store stages in evaluation order. Bound both composition and expansion.
+export function specializeLocalCalls(program,fail,remaining,reserved){
+  const roots=new Map(),classes=new Map(),occupied=new Set(program.modules);
+  for(const f of program.functions)if(f.module===null){
+    if(!roots.has(f.name))roots.set(f.name,[]);
+    roots.get(f.name).push(f);
+  }
+  for(const c of program.classes)classes.set(c.name,c);
+  for(const c of [...program.classes,...program.generators])occupied.add(c.name);
+  const operation=e=>e?.kind==='call'&&['partial','curry','compose','and_then'].includes(e.name);
+  const scalar=f=>f.kind==='fnc'&&f.genericParameter===undefined&&
+    f.throws===undefined&&f.paramTypes===undefined&&f.returnType===undefined;
+  const scalarType=t=>t==='int'||t==='bool'||t==='float';
+  const signature=f=>({inputs:f.paramTypes??f.params.map(()=>'int'),output:f.returnType??'int'});
+  const reject=reason=>fail('E_STATIC_CALLABLE: '+reason);
+  const variable=name=>({kind:'variable',name});
+  const arg=expr=>({name:null,expr});
+  let budget=30000;
+  for(const owner of program.functions){
+    const first=owner.body;
+    // Only static signature descriptors use the string return ABI here.
+    const descriptor=owner.returnType==='string';
+    if(descriptor&&(owner.kind!=='fnc'||owner.module!==null||owner.params.length||
+       owner.throws!==undefined||owner.genericParameter!==undefined))reject('expected a closed metadata function');
+    if(owner.module!==null)continue;
+    // Standard declarations in the fixed-int prelude. A nominal Fnc wins.
+    const library=!occupied.has('Fnc')&&!roots.has('Fnc')&&!owner.params.includes('Fnc');
+    const exports=new Set(fncNames);
+    const builtin=e=>library&&e?.kind==='call'&&e.qualifier==='Fnc'&&
+      !e.virtualPath&&exports.has(e.name);
+    let start=first;
+    while(start?.kind==='local'){
+      const op=start.init;
+      if(builtin(op)||['newClass','planArity','functionRef','methodRef','transform','invokePlan'].includes(op.kind)||
+        (operation(op)&&roots.has(op.qualifier)&&!occupied.has(op.qualifier)&&
+          !owner.params.includes(op.qualifier)))break;
+      start=start.body;
+    }
+    if(descriptor){
+      let tail=first;
+      while(tail?.kind==='local')tail=tail.body;
+      if(!tail?.virtualPath||tail.name!=='signature'||tail.args.length)
+        reject('expected a terminal ::signature!');
+    }
+    if(!descriptor&&(!start||!builtin(start)&&!['local','invokePlan','planArity'].includes(start.kind)))continue;
+    if(!descriptor&&!scalar(owner))reject('requires a unique fixed int signature');
+    const values=new Set(owner.params),used=new Set(owner.params),plans=new Map(),instances=new Map();
+    const aliases=new Map();
+    function libraryRef(e){
+      if(e.kind==='methodRef'&&e.receiver.kind==='variable'&&e.receiver.name==='Fnc'&&
+         library&&!used.has('Fnc')&&exports.has(e.name))return e.name;
+      if(e.kind==='functionRef')e=e.target;
+      if(e.kind==='variable')return aliases.get(e.name);
+    }
+    // A binary composition declaration can itself be specialized. Keep its
+    // operand plan at the binding site to prevent a later name capture.
+    function adapter(e){
+      const op=e.kind==='transform'?libraryRef(e.target):
+        e.kind==='call'&&e.virtualPath?aliases.get(e.qualifier):null;
+      if(!['compose','and_then'].includes(op))return;
+      if(e.name==='curry'){
+        if(e.args.length&&(e.args.length!==2||e.args.some(a=>a.name!==null||a.expr.kind!=='partialHole')))
+          reject('expected two curry slots');
+        remaining-=e.args.length;
+        return {op,curry:true};
+      }
+      if(e.name!=='partial')return;
+      const index=e.args.findIndex(a=>a.expr.kind==='partialHole');
+      if(e.args.length!==2||index<0||e.args.some(a=>a.name!==null))reject('expected two slots');
+      const fixed=target(e.args[1-index].expr);
+      if(fixed.arity!==1||fixed.curry)reject('expected unary operand');
+      remaining--;
+      return {op,index,fixed};
+    }
+    function normalize(e){
+      if(e.kind!=='call')return e;
+      const name=builtin(e)&&!used.has('Fnc')?e.name:
+        e.qualifier===null?aliases.get(e.name):undefined;
+      if(!name)return e;
+      if(!e.args.length||e.args.some(a=>a.name!==null))reject('expected positional Fnc operands');
+      const [first,...args]=e.args;
+      if(typeof name==='object'){
+        if(e.args.length!==1)reject('expected one callable');
+        if(name.curry){
+          const fixed=target(first.expr);
+          if(fixed.arity!==1||fixed.curry)reject('expected unary operand');
+          return {kind:'libraryStage',alias:{op:name.op,index:1,fixed}};
+        }
+        const fixed={kind:'boundPlan',plan:name.fixed};
+        return {kind:'transform',name:name.op,target:name.index?fixed:first.expr,
+          args:[arg(name.index?first.expr:fixed)]};
+      }
+      if(name==='arity'){
+        if(args.length)reject('arity requires one callable');
+        return {kind:'planArity',target:first.expr};
+      }
+      if(name==='apply'){
+        const product=args[0]?.expr;
+        if(e.applyProduct||args.length!==1||product?.kind!=='libraryProduct')
+          reject('apply requires a callable and one immediate Tuple or Record');
+        let fields=product.args;
+        if(product.applyProduct==='record'){
+          const family=roots.get(first.expr.name);
+          if(family?.length!==1||used.has(first.expr.name))reject('expected declared record target');
+          const params=family[0].params;
+          const map=new Map(fields.map(a=>[a.name,a.expr]));
+          // Reordering is safe only for inert literals.
+          if(map.size!==fields.length||map.size!==params.length||
+             params.some(k=>!scalarType(map.get(k)?.kind)))reject('expected exact literal record fields');
+          fields=params.map(k=>arg(map.get(k)));
+        }
+        return {kind:'libraryInvoke',target:first.expr,args:fields};
+      }
+      if(name==='call')return {kind:'libraryInvoke',target:first.expr,args};
+      return {kind:'transform',name,target:first.expr,args};
+    }
+    function binding(n){
+      const receiver=n.localType==='receiver'&&n.init.kind==='newClass';
+      if((!receiver&&(!n.constPairAlias||n.localType!=='inferredInt'))||used.has(n.name)||
+         roots.has(n.name)||occupied.has(n.name)||reserved(n.name)||n.name==='_')
+        reject('requires fresh const bindings');
+      used.add(n.name);
+    }
+    function inert(a,expected){
+      if(a.name!==null||!(scalarType(a.expr.kind)||
+        (a.expr.kind==='variable'&&values.has(a.expr.name))))
+        reject('only positional scalar literals and immutable scalar values can be fused');
+      const actual=a.expr.kind==='variable'?'int':a.expr.kind;
+      if(actual!==expected)reject('bound value has the wrong scalar type');
+      return a;
+    }
+    function instance(e){
+      const obj=e.kind==='variable'?instances.get(e.name):e;
+      if(obj?.kind!=='newClass'||!classes.has(obj.name))reject('requires a known class');
+      // Metadata may erase the constructor. Accept only total, inert inputs.
+      if(classes.get(obj.name).finalInt){
+        const [a]=obj.args;
+        if(obj.args.length!==1||a.name!==null||a.expr.kind!=='int'||
+           BigInt(a.expr.value)<-(1n<<63n)||BigInt(a.expr.value)>=(1n<<63n))
+          reject('expected one positional integer literal');
+      }else if(obj.args.length)reject('requires a fieldless class with an empty constructor');
+      return obj;
+    }
+    function method(e){
+      const receiver=instance(e.receiver);
+      const family=classes.get(receiver.name).methods.filter(m=>m.name===e.name);
+      const m=family[0];
+      if(family.length!==1||!m.pub||!scalarType(m.returnType)||!m.paramTypes.every(scalarType))
+        reject('requires a unique public scalar method');
+      return {...signature(m),arity:m.params.length,stages:[{kind:'methodCall',receiver,name:e.name}]};
+    }
+    function fill(stage,positions){
+      let index=0;
+      const slots=stage.slots?stage.slots.map(x=>x??positions[index++]):positions;
+      return {...stage,slots};
+    }
+    function target(e,d=0){
+      if(d>64)reject('chain limit');
+      if(e.kind==='boundPlan')return e.plan;
+      if(e.kind==='functionRef')return target(e.target,d+1);
+      if(e.kind==='methodRef')return method(e);
+      if(e.kind==='variable'){
+        if(plans.has(e.name))return plans.get(e.name);
+        const family=roots.get(e.name);
+        if(used.has(e.name)||occupied.has(e.name)||!family)
+          reject('requires unshadowed unary integer functions or bound methods');
+        const fn=family[0];
+        if(family.length!==1||fn.kind!=='fnc'||fn.genericParameter!==undefined||fn.throws!==undefined||
+           !signature(fn).inputs.every(scalarType)||!scalarType(signature(fn).output))
+          reject('requires a unique fixed scalar signature');
+        return {...signature(fn),arity:family[0].params.length,stages:[{kind:'call',name:e.name,qualifier:null}]};
+      }
+      if(e.kind!=='transform'&&!operation(e))reject('expected a callable transformation');
+      if(e.emptyParens)fail('E_INVOKE_ZERO: empty virtual call requires !');
+      const left=target(e.kind==='transform'?e.target:variable(e.qualifier),d+1);
+      if(e.name==='compose'||e.name==='and_then'){
+        if(e.args.length!==1||e.args[0].name!==null)
+          reject('composition requires exactly one function operand');
+        const right=target(e.args[0].expr,d+1);
+        if(left.arity!==1||right.arity!==1||left.curry||right.curry)
+          reject('requires unshadowed unary integer functions or bound methods');
+        if(left.stages.length+right.stages.length>64)reject('chain limit');
+        const [first,second]=e.name==='compose'?[right,left]:[left,right];
+        if(first.output!==second.inputs[0])reject('incompatible composition types');
+        return {arity:1,inputs:first.inputs,output:second.output,
+          stages:first.stages.concat(second.stages)};
+      }
+      const n=left.arity;
+      if(n<2||n>32||left.curry||left.stages.length!==1)
+        reject('requires a fixed target with 2..32 parameters');
+      const holes=e.args.filter(a=>a.expr.kind==='partialHole').length;
+      if(e.name==='partial'){
+        if(e.args.length!==n||!holes||holes===n)
+          reject('partial requires one slot per parameter, at least one $ and one bound value');
+        const slots=e.args.map((a,i)=>a.expr.kind==='partialHole'?null:inert(a,left.inputs[i]));
+        remaining-=holes;
+        return {arity:holes,inputs:left.inputs.filter((_,i)=>slots[i]===null),output:left.output,stages:[fill(left.stages[0],slots)]};
+      }
+      if(e.args.length&&(holes!==n||e.args.length!==n))
+        reject('curry expects one $ per parameter or no slots. Use partial to bind values');
+      remaining-=holes;
+      return {...left,curry:[]};
+    }
+    function advance(prior,args){
+      if(!prior?.curry||prior.arity<=1||args.length!==1)reject('expected one curry argument');
+      const prefix=[...prior.curry,inert(args[0],prior.inputs[0])];
+      const inputs=prior.inputs.slice(1);
+      if(prior.arity===2)return {arity:1,inputs,output:prior.output,stages:[fill(prior.stages[0],[...prefix,null])]};
+      return {...prior,inputs,arity:prior.arity-1,curry:prefix};
+    }
+    function execution(e){
+      if(e.kind==='libraryInvoke')return target(e.target);
+      if(e.kind==='invokePlan'){
+        const base=e.target;
+        if(base.kind==='transform'||operation(base)&&!instances.has(base.qualifier))
+          return target(base);
+        return advance(execution(base),base.args);
+      }
+      if(e.kind!=='call')return null;
+      if(e.qualifier===null)return plans.get(e.name);
+      if(instances.has(e.qualifier))return method({receiver:variable(e.qualifier),name:e.name});
+      if(e.name==='call')return plans.get(e.qualifier);
+      return null;
+    }
+    const locals=[];
+    let node=first;
+    while(node?.kind==='local'){
+      const init=normalize(node.init);
+      const alias=libraryRef(init)??adapter(init)??(init.kind==='libraryStage'?init.alias:null);
+      binding(node);
+      if(alias)aliases.set(node.name,alias);
+      else if(init.kind==='newClass')instances.set(node.name,instance(init));
+      else{
+        const prior=execution(init);
+        if(prior?.curry)plans.set(node.name,advance(prior,init.args));
+        else if(init.kind==='functionRef'||init.kind==='methodRef'||init.kind==='transform'||
+          (operation(init)&&!instances.has(init.qualifier))||
+          (init.kind==='variable'&&(plans.has(init.name)||roots.has(init.name))))
+          plans.set(node.name,target(init));
+        else{
+          // Keep scalar temporaries in source order, including unused traps.
+          locals.push({...node,init:expand(init)});
+          values.add(node.name);
+        }
+      }
+      node=node.body;
+    }
+    function expand(e,depth=0){
+      if(depth>128||--budget<0)reject('composition expansion limit');
+      e=normalize(e);
+      if(e.kind==='binary'&&['+','-','*'].includes(e.op))
+        return {...e,left:expand(e.left,depth+1),right:expand(e.right,depth+1)};
+      if(e.kind==='neg'||e.kind==='scalarCopy')return {...e,inner:expand(e.inner,depth+1)};
+      if(scalarType(e.kind)||(e.kind==='variable'&&values.has(e.name)))return e;
+      if(descriptor&&e.virtualPath&&e.name==='signature'&&!e.args.length){
+        const plan=target(variable(e.qualifier));
+        const inputs=plan.inputs.map(t=>'value '+t);
+        const shape=plan.curry?
+          inputs.reduceRight((tail,t)=>'fnc('+t+')->'+tail,plan.output):
+          'fnc('+inputs.join(',')+')->'+plan.output;
+        return {kind:'string',value:shape+';effects=undeclared'};
+      }
+      if(e.kind==='planArity'){
+        const declaration=libraryRef(e.target);
+        if(['compose','and_then'].includes(declaration))return {kind:'int',value:'2'};
+      }
+      if(e.kind==='planArity'||(e.virtualPath&&e.name==='arity'&&plans.has(e.qualifier)&&!e.args.length)){
+        const p=e.kind==='planArity'?target(e.target):plans.get(e.qualifier);
+        return {kind:'int',value:String(p.curry?1:p.arity)};
+      }
+      const plan=execution(e);
+      if(!plan){
+        if((e.kind==='call'&&e.qualifier===null&&roots.has(e.name)&&!used.has(e.name))||
+           (e.kind==='methodCall'&&e.receiver.kind==='newClass'))
+          return {...e,args:e.args.map(a=>({...a,expr:expand(a.expr,depth+1)}))};
+        reject('expected a supported direct invocation');
+      }
+      if(e.args.length!==plan.arity||plan.curry||e.args.some(a=>a.name!==null))
+        reject('wrong positional argument count');
+      const stages=plan.stages;
+      if((budget-=stages.length)<0)reject('composition expansion limit');
+      let args=e.args.map(a=>arg(expand(a.expr,depth+stages.length)));
+      let value;
+      for(const {slots,...stage} of stages){
+        let i=0;
+        value={...stage,args:slots?slots.map(slot=>slot??args[i++]):args};
+        args=[arg(value)];
+      }
+      return value;
+    }
+    if(descriptor&&locals.length)reject('cannot discard scalar evaluation for metadata');
+    let result=expand(node);
+    for(let i=locals.length-1;i>=0;i--)result={...locals[i],body:result};
+    owner.body=result;
+  }
+  if(remaining!==0)fail('E_PARTIAL_SLOT: unresolved $ outside a supported local specialization');
+}

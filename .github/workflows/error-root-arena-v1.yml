@@ -1,0 +1,43 @@
+name: Error root arena reference (exact head)
+on:
+  pull_request:
+    paths:
+      - 'runtime/error-root-arena-v1.mjs'
+      - 'tests/error-root-arena-v1.mjs'
+      - 'tests/error-root-scope-exit-v1.mjs'
+      - 'tests/error-root-owned-message-v1.mjs'
+      - 'tests/error-exit-plan-replay-v1.mjs'
+      - '.github/workflows/error-root-arena-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git hash-object runtime/error-root-arena-v1.mjs)" = 8350a86303855450cf19bee7824c0a240bb40d58
+          test "$(git hash-object tests/error-root-arena-v1.mjs)" = 42f52e818ca361a7ad0eea594043636f59dc0a18
+          node tests/error-root-arena-v1.mjs | tee "$RUNNER_TEMP/error-arena.log"
+          grep -Fx '{"checks":785764,"operations":148304,"rejections":108095,"histories":4096,"reuseCycles":10000}' "$RUNNER_TEMP/error-arena.log"
+          test "$(git hash-object tests/error-root-scope-exit-v1.mjs)" = 140fdd986cb7eb0d6c9f06c5f54d357d4e672097
+          node tests/error-root-scope-exit-v1.mjs | tee "$RUNNER_TEMP/error-exit.log"
+          grep -Fx '{"cases":2072,"checks":45345,"accepted":180,"rejected":1892}' "$RUNNER_TEMP/error-exit.log"
+          test "$(git hash-object tests/error-root-owned-message-v1.mjs)" = 0fc81669ad7980c8a8216deb3ceaef27be555338
+          node tests/error-root-owned-message-v1.mjs | tee "$RUNNER_TEMP/error-owned.log"
+          grep -Fx '{"checks":130015,"cycles":10000,"invalid":60014}' "$RUNNER_TEMP/error-owned.log"
+          test "$(git hash-object tests/error-exit-plan-replay-v1.mjs)" = 990d66e1f41702bd264f5ff8f82e59c5bd44035f
+          node tests/error-exit-plan-replay-v1.mjs | tee "$RUNNER_TEMP/error-exit-replay.log"
+          grep -Fx '{"histories":509,"exits":2545,"accepted":1677,"rejected":868,"checks":25430}' "$RUNNER_TEMP/error-exit-replay.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

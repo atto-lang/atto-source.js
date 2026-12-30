@@ -1,0 +1,23 @@
+name: CBC tree accounting host reference (JS)
+on:
+  pull_request:
+    paths: ['verification/cbc-tree-parity-v1.mjs', '.github/workflows/cbc-tree-parity-v1.yml']
+permissions:
+  contents: read
+jobs:
+  host-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact-head host oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node verification/cbc-tree-parity-v1.mjs
+          node --jitless verification/cbc-tree-parity-v1.mjs

@@ -1,0 +1,25 @@
+name: Stdin lease cancellation interleavings
+on:
+  pull_request:
+    paths:
+      - 'tests/stdin-lease-interleavings.mjs'
+      - '.github/workflows/stdin-lease-interleavings.yml'
+      - 'src/stdin-lease-host.mjs'
+permissions:
+  contents: read
+jobs:
+  interleavings:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head lease interleavings
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node --input-type=module -e 'import {verify} from "./tests/stdin-lease-interleavings.mjs"; import {StdinLeaseHost} from "./src/stdin-lease-host.mjs"; console.log("PASS", await verify(StdinLeaseHost), "interleavings");'

@@ -1,0 +1,40 @@
+name: Supervisor observation JS host reference
+on:
+  pull_request:
+    paths:
+      - 'verification/supervisor-observation/**'
+      - '.github/workflows/supervisor-observation-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify exact head and run both independent references
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/supervisor-observation/staging-claim.mjs)" = c9f045570358a38d53bcc25f122bfdb34e65bacd
+          node --version
+          node verification/supervisor-observation/reference.mjs
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          node verification/supervisor-observation/staging-claim.mjs | tee "$work/staging"
+          grep -Fxq 'PASS COHORT_STAGING_TRACES histories=32768 transitions=163840 accepted=23417 denied=140423' "$work/staging"
+          grep -Fxq 'PASS EXACT_EPISODE_BOUNDARY invalid=6 valid=3' "$work/staging"
+          grep -Fxq 'PASS OWNED_PUBLICATION_TRACES histories=32768 transitions=163840 accepted=53208 denied=110632' "$work/staging"
+          grep -Fxq 'PASS SHARED_CLAIM_PUBLICATION orderings=2 denied_transitions=5' "$work/staging"
+          grep -Fxq 'PASS UNIQUE_RESERVATION histories=256 competitors=2048 winners=256 losers=1792 wrong_episode=256 replay_denials=640' "$work/staging"
+          grep -Fxq 'PASS CLEANUP_FENCE publish_cleanup_orderings=256 issue_cleanup_orderings=256 forced_orderings=256' "$work/staging"
+          grep -Fxq 'PASS RELEASE_RECEIPT reconciliation_orderings=256 foreign_receipts=256 unconfirmed_rejections=256 published_rejections=256' "$work/staging"
+          grep -Fxq 'PASS RESERVATION_ROSTER rounds=256 caller_roster_denials=256 raw_commit_denials=256 foreign_claim_denials=256' "$work/staging"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

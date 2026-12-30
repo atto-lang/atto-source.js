@@ -1,0 +1,12 @@
+import test from 'node:test';
+import {compileProgramV2,compileToProgramIRV2,compileProgramIRV2} from '../src/program-v2.mjs';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+const dir=new URL('./fixtures/time-index-strided-storage-v1/',import.meta.url);
+const parts=['kernels.atto','main-suffix.atto','vectors.json'].map(p=>readFileSync(new URL(p,dir)));
+const pins=["897392d6e2d98c78edea6d42a770c8436478c5da","08a5dc18387cd5a19ad8df1add6842c02c832846","8819e4babb39ca0cb81fa9ac0a6f675c84cf9347"];
+for(let i=0;i<3;i++)assert.equal(createHash('sha1').update('blob '+parts[i].length+'\0').update(parts[i]).digest('hex'),pins[i]);
+const oracle=(fn,args)=>{const [n,a,b,c]=args.map(BigInt);let v=null;if(fn==="align_storage_bytes"){if(n>=0n&&a>0n&&a<=1n<<62n&&(a&(a-1n))===0n){const x=((n+a-1n)/a)*a;if(x<=b)v=x;}}else if(fn==="strided_storage_bytes"){if(n>=0n&&a>0n&&n*a<=b)v=n*a;}else if(fn==="strided_storage_offset"){if(n>=0n&&a>0n&&a<=n&&b>0n&&n*b<=c)v=(a-1n)*b;}else throw Error(fn);return v===null?null:String(v);};
+const rows=JSON.parse(parts[2]);assert.equal(rows.length,44);for(const r of rows)assert.equal(oracle(r.fn,r.args),r.expected);assert.equal((parts[1].toString().match(/then return [0-9]+;/g)||[]).length,44);
+test('compiled aligned and strided storage and independent differential',async()=>{const src=Buffer.concat(parts.slice(0,2)).toString('utf8'),code=compileProgramIRV2(compileToProgramIRV2(src));assert.equal(code,compileProgramV2(src));const m=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));assert.equal(m.main(),100n);let count=0;function check(fn,args){const expected=oracle(fn,args),v=m['time_'+fn](...args);assert.equal(v.kind,expected===null?'None':'Some');assert.equal(v.value,expected===null?null:BigInt(expected));count++;}for(let n=-1n;n<=24n;n++)for(let a=-1n;a<=16n;a++)for(const b of [-1n,0n,1n,7n,8n,15n,16n,31n,64n,128n,256n]){check('align_storage_bytes',[n,a,b]);check('strided_storage_bytes',[n,a,b]);for(const i of [0n,1n,n,n+1n])check('strided_storage_offset',[n,i,a,b]);}for(const r of rows)check(r.fn,r.args.map(BigInt));console.log('ATTO_STRIDED_STORAGE_GUEST_PASS cases=44 backend=js differential='+count);});

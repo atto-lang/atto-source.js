@@ -1,0 +1,15 @@
+pub susp fnc main(): int {
+  val Channel<int> old_jobs = Channel.new<int>(1);
+  val Channel<int> new_jobs = Channel.new<int>(1);
+  val SelectPlan<int> jobs = SelectPlan.new<int>();
+  jobs.put(7, old_jobs);
+  const Future<Selection<int>> pinned = select from jobs;
+  const Future<Selection<int>> following = select live from jobs;
+  jobs.remove(7);
+  jobs.put(7, new_jobs);
+  writech new_jobs, 43;
+  writech old_jobs, 10;
+  const Selection<int> current = await following;
+  const Selection<int> original = await pinned;
+  return current.value - original.value + current.key + current.version - original.version;
+}

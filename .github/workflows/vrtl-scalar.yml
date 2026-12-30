@@ -1,0 +1,31 @@
+name: Exact Atto virtual scalar policy ESM guests
+on:
+  pull_request:
+    paths:
+      - 'tests/vrtl-scalar/**'
+      - 'tests/vrtl-scalar.test.mjs'
+      - '.github/workflows/vrtl-scalar.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and source blobs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/vrtl-scalar/restart.atto)" = "78c5a8202cbd360bbd18959bf86bcc47a47097f3"
+          test "$(git hash-object tests/vrtl-scalar/clock.atto)" = "283459214b3d0dfcf4ebfed7972693de96736bd5"
+          test "$(git hash-object tests/vrtl-scalar/dsp.atto)" = "b1f809623e4528d4ae74c43dcd365b2e8ccac244"
+          test "$(git hash-object tests/vrtl-scalar/compute.atto)" = "41d2d2996afd7da02b57ddccb6c80ab5baf4b462"
+          node --version
+      - name: Execute generated ESM against independent oracles
+        run: node --test tests/vrtl-scalar.test.mjs

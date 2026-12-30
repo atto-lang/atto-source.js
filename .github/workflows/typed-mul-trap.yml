@@ -1,0 +1,40 @@
+name: JavaScript typed multiplication trap recovery (exact-head generated ESM)
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/typed-mul-trap.mjs'
+      - '.github/workflows/typed-mul-trap.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Verify exact source and execute typed multiplication recovery
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/typed-mul-trap.mjs)" = ef3feb6d61414fe7eb7f1fb446418cf674d44ddc
+          node tests/typed-mul-trap.mjs | tee "$RUNNER_TEMP/typed-mul.log"
+          node --jitless tests/typed-mul-trap.mjs | tee "$RUNNER_TEMP/typed-mul-jitless.log"
+          grep -Fx 'JS_TYPED_MUL_TRAP_PASS calls=845 values=99 overflows=70 foreign=5 terminal=1 reuse=1' "$RUNNER_TEMP/typed-mul.log"
+          grep -Fx 'JS_CHECKED_SEQUENCE_TRAP_PASS calls=6591 triples=2197' "$RUNNER_TEMP/typed-mul.log"
+          cmp "$RUNNER_TEMP/typed-mul.log" "$RUNNER_TEMP/typed-mul-jitless.log"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

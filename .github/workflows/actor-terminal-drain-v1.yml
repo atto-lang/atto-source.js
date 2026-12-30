@@ -1,0 +1,29 @@
+name: Actor terminal drain reference gate
+on:
+  pull_request:
+    paths:
+      - 'src/actor-terminal-drain.mjs'
+      - 'tests/actor-terminal-drain.test.mjs'
+      - '.github/workflows/actor-terminal-drain-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  terminal-drain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head reducer and fixed-point oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/actor-terminal-drain.mjs)" = ce1b68ee19786d57e1d8bd26590468f182811ce3
+          test "$(git hash-object tests/actor-terminal-drain.test.mjs)" = de10676d651802d6394a9afe9fd84d43c045c256
+          node tests/actor-terminal-drain.test.mjs | tee "$RUNNER_TEMP/drain.txt"
+          grep -Fxq 'PASS JS_TERMINAL_DRAIN histories=279936 transitions=1959552 checks=7838208 reachable=7 edges=42' "$RUNNER_TEMP/drain.txt"

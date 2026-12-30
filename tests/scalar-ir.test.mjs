@@ -120,9 +120,9 @@ test('IR object format excludes accessors, symbols and prototype trickery', () =
   }});
   assert.throws(() => compileIR({
     ...ir, functions:[{...ir.functions[0], body:accessorKind}, ir.functions[1]]
-  }), /missing or accessor kind/);
+  }), /accessor or missing field kind/);
   assert.equal(accessed, false);
-  assert.throws(() => compileIR({...ir, [Symbol.for('evil')]: 'payload'}), /unexpected or missing field/);
+  assert.throws(() => compileIR({...ir, [Symbol.for('evil')]: 'payload'}), /missing\/extra fields/);
   assert.throws(() => compileIR(Object.assign(Object.create({foreign:true}),ir)), /non-plain object/);
 });
 
@@ -132,7 +132,7 @@ test('IR enforces bounded depth and forbids non-terminating recursive objects', 
   expr.inner = expr;
   assert.throws(
     () => compileIR({...ir, functions:[{...ir.functions[0], body:expr},ir.functions[1]]}),
-    /expression limit exceeded/
+    /cyclic IR data/
   );
 });
 

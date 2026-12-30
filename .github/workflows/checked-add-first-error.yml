@@ -1,0 +1,38 @@
+name: Checked add grouping and first-error order
+on:
+  pull_request:
+    paths: ['src/**', 'tests/checked-add-order-*.mjs', 'formal/CheckedI64FirstErrorOrder.smt2', '.github/workflows/checked-add-first-error.yml']
+  push:
+    branches: [main]
+    paths: ['src/**', 'tests/checked-add-order-*.mjs', 'formal/CheckedI64FirstErrorOrder.smt2', '.github/workflows/checked-add-first-error.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest-and-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source, emitted ESM, reference, and proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/checked-add-order-oracle.mjs)" = 80e13240c2aa83fac893a9437dfd4c9daa2c04b7
+          test "$(git hash-object tests/checked-add-order-reference.test.mjs)" = 8f28a451c1b54b3d52c88fc6fba4bf3b02937ec8
+          test "$(git hash-object tests/checked-add-order-guest.test.mjs)" = c171e7cd69da9c461a65e9e87061e59ee6c227cc
+          test "$(git hash-object formal/CheckedI64FirstErrorOrder.smt2)" = 6ac7f633284dfdae1ef2ad24cdd7a7c64485d835
+          node --version
+          node --test tests/checked-add-order-reference.test.mjs tests/checked-add-order-guest.test.mjs | tee "$RUNNER_TEMP/add-order.log"
+          grep -F 'JS_CHECKED_ADD_ORDER_GUEST_PASS grouping=1458 error_precedence=1458' "$RUNNER_TEMP/add-order.log"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          timeout 60s z3 formal/CheckedI64FirstErrorOrder.smt2 > "$RUNNER_TEMP/add-order-proof"
+          printf '%s\n' unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/add-order-proof"
+          test -z "$(git status --porcelain --untracked-files=all)"

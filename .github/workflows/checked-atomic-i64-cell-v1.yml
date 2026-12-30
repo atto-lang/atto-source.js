@@ -1,0 +1,19 @@
+name: Checked i64 atomic cell (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/checked-atomic-i64-cell-v1.mjs'
+      - 'tests/checked-atomic-i64-cell-v1.test.mjs'
+      - '.github/workflows/checked-atomic-i64-cell-v1.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node --test tests/checked-atomic-i64-cell-v1.test.mjs
+      - run: node --jitless --test tests/checked-atomic-i64-cell-v1.test.mjs
