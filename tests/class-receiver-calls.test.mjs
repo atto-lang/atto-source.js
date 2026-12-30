@@ -256,6 +256,22 @@ test('local interface and trait obligations erase only after exact public slot v
     assert.throws(()=>compileProgramV2(source),new RegExp(diagnostic));
 });
 
+test('prefixed private helper reads the final field of the correct instance',async()=>{
+  const source=`pub define class Counter as
+    final int value;
+    constructor(int n){self.value=n;}
+    mtd int <- plus(int n){return self.value+n;}
+    pub read(int n):int{return self.plus(n);}
+  end`;
+  const {Counter}=await load(source);
+  const a=new Counter(40n),b=new Counter(5n);
+  assert.equal(a.read(2n),42n);
+  assert.equal(b.read(2n),7n);
+  assert.equal(a.plus,undefined);
+  assert.throws(()=>a.read(2),TypeError);
+  assert.throws(()=>a.read.call({},2n),TypeError);
+  assert.throws(()=>compileProgramV2(source.replace('self.plus(n)','self.value(n)')));
+});
 test('bound public methods preserve private self dispatch and constructor state',async()=>{
   const program=call=>'fnc bump(int x):int{return x+100;} '+
     'define class Counter as final int offset; constructor(int n){self.offset=n;} '+
