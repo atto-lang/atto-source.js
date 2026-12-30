@@ -5811,6 +5811,10 @@ export function compileToProgramIRV2(source, options) {
   });
   const core=lowerCompilerOwnedBooleanImports(mixed??tokens);
   const linked=lowerCompilerOwnedTestingImports(core.rootTokens);
+  // Resolve the unit before inlining erases its layer. A scalar-only
+  // implementation still belongs to std, even for unused imports.
+  if(options?.freestandingCore&&linked.locals.size)
+    fail('E_CORE_LAYER: freestanding core cannot import std/testing_scalar');
   const onWarning=options?.onWarning??(warning=>console.warn(
     'warning['+warning.code+']: '+warning.message+' at '+warning.line+':'+warning.column));
   const parser=new Parser(linked.rootTokens,core.aliases,onWarning,options?.trapOptionalV2===true);
