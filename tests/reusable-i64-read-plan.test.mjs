@@ -334,13 +334,31 @@ test('mixed backpressure, shutdown, timeout and I/O preserve losing effects', as
   assert.throws(() => p.putWrite('x',out,2n**63n),TypeError);
 });
 
-test('absolute deadline wakes once and removed timer never wins', {timeout:3000}, async () => {
+test('absolute deadline wakes once and removed timer never wins', {timeout:3000}, async t => {
+  // Force stale delivery after removal without racing a five-ms wall clock.
+  let now=100;
+  const timers=[];
+  t.mock.method(performance,'now',()=>now);
+  t.mock.method(globalThis,'setTimeout',(fire,delay)=>{
+    const timer={fire,delay,cancelled:false};
+    timers.push(timer);
+    return timer;
+  });
+  t.mock.method(globalThis,'clearTimeout',timer=>{ timer.cancelled=true; });
   const p = new Dynamic(), f = new SelectableI64Future();
   p.putFuture('io',f);
   const x = p.selectLive();
   p.putDeadline('late',BigInt(Math.floor(performance.now()))+5n);
   p.remove('late');
   p.putDeadline('now',BigInt(Math.floor(performance.now()))+15n);
+  assert.deepEqual(timers.map(t=>[t.delay,t.cancelled]),[[5,true],[15,false]]);
+  now=105;
+  timers[0].fire();
+  await Promise.resolve();
+  assert.equal(p.pending,1);
+  now=115;
+  timers[1].fire();
+  timers[1].fire();
   assert.deepEqual(await x.future,{kind:'timeout',index:1,key:'now',version:4});
   assert.equal(f.pendingWaiters,0);
   assert.equal(p.pending,0);

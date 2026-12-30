@@ -6,9 +6,9 @@ const source=body=>'pub susp fnc main(): int { val Channel<int> a = Channel.new<
   'val Channel<int> b = Channel.new<int>(1); val SelectPlan<int> p = SelectPlan.new<int>(); '+body+' }';
 const lower=s=>lowerLiveSelectV1(s,{rendezvous:true});
 
-test('zero storage is opt-in for native IR consumers only',()=>{
+test('zero storage is supported by JS and opt-in for native IR consumers',()=>{
   const s=source('p.put(1,a); await select from p; return 0;');
-  assert.throws(()=>compileLiveSelectV1(s),/integer out of range/);
+  assert.match(compileLiveSelectV1(s),/_Channel.rendezvous/);
   assert.throws(()=>lowerLiveSelectV1(s),/integer out of range/);
   assert.throws(()=>lowerLiveSelectV1(s,{rendezvous:1}),/integer out of range/);
   assert.deepEqual(lower(s).body[0][3],['channel','0','int']);

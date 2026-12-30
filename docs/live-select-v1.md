@@ -26,13 +26,41 @@ Timer delays range from zero through 60,000 ms. A `Selection<int>` carries
 `key`, zero-based `index`, `version` and, for a receive, `value`. Reading
 a timer payload raises `E_SELECTION_NO_VALUE`.
 
-This opt-in compiler handles straight-line single-root programs, buffered
-integer and Boolean channels (capacity 1–256), and up to 256 statements. Store a Future
+This opt-in compiler handles straight-line single-root programs,
+integer and Boolean channels (capacity 0–256), and up to 256 statements. Store a Future
 and await it once, or use a direct await. The lane allows 64 outstanding
 continuations, including queued results. A full synchronous write or a
 wait with no possible producer is a profile error. Main exits through lane
 shutdown, including on arithmetic failure. Actor, Proxy, mailbox, distributed
 I/O and arbitrary Future sources are outside this source profile.
+
+## Zero-capacity channels
+
+A zero-capacity channel transfers a value directly between two distinct
+selections in the same isolate. A send selection may start first and stay
+pending. A plain `writech` needs a waiting receiver at the time of the write
+or fails with `E_LIVE_WRITE_WOULD_BLOCK`.
+
+```atto
+pub susp fnc main(): int {
+  val Channel<int> jobs = Channel.new<int>(0);
+  val SelectPlan<int> sends = SelectPlan.new<int>();
+  sends.put_write(1,jobs,40);
+  const Future<Selection<int>> sent = select from sends;
+  const int value = await select<int> { case jobs >> val x -> x + 2; };
+  await sent;
+  return value;
+}
+```
+
+Both selections commit before losing timers or subscriptions are released.
+A live edit that keeps an endpoint preserves its place in the queue.
+Removing or disabling the endpoint withdraws the offer. A snapshot still
+uses its captured arms. Compound groups require buffered endpoints.
+
+Host code uses `SelectableI64Channel.rendezvous()` and plan operations.
+Direct ring probes do not match pending offers. The structured IR API
+requires an explicit `{rendezvous:true}` from the consuming emitter.
 
 ## Arm identity and live edits
 

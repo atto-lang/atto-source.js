@@ -24,7 +24,7 @@ export function compileLiveSelectV1(source) {
   return compileLiveSelectUnit(source).esm;
 }
 
-export function compileLiveSelectUnit(source) { return parseUnit(source,false); }
+export function compileLiveSelectUnit(source) { return parseUnit(source,false,true); }
 
 // Structured lowering for native consumers. No emitted ESM or guest names
 // enter this interface. Decimal strings preserve all signed 64-bit literals.
@@ -245,7 +245,7 @@ function parseUnit(source,ir,rendezvous=false) {
     const key = name();
     if (slots.has(key)) fail('duplicate binding');
     need('=');
-    let code,handle;
+    let code,handle,unbuffered=false;
     if (type==='ArmHandle') {
       const owner=ref('SelectPlan');
       need('.'); need('arm_handle'); need('(');
@@ -260,8 +260,11 @@ function parseUnit(source,ir,rendezvous=false) {
         if (channelType()!==payload) fail('channel initializer type mismatch');
       } else generic();
       need('(');
-      if (ir) code=type==='Channel'?['channel',literal(rendezvous?0n:1n,256n),payload]:['plan'];
-      else code = type === 'Channel' ? 'new _Channel('+literal(1n,256n)+')' : '_plan()';
+      if (type==='Channel') {
+        const n=literal(rendezvous?0n:1n,256n);
+        unbuffered=n==='0';
+        code=ir?['channel',n,payload]:unbuffered?'_Channel.rendezvous()':'new _Channel('+n+')';
+      } else code=ir?['plan']:'_plan()';
       need(')');
     } else if (type === 'Future') code = start(result);
     else if (type === 'Selection' || peek().value==='await') code = join(type);
@@ -271,7 +274,7 @@ function parseUnit(source,ir,rendezvous=false) {
     // Straight-line profile: membership and widths are exactly known
     // here. Charge physical endpoints, even for a single logical arm.
     const widths = type==='SelectPlan' ? new Map() : null;
-    slots.set(key,{id,slot:slots.size,type,payload,unbuffered:ir && type==='Channel' && code[1]==='0',result,used:false,widths,paused:widths && new Set(),identities:widths && new Map(),handle});
+    slots.set(key,{id,slot:slots.size,type,payload,unbuffered,result,used:false,widths,paused:widths && new Set(),identities:widths && new Map(),handle});
     return ir?['let',slots.size-1,type,code]:'const '+id+'='+code;
   }
   function statement() {
@@ -282,6 +285,7 @@ function parseUnit(source,ir,rendezvous=false) {
       need(',');
       if (ir) return ['write',ch.slot,ch.payload==='bool'?boolean():integer()];
       const encoded=ch.payload==='bool'?'('+boolean()+'?1n:0n)':integer();
+      if (ch.unbuffered) return '_handoff('+ch.id+','+encoded+')';
       return 'if (!'+ch.id+'.tryWrite('+encoded+')) throw Error("E_LIVE_WRITE_WOULD_BLOCK")';
     }
     if (slots.get(peek().value)?.type==='Future') {
@@ -432,6 +436,11 @@ function _group(p,k,mode,count,channels,project) {
   p.plan.putCombination(k,channels,mode,count,{},project);
 }
 function _plan() { return {plan:new _Plan()}; }
+function _handoff(channel,value) {
+  const p=new _Plan();
+  p.putWrite(0,channel,value);
+  if (p.trySelect()?.kind!=='written') throw Error('E_LIVE_WRITE_WOULD_BLOCK');
+}
 function _put(p,k,c) { p.plan.put(k,c); }
 function _remove(p,k) { p.plan.remove(k); }
 function _after(p,k,ms) {

@@ -307,3 +307,17 @@ for (const {name,source,reject,value} of wideCases) {
     else await guest(source,async main=>assert.equal(await main(),BigInt(value)));
   });
 }
+
+import {rendezvousCases} from './fixtures/select-source-v2/rendezvous-cases.mjs';
+for (const [index,c] of rendezvousCases.entries()) {
+  test('shared unbuffered guest '+index,async()=>{
+    if (c.reject) {
+      assert.throws(()=>compileLiveSelectV1(c.source),new RegExp(c.reject));
+      return;
+    }
+    await guest(c.source,async main=>{
+      if (c.error) await assert.rejects(main(),new RegExp(c.error));
+      else assert.equal(await main(),BigInt(c.value));
+    });
+  });
+}
