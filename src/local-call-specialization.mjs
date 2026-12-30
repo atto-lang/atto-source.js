@@ -23,27 +23,36 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
   const forwarders=new Map();
   let budget=30000,temporary=0;
   const factories=new Map();
-  // Check even unused closures. Copy only the defining parameter, never
-  // re-resolve a free variable at the invocation site.
-  function lift(e,f,env,input,depth=0){
+  // Type-check every branch, including unused factories. Resolve names
+  // against the defining parameters before inserting caller-local slots.
+  function lift(e,f,env,input,depth=0,expected='int'){
     if(depth>64||--budget<0)reject('owned callback expansion limit');
-    if(e.kind==='int')return e;
+    const child=(node,type=expected)=>lift(node,f,env,input,depth+1,type);
+    if(e.kind===expected)return e;
     if(e.kind==='variable'){
-      if(e.name===f.lambdaInput)return variable(input);
-      if(e.name===f.params[0])return variable(env);
+      if(e.name===f.lambdaInput&&expected==='int')return variable(input);
+      const index=f.params.indexOf(e.name);
+      if(index>=0&&f.paramTypes[index]===expected)return variable(env[index]);
     }
-    if(e.kind==='neg')return {...e,inner:lift(e.inner,f,env,input,depth+1)};
-    if(e.kind==='binary'&&['+','-','*'].includes(e.op))
-      return {...e,left:lift(e.left,f,env,input,depth+1),right:lift(e.right,f,env,input,depth+1)};
-    reject('expected closed immutable integer lambda');
+    if(e.kind==='if')return {...e,condition:child(e.condition,'bool'),yes:child(e.yes),no:child(e.no)};
+    if(expected==='bool'){
+      if(e.kind==='not')return {...e,inner:child(e.inner)};
+      if(e.kind==='compare'&&['<','<=','>','>=','==','!='].includes(e.op))
+        return {...e,left:child(e.left,'int'),right:child(e.right,'int')};
+    }else{
+      if(e.kind==='neg')return {...e,inner:child(e.inner)};
+      if(e.kind==='binary'&&['+','-','*'].includes(e.op))
+        return {...e,left:child(e.left),right:child(e.right)};
+    }
+    reject('expected closed immutable '+expected+' expression in lambda');
   }
   for(const f of program.functions)if(f.returnType==='unaryInt'){
     if(program.namespace||program.modules.length||program.exportDeclarations.length||
        roots.get(f.name)?.length!==1||occupied.has(f.name)||f.name==='main'||
-       [f.name,f.params[0],f.lambdaInput].some(n=>!n||reserved(n)||n==='_')||
-       new Set([f.name,f.params[0],f.lambdaInput]).size!==3)
+       [f.name,...f.params,f.lambdaInput].some(n=>!n||reserved(n)||n==='_')||
+       new Set([f.name,...f.params,f.lambdaInput]).size!==f.params.length+2)
       reject('expected unique private handler factory and distinct binders');
-    lift(f.body,f,'$env','$arg');
+    lift(f.body,f,f.params,'$arg');
     factories.set(f.name,f);
     roots.delete(f.name);
     occupied.add(f.name);
@@ -306,14 +315,25 @@ export function specializeLocalCalls(program,fail,remaining,reserved){
       const alias=libraryRef(init)??adapter(init)??(init.kind==='libraryStage'?init.alias:null);
       binding(node);
       if(creates(init)){
-        if(used.has(init.name)||init.args.length!==1||init.args[0].name!==null||
+        const factory=factories.get(init.name);
+        if(used.has(init.name)||init.args.length!==factory.params.length||
            init.virtualPath||init.applyProduct||init.bareIntrinsic)
-          reject('expected one positional snapshot operand');
-        const env='$owned_env_'+temporary++;
-        const snapshot=expand(init.args[0].expr);
-        locals.push({kind:'local',name:env,localType:'inferredInt',ownedSnapshot:true,init:snapshot});
+          reject('expected exact snapshot arguments');
+        const env=new Array(factory.params.length);
+        let named=false;
+        // Evaluate in source order. Only the slot references are permuted.
+        for(const [position,a] of init.args.entries()){
+          if(a.name!==null)named=true;
+          else if(named)reject('positional argument after label');
+          const index=a.name===null?position:factory.params.indexOf(a.name);
+          if(index<0||env[index]!==undefined)reject('unknown or duplicate snapshot argument');
+          const name='$owned_env_'+temporary++;
+          env[index]=name;
+          const localType=factory.paramTypes[index]==='bool'?'bool':'inferredInt';
+          locals.push({kind:'local',name,localType,ownedSnapshot:true,init:expand(a.expr)});
+        }
         plans.set(node.name,{inputs:['int'],arity:1,output:'int',
-          stages:[{kind:'ownedLambda',env,factory:factories.get(init.name)}]});
+          stages:[{kind:'ownedLambda',env,factory}]});
       }else if(isSignature(init)){
         // Resolve unused metadata with the same checks as a returned descriptor.
         signatures.set(node.name,describe(init));

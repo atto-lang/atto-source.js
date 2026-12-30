@@ -41,10 +41,10 @@ preserves the capture. Body admission consumes it, including on failure.
 It is not connected to Atto source lowering. A compiler must prove
 unique ownership, nonescaping results and synchronous execution first.
 
-## Returning an immutable integer snapshot
+## Returning immutable scalar snapshots
 
-A private root function may return a unary lambda over its integer
-parameter. The caller can keep using the returned value after the
+A private root function may return a unary integer lambda over one to
+four int or bool parameters. The caller can keep using the returned value after the
 factory expression completes.
 
 ```atto
@@ -62,17 +62,46 @@ pub fnc main(): int {
 ```
 
 The compiler specializes the private factory and each invocation at the
-call site. The factory argument is evaluated once even if unused. Each
-factory call owns a distinct integer slot. References and compositions
-reuse the same slot. The generated ES module clears slots in reverse
+call site. Each factory argument is evaluated once in source order, even
+when unused or supplied by label. Each factory call owns distinct typed
+slots. References and compositions reuse those slots. The generated ES module clears slots in reverse
 acquisition order in finally blocks on both return and failure. Clearing
 a binding makes no guarantee of physical memory erasure by the JS engine.
 
-The lambda body accepts integer literals, its input, the captured
-parameter, negation and checked addition, subtraction and multiplication.
+The lambda body accepts integer and Boolean literals, its input, captured
+parameters, negation, integer comparisons, lazy conditionals and checked
+addition, subtraction and multiplication.
+
+```atto
+type Handler = (int). => int;
+fnc make_scale(int scale, int offset, bool plus): Handler {
+  return |x| -> if plus then x * scale + offset else x * scale - offset fi;
+}
+pub fnc main(): int {
+  const h = make_scale(plus: true, offset: 2, scale: 4);
+  return h(10);
+}
+```
+
+A failed factory argument triggers cleanup only for earlier successful
+arguments. The Boolean condition selects one branch at invocation time.
+
 The caller must bind the factory result locally. This profile provides
 no public closure ABI, general resource transfer, async capture, aggregate
 storage or change to borrowed receiver escape rules.
 
 Run `node --test tests/owned-lambda.test.mjs` for execution, cleanup and
 invalid IR cases.
+
+## Async host lifecycle tests
+
+The internal JS helper ownedAsyncCallback models a single consuming call
+with up to four transferred resources. Acquisition and release must be
+synchronous. Argument evaluation and the body may suspend. Failed argument
+evaluation permits retry. Body admission consumes the handle. A pending
+call excludes concurrent invocation and drop. Release follows settlement,
+including rejection. A promise that never settles holds its resources.
+
+This helper relies on trusted callers for unique transfer and actor locality.
+The Atto compiler does not emit it. Run
+`node --test tests/owned-callback-v1.test.mjs` for the lifecycle tests.

@@ -63,3 +63,38 @@ test('fixed binding spellings do not change capture semantics',async()=>{
     assert.throws(()=>compile(src.replace('return h','h=make_adder(3);return h')));
   }
 });
+
+const affine='fnc make_scale(int scale,int offset,bool plus): Handler {'+
+  'return |x| -> if plus then x * scale + offset else x * scale - offset fi;} ';
+const mixed=body=>alias+affine+main(body);
+test('mixed snapshots use formal slots and separate factory calls',async()=>{
+  assert.equal(await run(mixed('const a=make_scale(2,offset:2,plus:true);'+
+    'const b=make_scale(plus:false,offset:2,scale:2);const c=a::and_then b;return c(10);')),42n);
+  assert.equal(await run(mixed('const h=make_scale(1,1,false);return h(9223372036854775807);')),9223372036854775806n);
+});
+test('different captures survive caller shadowing and repeated invocation',async()=>{
+  const src=alias+'fnc weighted(int a,int b,int c,int d): Handler {'+
+    'return |n| -> if n > a then b*n+c else d fi;} '+
+    main('const a=40;const h=weighted(1,2,2,a);const b=100;const x=h(1);return h(x-20);');
+  assert.equal(await run(src),42n);
+});
+test('partial initialization cleans up only evaluated operands in reverse source order',async()=>{
+  const src=mixed('const h=make_scale(plus:true,offset:3,scale:9223372036854775807+1);return h(1);');
+  const code=compile(src).replace(/finally\{_v(\d+)=(0n|false);\}/g,(_,slot,zero)=>
+    'finally{events.push(['+slot+',_v'+slot+']);_v'+slot+'='+zero+';}');
+  const m=await import('data:text/javascript;base64,'+Buffer.from('export const events=[];'+code).toString('base64'));
+  assert.throws(()=>m.main(),/OVERFLOW/);
+  assert.deepEqual(m.events,[[1,3n],[0,true]]);
+});
+test('mixed snapshot types, binding and inactive branches fail closed',()=>{
+  const src=mixed('const h=make_scale(2,2,true);return h(20);');
+  for(const args of ['2,2','2,2,1','true,2,true','scale:2,scale:2,plus:true',
+      '2,x:2,plus:true','offset:2,2,true','2,scale:2,plus:true'])
+    assert.throws(()=>compile(src.replace('2,2,true',args)),e=>e.name==='ProgramCompileError');
+  for(const expr of ['plus','unknown','self.x','x + plus'])
+    assert.throws(()=>compile(alias+affine.replace('x * scale - offset',expr)+main('return 0;')));
+  assert.throws(()=>compile(alias+affine.replace('bool plus','bool plus,int d,int e')+main('return 0;')));
+  const data=ir(src);
+  data.functions[0].body.body.body.kind='ownedIntLocal';
+  assert.throws(()=>emit(data),/program IR/);
+});
