@@ -64,7 +64,7 @@ pub mtd (self: Counter) get() -> int { return self.count; }
 ```
 
 - `(mut self: X)` and `(mut X self)` may write. `(self: X)` and `(X self)` promise not to, and a write there is `E_RECEIVER_READONLY`. `(X)` leaves it to the body.
-- A method that may write needs a writable object, so `val c = new Counter();` and not `const c`.
+- A method that may write needs a writable object, so `val c = new Counter();` or `val mut c`, and not `const c`.
 - A body is a list of field writes and then one return. Values use `int` and `bool` parameters, the fields, `+ - *`, comparisons and conditionals. Results are `int` or `void`.
 - The object never exists at run time. Each write becomes a new local in the calling function, so the object cannot leave it, and its calls stand in straight-line code.
 

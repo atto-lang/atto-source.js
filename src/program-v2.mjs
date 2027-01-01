@@ -1947,6 +1947,8 @@ class Parser {
           if(localType==='inferredTrap')localType='inferredInt';
           else if(!['int','bool','string'].includes(localType))fail('ordinary const requires bounded int, bool or string in this profile',this.peek());
         }
+        // `val mut x = new X()` is `val x = new X()`, with a warning.
+        if(isVal&&init.kind==='newClass'&&!directional&&localType==='inferredInt')localType='receiver';
         statements.push({kind:'local',name,init,mutableReceiver:!directional&&(constMut||isVal),immutablePairAlias:!implicitConst&&!constMut&&!readOnlyLet&&!directional&&!transfer&&localType==='inferredInt',constPairAlias:isConst,localType:isConst&&directional?'constInt':directional&&localType==='inferredTrap'?'directionalInferred':localType,writable:readOnlyLet&&localType==='string',taskWritable:readOnlyLet&&localType==='int',lexicalLet:readOnlyLet&&!directional&&localType==='int',bindingTransfer:transfer});
       } else if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='){
         const name=this.name();this.expect('=');

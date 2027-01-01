@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: atto-lang/atto-platform-conformance
-          ref: de78fb2375e26f23291fe694e738995b2279e157
+          ref: 8f7ca8e431570572876ea83389b99d1273f64eb3
           path: conformance
           persist-credentials: false
           sparse-checkout: |
@@ -47,5 +47,5 @@ jobs:
           node-version: '22'
       - name: Run the twelve shared programs
         run: node conformance/bin/std-async-composition-v1.mjs --backend js --suite parameter-order-v1 -- node scripts/run-guest-main.mjs
-      - name: Run the thirteen programs that write a field from outside the class
+      - name: Run the fourteen programs that write a field from outside the class
         run: node conformance/bin/std-async-composition-v1.mjs --backend js --suite field-receivers-v1 -- node scripts/run-guest-main.mjs

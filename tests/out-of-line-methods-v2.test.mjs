@@ -190,3 +190,19 @@ test('methods in the class and outside it share the fields',async()=>{
     main('val p = new Pair(); const a = p.grow(39); p.swap(); return p.get_right() + a;'));
   assert.equal((await load(source)).main(),42n);
 });
+
+test('val mut makes the same object as val',()=>{
+  const warnings=[],options={onWarning:w=>warnings.push(w.code)};
+  for(const [head,body] of [
+    [counter('pub mtd (mut self: Counter) grow(int by): void { set self.count <- self.count + by; }',GET),
+      'val c = new Counter(); c.grow(40); return c.get();'],
+    [file('define class Box as end','pub mtd (mut self: Box) pick(int a, int b): int { return a - b; }'),
+      'val c = new Box(); return c.pick(50, 8);'],
+    [file('define class Box as end','pub mtd (Box self) pick(int a): int { return a; }'),
+      'val c = new Box(); return c.pick(42);']
+  ]){
+    const plain=compileToProgramIRV2(file(head,main(body)));
+    assert.deepEqual(compileToProgramIRV2(file(head,main(body.replace('val c','val mut c'))),options),plain);
+  }
+  assert.deepEqual(warnings,['redundant_mut','redundant_mut','redundant_mut']);
+});
