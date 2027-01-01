@@ -1,7 +1,7 @@
 import {projectedWrapperPlans,emitProjectedCall} from './projected-wrapper-v1.mjs';
 import {lowerClosedReceiver} from './closed-receiver.mjs';
 import {lowerForwarding} from './callback-forwarding.mjs';
-import {readScalarReceiver,lowerScalarReceivers} from './scalar-receiver.mjs';
+import {attachReceiverMethod,checkScalarReceiver,lowerScalarReceivers,readReceiverBody,readScalarReceiver,scalarReceiverClasses} from './scalar-receiver.mjs';
 import {booleanInstructions} from './text-pattern-v1.mjs';
 import {regexDispatch} from './regex-dispatch-v1.mjs';
 import {specializeLocalCalls} from './local-call-specialization.mjs';
@@ -1105,6 +1105,26 @@ class Parser {
     }
     fail('unsupported scalar type (int, bool, Symbol, Option<int>, Result<int,int>)',this.peek());
   }
+  // `(mut self)(int a)`, `(self, int a)` or `(int a)`, after the first parenthesis.
+  receiverParameters() {
+    const mutable=this.peek().value==='mut'&&this.tokens[this.i+1]?.value==='self'&&this.eat('mut');
+    const written=this.eat('self'),params=[],paramTypes=[];
+    let more=!this.eat(')');
+    if(written&&more){
+      this.expect(',');
+      if(this.peek().value===')')fail('trailing receiver comma',this.peek());
+    }else if(written&&this.eat('('))more=!this.eat(')');
+    if(more){
+      do {
+        if(params.length>=32)fail('method arity budget',this.peek());
+        const {type,name}=this.typedParameter(()=>this.classIdentifier());
+        if(name==='self'||params.includes(name))fail('duplicate or reserved method parameter '+name,this.peek());
+        params.push(name);paramTypes.push(type);
+      } while(this.eat(','));
+      this.expect(')');
+    }
+    return {params,paramTypes,receiver:!written?'implicit':mutable?'write':'read'};
+  }
   nominalMethodSignature() {
     this.eatMethodMarker();
     const wrapped=this.eat('<');
@@ -1190,16 +1210,17 @@ class Parser {
     const at=['pub','private'].includes(this.peek().value)?1:0;
     return this.tokens[this.i+at]?.value==='mtd'&&this.tokens[this.i+at+1]?.value==='(';
   }
-  // `mtd (X self) name(...)`, also written `(self: X)`, `(X)` and `(X _)`.
+  // `mtd (X self) name(...)`, also written `(self: X)`, `(X)` and `(X _)`. With
+  // `mut` in front, as in `(mut self: X)`, the method may change the object.
   // The class may come later in the file, so the caller attaches the method.
   outOfLineMethod() {
     const pub=this.eat('pub');if(!pub)this.eat('private');
     this.expect('mtd');this.expect('(');
-    if(this.peek().value==='mut')
-      fail('mutable out-of-line receiver is not implemented',this.peek(),'E_UNSUPPORTED');
-    const typed=this.eat('self');if(typed)this.expect(':');
+    const mutable=this.eat('mut'),typed=this.eat('self');if(typed)this.expect(':');
     const at=this.peek(),owner=this.classIdentifier();
-    if(!typed&&!this.eat('self'))this.eat('_');
+    let named=typed;
+    if(mutable&&!typed){this.expect('self');named=true;}
+    else if(!typed){named=this.eat('self');if(!named)this.eat('_');}
     this.expect(')');
     const head=this.peek();
     if(['mtd','method','fnc'].includes(head.value)&&this.tokens[this.i+1]?.value!=='(')
@@ -1208,21 +1229,38 @@ class Parser {
     while(open<this.tokens.length&&this.tokens[open].value!=='(')open++;
     if(this.tokens[open+1]?.value==='self')
       fail('the receiver is already declared before the method name',this.tokens[open+1]);
-    return {owner,at,method:this.methodDefinition(pub)};
+    if(this.writtenClasses().has(owner)){
+      const {methodName:name,params,paramTypes,returnType}=this.nominalMethodSignature();
+      const receiver=mutable?'write':named?'read':'implicit';
+      return {owner,at,method:{name,pub,params,paramTypes,returnType,receiver,...readReceiverBody(this,fail,returnType)}};
+    }
+    const method=this.methodDefinition(pub);
+    if(mutable)method.mutableReceiver=true;
+    return {owner,at,method};
+  }
+  writtenClasses() {
+    return this.writtenClassNames??=scalarReceiverClasses(this.tokens);
   }
   attachOutOfLineMethods(classes,attached) {
     const byName=new Map(classes.map(cls=>[cls.name,cls]));
     for(const {owner,at,method} of attached){
       const cls=byName.get(owner);
       if(!cls)fail('unknown class '+owner+' for an out-of-line method',at,'E_UNBOUND');
-      if(cls.scalarReceiver)
-        fail('out-of-line method on a class with mutable private state is not implemented',at,'E_UNSUPPORTED');
+      if(cls.scalarReceiver){attachReceiverMethod(cls,method,at,fail);continue;}
+      // Only a private class can have its fields lowered, so this one is pub or has a pub field.
+      if(method.mutableReceiver&&cls.finalInt)
+        fail('a mut receiver on a class whose field is visible outside this file is not implemented',at,'E_UNSUPPORTED');
       if(method.name===cls.finalInt)fail('E_FINAL_FIELD: conflicting member name',at);
       if(cls.methods.length>=256)fail('method count limit',at);
       const slot=method.name+'/'+method.params.length;
       if(cls.methods.some(m=>m.name+'/'+m.params.length===slot))
         fail('duplicate method name/arity '+owner+'.'+slot,at);
       cls.methods.push(method);
+    }
+    for(const cls of classes){
+      if(cls.scalarReceiver)checkScalarReceiver(cls,fail);
+      else if(this.literalReceivers?.has(cls.name)&&!cls.methods.length)
+        fail('E_CLASS_FIELD_UNSUPPORTED: no receiver methods');
     }
   }
   classDeclaration(pub, writtenPrivate=false) {
@@ -1239,7 +1277,7 @@ class Parser {
       }while(this.eat(','));
     }
     this.expect('as');
-    if(!pub&&this.peek().value==='private'&&this.tokens[this.i+1]?.value==='let')
+    if(!pub&&(this.peek().value==='private'&&this.tokens[this.i+1]?.value==='let'||this.writtenClasses().has(name)))
       return {...readScalarReceiver(this,name,fail),implementsNames};
     // One private final scalar, initialized once by an identity constructor.
     // Other constructors require a general definite-initialization analysis.
@@ -1252,7 +1290,6 @@ class Parser {
       this.expect('=');
       const initial=this.integer(this.eat('-'));
       this.expect(';');
-      if(this.peek().value==='end')fail('E_CLASS_FIELD_UNSUPPORTED: no receiver methods');
       (this.literalReceivers??=new Map()).set(name,initial);
     }
     // Closed classes only. A literal default is overwritten by the
@@ -1910,6 +1947,8 @@ class Parser {
           if(localType==='inferredTrap')localType='inferredInt';
           else if(!['int','bool','string'].includes(localType))fail('ordinary const requires bounded int, bool or string in this profile',this.peek());
         }
+        // `val mut x = new X()` is `val x = new X()`, with a warning.
+        if(isVal&&init.kind==='newClass'&&!directional&&localType==='inferredInt')localType='receiver';
         statements.push({kind:'local',name,init,mutableReceiver:!directional&&(constMut||isVal),immutablePairAlias:!implicitConst&&!constMut&&!readOnlyLet&&!directional&&!transfer&&localType==='inferredInt',constPairAlias:isConst,localType:isConst&&directional?'constInt':directional&&localType==='inferredTrap'?'directionalInferred':localType,writable:readOnlyLet&&localType==='string',taskWritable:readOnlyLet&&localType==='int',lexicalLet:readOnlyLet&&!directional&&localType==='int',bindingTransfer:transfer});
       } else if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='){
         const name=this.name();this.expect('=');
@@ -2440,8 +2479,7 @@ class Parser {
       // Mutable scalar methods are erased before IR construction. Validate
       // their public signatures while the original parameter names exist.
       if(cls.scalarReceiver)for(const [name,m] of cls.scalarReceiver.methods)
-        slots.set(name+'/'+m.arity,{pub:true,returnType:m.target?'unaryInt':'int',
-          params:m.arity?[m.param]:[],paramTypes:m.arity?['int']:[]});
+        slots.set(name+'/'+m.params.length,m);
       for(const name of cls.implementsNames){
         const contract=contracts.get(name);
         if(!contract)fail('E_IMPL_UNRESOLVED: unknown local interface or trait '+name);
@@ -4597,7 +4635,7 @@ function resolveProgram(parsed, indexLocals) {
             indexLocals.set(slot,Object.freeze({name:expr.name,mutable:true,previousSlot:previous.slot}));
         }
         return {kind:expr.ownedSnapshot?(type==='bool'?'ownedBoolLocal':'ownedIntLocal'):taskMutable?'taskMutableLocal':type==='option<bool>'?'optionBoolLocal':type==='trapBoolResult'?'trapBoolLocal':type==='option<int>'?'optionLocal':type==='result<int,int>'?'resultLocal':type==='trapOptionResult'?'trapOptionLocal':type==='trapResult'?'trapLocal':type==='float'?'floatLocal':type==='bool'?'boolLocal':type==='string'?'stringLocal':'local',slot,init,
-          body:resolve(expr.body,owner,depth+1,[...bindings,{name:expr.name,slot,type,writable:expr.writable===true&&type==='string',taskMutable,lexicalLet:expr.lexicalLet===true&&type==='int',literalMutable:expr.literalMutable===true||expr.literalRebind===true}])};
+          body:resolve(expr.body,owner,depth+1,[...bindings,{name:expr.name,slot,type,writable:expr.writable===true&&type==='string',taskMutable,lexicalLet:expr.lexicalLet===true&&type==='int',literalMutable:expr.literalMutable===true||expr.literalRebind===true,...(expr.mutableReceiver?{mutableReceiver:true}:{})}])};
       }
       case 'taskScope':{
         if(owner.inlineTask||owner.ownerKind==='method'||owner.returnType==='void'||owner.returnType==='infer')fail('E_SYNC_TASK_PROFILE: unsupported task boundary');
@@ -4688,6 +4726,9 @@ function resolveProgram(parsed, indexLocals) {
         }
         const method=cls.methods[methodIndex];
         if(!method.pub)fail('private method call '+cls.name+'.'+expr.name);
+        if(method.mutableReceiver&&expr.receiver.kind!=='newClass'&&
+           bindings.findLast(b=>b.name===expr.receiver.name)?.mutableReceiver!==true)
+          fail('E_RECEIVER_CAPTURE: write requires mutable receiver for '+cls.name+'.'+expr.name);
         const bound=bindArguments(method.params,expr.args,cls.name+'.'+expr.name,
           owner,depth,bindings);
         const base={classIndex,methodIndex,receiver,args:bound.args};
@@ -5036,7 +5077,8 @@ function resolveProgram(parsed, indexLocals) {
   }));
   const resolvedClasses=classes.map((cls,classIndex)=>({
     ...cls,
-    methods:cls.methods.map(method=>({
+    // Calls have checked the receiver, so the IR does not keep its mode.
+    methods:cls.methods.map(({mutableReceiver,...method})=>({
       ...method,
       body:method.body===null?null:resolve(method.body,{
         ...method,module:null,ownerKind:'method',classIndex

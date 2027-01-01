@@ -127,7 +127,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved,transfers=n
     }
     if(!descriptor&&(!start||!needsForwarding(start)&&!builtin(start)&&!['local','invokePlan','planArity'].includes(start.kind)))continue;
     if(!descriptor&&!scalar(owner))reject('requires a unique fixed int signature');
-    const values=new Map(owner.params.map(name=>[name,'int'])),used=new Set(owner.params),plans=new Map(),instances=new Map();
+    const values=new Map(owner.params.map(name=>[name,'int'])),used=new Set(owner.params),plans=new Map(),instances=new Map(),readonly=new Set();
     // Fixed scalar roots keep the same runtime value after transfer.
     // Check later source reads, but leave already checked slots reusable.
     const moved=new Set();
@@ -240,8 +240,12 @@ export function specializeLocalCalls(program,fail,remaining,reserved,transfers=n
       if(actual!==expected)reject('bound value has the wrong scalar type');
       return a;
     }
-    function instance(e){
+    // The object that `e` names, for a call of `method` when there is one.
+    function instance(e,method=null,arity=null){
       const obj=e.kind==='variable'?instances.get(e.name):e;
+      if(method&&e.kind==='variable'&&readonly.has(e.name)&&classes.get(obj?.name)?.methods
+        .some(m=>m.name===method&&m.mutableReceiver&&(arity===null||m.params.length===arity)))
+        fail('E_RECEIVER_CAPTURE: write requires mutable receiver for '+obj.name+'.'+method);
       if(obj?.kind!=='newClass'||!classes.has(obj.name))reject('requires a known class');
       // Metadata may erase the constructor. Accept only total, inert inputs.
       if(classes.get(obj.name).finalInt){
@@ -253,7 +257,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved,transfers=n
       return obj;
     }
     function method(e){
-      const receiver=instance(e.receiver);
+      const receiver=instance(e.receiver,e.name);
       const family=classes.get(receiver.name).methods.filter(m=>m.name===e.name);
       const m=family[0];
       if(family.length!==1||!m.pub||!scalarType(m.returnType)||!m.paramTypes.every(scalarType))
@@ -342,7 +346,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved,transfers=n
     function voidCall(e){
       const args=e.args.map(a=>({...a,expr:expand(a.expr)}));
       if(e.qualifier!==null&&instances.has(e.qualifier))
-        return {kind:'methodCall',receiver:instance(variable(e.qualifier)),name:e.name,args};
+        return {kind:'methodCall',receiver:instance(variable(e.qualifier),e.name,args.length),name:e.name,args};
       if(e.qualifier!==null||used.has(e.name))reject('expected a supported direct invocation');
       return {...e,args};
     }
@@ -381,7 +385,10 @@ export function specializeLocalCalls(program,fail,remaining,reserved,transfers=n
         // Resolve unused metadata with the same checks as a returned descriptor.
         signatures.set(node.name,describe(init));
       }else if(alias)aliases.set(node.name,alias);
-      else if(init.kind==='newClass')instances.set(node.name,instance(init));
+      else if(init.kind==='newClass'){
+        instances.set(node.name,instance(init));
+        if(!node.mutableReceiver)readonly.add(node.name);
+      }
       else{
         const prior=execution(init);
         if(prior?.curry)plans.set(node.name,advance(prior,init.args));

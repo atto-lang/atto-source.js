@@ -48,7 +48,27 @@ Accepted declaration behavior includes:
 - fieldless zero-argument construction via Java-reference spelling `new X()`.
 - out-of-line methods, `mtd (X self) name(...)`, before or after the class. The receiver may also be written `(self: X)`, `(X)` or `(X _)`.
 
-An out-of-line method produces the same IR as one written in the class body. It shares the class's name+arity slots, counts toward its interfaces, and is private unless it says `pub`. A `mut` receiver, a class with mutable private state and an unknown class are errors.
+An out-of-line method produces the same IR as one written in the class body. It shares the class's name+arity slots, counts toward its interfaces, and is private unless it says `pub`. An unknown class is an error.
+
+A private class with `let int` fields can also be written to, by methods inside or outside it:
+
+```atto
+define class Counter as
+  let int count = 2;
+end
+pub mtd (mut self: Counter) add(int by, twice: bool) -> int {
+  set self.count <- self.count + (if twice then by * 2 else by fi);
+  return self.count;
+}
+pub mtd (self: Counter) get() -> int { return self.count; }
+```
+
+- `(mut self: X)` and `(mut X self)` may write. `(self: X)` and `(X self)` promise not to, and a write there is `E_RECEIVER_READONLY`. `(X)` leaves it to the body.
+- A method that may write needs a writable object, so `val c = new Counter();` or `val mut c`, and not `const c`.
+- A body is a list of field writes and then one return. Values use `int` and `bool` parameters, the fields, `+ - *`, comparisons and conditionals. Results are `int` or `void`.
+- The object never exists at run time. Each write becomes a new local in the calling function, so the object cannot leave it, and its calls stand in straight-line code.
+
+Not implemented, and rejected: writes in a `pub` class or to a `pub` field, overloads of such a method, and a method that calls another one.
 
 Parameters may be written `int a` or `a: int`, and one list may mix the two.
 
