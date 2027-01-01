@@ -169,8 +169,9 @@ test('typed lexical task writeback and lazy scalar branches execute',async()=>{
     'let int n = 40; do sync task<void> { set n <- n+2; return; }; return n;',
     'let int n = 42; do sync task { val int n = 1; }; return n;',
     'val int r = sync task<int> { val x = 40; return x+2; }; return r;',
-    'let int n = 0; val int r = true ? sync task<int> { set n <- 2; return 40; } : sync task<int> { set n <- 99; return 1; }; return r+n;',
-    'let int n = 0; val int r = if false then sync task<int> { set n <- 99; return 1; } else sync task<int> { set n <- 3; return 39; } fi; return r+n;',
+    'val int r = true ? sync task<int> { val x = 2; return x+40; } : sync task<int> { return 1; }; return r;',
+    'let int n = 3; val int r = if false then sync task<int> { return 1; } else sync task<int> { return n+36; } fi; return r+n;',
+    'let int n = 0; val int r = sync task<int> { set n <- 2; return true ? 40 : 1; }; return r+n;',
     'let int n = 0; val bool r = false && sync task<bool> { set n <- 99; return true; }; return r ? 1 : n+42;',
     'let int n = 0; val bool r = true || sync task<bool> { set n <- 99; return false; }; return r ? n+42 : 1;',
     'let int n = 0; val bool r = true && sync task<bool> { set n <- 2; return true; }; return r ? n+40 : 1;',
@@ -179,6 +180,22 @@ test('typed lexical task writeback and lazy scalar branches execute',async()=>{
     'return true XOR true AND false ? 42 : 1;',
     'let int n = 0; val bool r = Xor(true, sync task<bool> { set n <- 2; return false; }); return r ? n+40 : 1;'
   ])assert.equal(await execute(main(body)),'42',body);
+});
+test('a value conditional refuses a task that changes a variable',()=>{
+  const write='sync task<int> { set n <- 2; return 40; }';
+  for(const body of [
+    'let int n = 0; val int r = true ? '+write+' : 1; return r+n;',
+    'let int n = 0; val int r = true ? 1 : '+write+'; return r+n;',
+    'let int n = 0; val int r = if true then '+write+' else 1 fi; return r+n;',
+    'let int n = 0; val int r = if true then 1 else '+write+' fi; return r+n;',
+    'let int n = 0; val int r = '+write+' eq 40 ? 1 : 2; return r+n;',
+    'let int n = 0; val int r = if '+write+' eq 40 then 1 else 2 fi; return r+n;',
+    'let int n = 0; return (true && sync task<bool> { set n <- 2; return true; }) ? n : 1;',
+    'let int n = 1; return true ? sync task<int> { n ^^= 2; return 4; } : 1;',
+    'return true ? sync task<int> { let int k = 1; set k <- 2; return k; } : 1;',
+    'let int n = 0; return true ? 1 + sync task<int> { do sync task { set n <- 2; }; return 4; } : 1;',
+    'let int n = 0; return true ? (false ? 1 : '+write+') : 1;'
+  ])assert.throws(()=>transpile_to_worker(main(body)),e=>e instanceof TranspileError&&e.code==='E_IF_EFFECT',body);
 });
 test('lexical task writeback rejects invalid scope, mutability and type',()=>{
   for(const [body,code] of [

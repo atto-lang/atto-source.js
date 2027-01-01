@@ -146,6 +146,10 @@ logical execution path, without a child Future, TaskId, worker dispatch,
 or new cancellation target. Checked-i64 panics in discarded expressions
 are still observed. There is no host-JavaScript passthrough.
 
+A value conditional (`a ? b : c` or `if a then b else c fi`) must be pure. If a
+task in its condition or in either arm changes a variable, the program rejects
+with `E_IF_EFFECT`, whether or not that arm is taken.
+
 This is **not** a general Task implementation. Task spawning, `await task`,
 suspension inside inline bodies, captures, `using`/`defer`, locks,
 cancellation safepoints and arbitrary side effects remain unsupported and
