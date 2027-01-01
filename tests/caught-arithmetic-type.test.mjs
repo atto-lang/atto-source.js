@@ -6,7 +6,7 @@ const edges=[MIN,MIN+1n,-3037000500n,-3037000499n,-2n,-1n,0n,1n,2n,3037000499n,3
 const source=`
 fnc multiply(int a,int b):int{return a*b;}
 pub fnc selective(int a,int b,int d):int{try{return multiply(a,b)/d;}catch(err){if err is type ArithmeticOverflowError {return 73;}else{throw err;}}finally{}}
-pub fnc zeroOnly(int a,int b,int d):int{try{return multiply(a,b)/d;}catch(err){if err is type DivisionByZeroError {return 99;}else{throw err;}}}
+pub fnc zero_only(int a,int b,int d):int{try{return multiply(a,b)/d;}catch(err){if err is type DivisionByZeroError {return 99;}else{throw err;}}}
 pub fnc ordinary():int{try{throw new Error("ordinary");}catch(err){if err is type ArithmeticOverflowError {return 73;}else{throw err;}}}
 pub fnc terminal():int{try{panic! new Error("terminal");}catch(err){if err is type ArithmeticOverflowError {return 73;}else{throw err;}}}
 `;
@@ -17,10 +17,10 @@ test('generated selective recovery preserves category and first failure',async()
   const g=await guest(source);const counts=[0,0,0,0];
   for(const a of edges)for(const b of edges)for(const d of edges){
     const p=a*b;
-    if(p<MIN||p>MAX){counts[1]++;assert.equal(g.selective(a,b,d),73n);assert.throws(()=>g.zeroOnly(a,b,d),overflow);}
-    else if(d===0n){counts[2]++;assert.throws(()=>g.selective(a,b,d),zero);assert.equal(g.zeroOnly(a,b,d),99n);}
-    else if(p===MIN&&d===-1n){counts[3]++;assert.equal(g.selective(a,b,d),73n);assert.throws(()=>g.zeroOnly(a,b,d),overflow);}
-    else{counts[0]++;assert.equal(g.selective(a,b,d),p/d);assert.equal(g.zeroOnly(a,b,d),p/d);}
+    if(p<MIN||p>MAX){counts[1]++;assert.equal(g.selective(a,b,d),73n);assert.throws(()=>g.zero_only(a,b,d),overflow);}
+    else if(d===0n){counts[2]++;assert.throws(()=>g.selective(a,b,d),zero);assert.equal(g.zero_only(a,b,d),99n);}
+    else if(p===MIN&&d===-1n){counts[3]++;assert.equal(g.selective(a,b,d),73n);assert.throws(()=>g.zero_only(a,b,d),overflow);}
+    else{counts[0]++;assert.equal(g.selective(a,b,d),p/d);assert.equal(g.zero_only(a,b,d),p/d);}
   }
   assert.deepEqual(counts,[1186,910,99,2]);
   assert.throws(()=>g.ordinary(),e=>e.effect==='throw'&&e.message==='ordinary');

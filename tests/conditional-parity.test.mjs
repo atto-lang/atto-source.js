@@ -29,23 +29,23 @@ test('canonical ternary: lazy signed-i64 arms, strict bool guard, IR/ESM round t
 test('ternary precedence is below compare/arithmetic, and both nesting directions are right associative',async()=>{
   const src=[
     'pub fnc precedence(int a,int b,int limit): int {return a + b > limit ? 11 : 22;}',
-    'pub fnc falseNest(bool a,bool b): int {return a ? 1 : b ? 2 : 3;}',
-    'pub fnc trueNest(bool a,bool b): int {return a ? b ? 4 : 5 : 6;}',
-    'pub fnc booleanNest(bool a,bool b): bool {return a ? !b : b ? false : true;}',
+    'pub fnc false_nest(bool a,bool b): int {return a ? 1 : b ? 2 : 3;}',
+    'pub fnc true_nest(bool a,bool b): int {return a ? b ? 4 : 5 : 6;}',
+    'pub fnc boolean_nest(bool a,bool b): bool {return a ? !b : b ? false : true;}',
     'pub fnc grouped(bool a): int {return (a ? 1 : 2) + 40;}'
   ].join('\n');
   const mod=await compiled(src);
   assert.equal(mod.precedence(20n,21n,40n),11n);
   assert.equal(mod.precedence(20n,19n,40n),22n);
-  assert.equal(mod.falseNest(true,false),1n);
-  assert.equal(mod.falseNest(false,true),2n);
-  assert.equal(mod.falseNest(false,false),3n);
-  assert.equal(mod.trueNest(true,true),4n);
-  assert.equal(mod.trueNest(true,false),5n);
-  assert.equal(mod.trueNest(false,true),6n);
-  assert.equal(mod.booleanNest(true,true),false);
-  assert.equal(mod.booleanNest(true,false),true);
-  assert.equal(mod.booleanNest(false,false),true);
+  assert.equal(mod.false_nest(true,false),1n);
+  assert.equal(mod.false_nest(false,true),2n);
+  assert.equal(mod.false_nest(false,false),3n);
+  assert.equal(mod.true_nest(true,true),4n);
+  assert.equal(mod.true_nest(true,false),5n);
+  assert.equal(mod.true_nest(false,true),6n);
+  assert.equal(mod.boolean_nest(true,true),false);
+  assert.equal(mod.boolean_nest(true,false),true);
+  assert.equal(mod.boolean_nest(false,false),true);
   assert.equal(mod.grouped(true),41n);
   assert.equal(mod.grouped(false),42n);
 });
