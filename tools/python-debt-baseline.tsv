@@ -1,0 +1,86 @@
+# Existing Python tooling, kept until it is ported to Rust. Remove entries as files are ported; do not add any.
+.github/workflows/carrier-startup-rollback-induction.yml	line python3 -O verification/carrier_startup_rollback_mutations.py
+.github/workflows/carrier-startup-rollback-induction.yml	line python3 verification/carrier_startup_rollback_mutations.py
+.github/workflows/checked-atomic-sc-reference.yml	line python3 -O formal/replay_checked_atomic_refinement.py
+.github/workflows/checked-atomic-sc-reference.yml	line python3 formal/replay_checked_atomic_refinement.py
+.github/workflows/deadline-reservation-mutations.yml	line python3 -I - <<'PY'
+.github/workflows/dual-budget-accounting-induction-v1.yml	line python3 -I formal/dual-budget-accounting-induction-v1.py
+.github/workflows/durable-upgrade-fenced-reference-v1.yml	line - run: python3 formal/durable-upgrade-fenced-v1.py
+.github/workflows/issuer-authenticated-envelope.yml	line timeout 120s python3 -O verification/issuer_authenticated_envelope.py
+.github/workflows/issuer-authenticated-envelope.yml	line timeout 120s python3 verification/issuer_authenticated_envelope.py
+.github/workflows/issuer-ed25519-rotation.yml	line timeout 120s /usr/bin/python3 -O verification/issuer_ed25519_rotation.py
+.github/workflows/issuer-ed25519-rotation.yml	line timeout 120s /usr/bin/python3 verification/issuer_ed25519_rotation.py
+.github/workflows/issuer-external-anchor.yml	line timeout 120s python3 -O verification/issuer_external_anchor.py
+.github/workflows/issuer-external-anchor.yml	line timeout 120s python3 verification/issuer_external_anchor.py
+.github/workflows/issuer-lost-response.yml	line timeout 120s python3 -O verification/issuer_lost_response.py
+.github/workflows/issuer-lost-response.yml	line timeout 120s python3 verification/issuer_lost_response.py
+.github/workflows/issuer-rotation-certificate.yml	line timeout 120s /usr/bin/python3 -O verification/issuer_rotation_certificate.py
+.github/workflows/issuer-rotation-certificate.yml	line timeout 120s /usr/bin/python3 verification/issuer_rotation_certificate.py
+.github/workflows/issuer-session-fence.yml	line timeout 120s python3 -O verification/issuer_session_fence.py
+.github/workflows/issuer-session-fence.yml	line timeout 120s python3 verification/issuer_session_fence.py
+.github/workflows/issuer-sqlite-crash-recovery.yml	line python3 --version
+.github/workflows/issuer-sqlite-crash-recovery.yml	line timeout 120s python3 -O verification/issuer_sqlite_crash_recovery.py
+.github/workflows/issuer-sqlite-crash-recovery.yml	line timeout 120s python3 verification/issuer_sqlite_crash_recovery.py
+.github/workflows/multi-pool-conservation.yml	line python3 - <<'PY'
+.github/workflows/multi-pool-receipt-identity-product.yml	line python3 formal/verify_receipt_identity_product.py
+.github/workflows/named-integer-normalization.yml	line python3 - <<'PY'
+.github/workflows/ownership-region-epoch-proof.yml	line - name: Replay proof and mutation gates in both Python modes
+.github/workflows/ownership-region-epoch-proof.yml	line python3 "${flags[@]}" formal/check-ownership-handoff-epoch-v1.py formal/OwnershipHandoffEpochU64V1.smt2 | tee "$RUNNER_TEMP/epoch-$mode.log"
+.github/workflows/ownership-region-epoch-proof.yml	line python3 "${flags[@]}" formal/check-region-identity-v1.py formal/OwnershipRegionIdentityV1.smt2 | tee "$RUNNER_TEMP/region-$mode.log"
+.github/workflows/physical-receipt-accounting.yml	line python3 -I -O formal/verify_physical_receipt_mutations.py
+.github/workflows/physical-receipt-accounting.yml	line python3 -I formal/verify_physical_receipt_mutations.py
+.github/workflows/private-ci-v3-sourcefree.yml	line run: python3 scripts/test-publish-private-ci-source-v3.py
+.github/workflows/q15-partition-address.yml	line python3 -I formal/q15-partition/replay.py
+.github/workflows/receipt-accounting-mutations.yml	line python3 verification/receipt-host-mutations/check.py js
+.github/workflows/receipt-host-product.yml	line python3 verification/receipt-host-product/oracle.py node verification/receipt-host-product/adapter.mjs
+.github/workflows/refund-durable-receipt.yml	line timeout 120s python3 -O verification/refund_durable_receipt.py
+.github/workflows/refund-durable-receipt.yml	line timeout 120s python3 verification/refund_durable_receipt.py
+.github/workflows/refund-durable-receipt.yml	line timeout 300s python3 -O verification/refund_durable_receipt_mutations.py
+.github/workflows/refund-durable-receipt.yml	line timeout 300s python3 verification/refund_durable_receipt_mutations.py
+.github/workflows/shared-queue-cas-reference.yml	line python3 -O formal/replay_checked_atomic_cas_rank.py
+.github/workflows/shared-queue-cas-reference.yml	line python3 formal/replay_checked_atomic_cas_rank.py
+.github/workflows/transactional-child-ownership.yml	line python3 -I - <<'PY'
+.github/workflows/worker-slot-identity-induction.yml	line python3 -I - <<'PY'
+.github/workflows/worker-slot-identity-induction.yml	line python3 -m venv "$RUNNER_TEMP/z3-env"
+formal/dual-budget-accounting-induction-v1.py	blob 9c2088a31a8ba3926f53d1e31d2d03cc63c3879e
+formal/durable-upgrade-fenced-v1.py	blob 3b2cd8187d107f4829b983b8f5d9aa6c4bcd585a
+formal/durable-upgrade-fenced-v1.py	blob 3b2cd8187d107f4829b983b8f5d9aa6c4bcd585a
+formal/q15-machine-finish/run.sh	line python3 -I - <<'PY'
+formal/q15-neon/run.sh	line python3 -I - <<'PY'
+formal/q15-partition/replay.py	blob 8b34b01e0b29cb3fc453616fe5e4573a3ef38757
+formal/replay_checked_atomic_cas_rank.py	blob f5bc1017747f8e45f56643ff34c500ceba98143d
+formal/replay_checked_atomic_refinement.py	blob 77d5ceb3f011a7c1770bcb58bc0b84fd9d366437
+formal/verify_physical_receipt_mutations.py	blob 7fff32c80a42936bffb6ee88bd1f28ee9d2166f9
+formal/verify_receipt_identity_product.py	blob 3a518046852e0ba652f3ac35a26a243c1e19b3fa
+formal/verify_receipt_identity_product.py	blob 3a518046852e0ba652f3ac35a26a243c1e19b3fa
+scripts/publish-private-ci-source-v3.py	blob e49376a4c3a9284dd898aac38023196a0876d6dd
+scripts/publish-private-ci-source-v3.py	blob e49376a4c3a9284dd898aac38023196a0876d6dd
+scripts/run-in-private-ci-destination.sh	line exec python3 "$script_dir/publish-private-ci-source-v3.py" "$@"
+scripts/test-publish-private-ci-source-v3.py	blob 19297f260b32afa3febb03624ccd0083b927adab
+scripts/test-publish-private-ci-source-v3.py	blob 19297f260b32afa3febb03624ccd0083b927adab
+tests/machine-v1-suite.py	blob 73aa9b9d38836d17ee3acfa310ef74dfaf9a34ed
+verification/carrier_startup_rollback_mutations.py	blob b815659c393d08fb87324147fb544e889f5d66a0
+verification/carrier_startup_rollback_mutations.py	blob b815659c393d08fb87324147fb544e889f5d66a0
+verification/issuer_authenticated_envelope.py	blob aff98ac0377a652d5437ef163ad7be809dfefd07
+verification/issuer_authenticated_envelope.py	blob aff98ac0377a652d5437ef163ad7be809dfefd07
+verification/issuer_ed25519_rotation.py	blob 86cac2c9e58f12e40b4881e9139d91654b8fd4de
+verification/issuer_ed25519_rotation.py	blob 86cac2c9e58f12e40b4881e9139d91654b8fd4de
+verification/issuer_external_anchor.py	blob 1a998df9ad1c1b1fcb981809231184fbba2ed7cc
+verification/issuer_external_anchor.py	blob 1a998df9ad1c1b1fcb981809231184fbba2ed7cc
+verification/issuer_lost_response.py	blob a898a1e369f12e915b2ed2ca82588c84e6c3396e
+verification/issuer_lost_response.py	blob a898a1e369f12e915b2ed2ca82588c84e6c3396e
+verification/issuer_rotation_certificate.py	blob 7c053c4faccb2375c4d31f84a023db1bf7d06133
+verification/issuer_rotation_certificate.py	blob 7c053c4faccb2375c4d31f84a023db1bf7d06133
+verification/issuer_session_fence.py	blob 8c708b4c7c3738eb7af01082ed483e36c37e65e7
+verification/issuer_session_fence.py	blob 8c708b4c7c3738eb7af01082ed483e36c37e65e7
+verification/issuer_sqlite_crash_recovery.py	blob bf61f5349e4a37d149bf1634ff2dea532b0f9100
+verification/issuer_sqlite_crash_recovery.py	blob bf61f5349e4a37d149bf1634ff2dea532b0f9100
+verification/owned_scalar_storage.py	blob 78ddf45e371a96eb4ab6b2e53320686804bf04b4
+verification/receipt-host-mutations/check.py	blob 6f88e54e3ef0297c22632d5d620053652d305008
+verification/receipt-host-mutations/check.py	blob 6f88e54e3ef0297c22632d5d620053652d305008
+verification/receipt-host-product/oracle.py	blob 6b9369b5adf1783a36a0e088d730b9e0a1afefe6
+verification/receipt-host-product/oracle.py	blob 6b9369b5adf1783a36a0e088d730b9e0a1afefe6
+verification/refund_durable_receipt.py	blob c4248dfb6fad40729f7810e6ca1c7f8141896e60
+verification/refund_durable_receipt.py	blob c4248dfb6fad40729f7810e6ca1c7f8141896e60
+verification/refund_durable_receipt_mutations.py	blob fe34d8adc710221648fca970450e650dd1204e96
+verification/refund_durable_receipt_mutations.py	blob fe34d8adc710221648fca970450e650dd1204e96
