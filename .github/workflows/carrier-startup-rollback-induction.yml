@@ -1,10 +1,10 @@
 name: Carrier startup rollback induction
 on:
   pull_request:
-    paths: ['formal/CarrierStartupRollbackInduction.smt2', 'verification/carrier_startup_rollback_mutations.py', '.github/workflows/carrier-startup-rollback-induction.yml']
+    paths: ['formal/CarrierStartupRollbackInduction.smt2', 'formal/replay_proof_models.rs', '.github/workflows/carrier-startup-rollback-induction.yml']
   push:
     branches: [main]
-    paths: ['formal/CarrierStartupRollbackInduction.smt2', 'verification/carrier_startup_rollback_mutations.py', '.github/workflows/carrier-startup-rollback-induction.yml']
+    paths: ['formal/CarrierStartupRollbackInduction.smt2', 'formal/replay_proof_models.rs', '.github/workflows/carrier-startup-rollback-induction.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,6 +17,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: 1.88.0
       - name: Install solver
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
       - name: Exact inductive proof and counterexamples
@@ -31,8 +34,9 @@ jobs:
           test ! -s "$RUNNER_TEMP/startup-induction-errors"
           { for i in {1..8}; do echo unsat; done; for i in {1..8}; do echo sat; done; } > "$RUNNER_TEMP/startup-induction-expected"
           diff -u "$RUNNER_TEMP/startup-induction-expected" "$RUNNER_TEMP/startup-induction-results"
-          test "$(git hash-object verification/carrier_startup_rollback_mutations.py)" = b815659c393d08fb87324147fb544e889f5d66a0
-          python3 verification/carrier_startup_rollback_mutations.py
-          python3 -O verification/carrier_startup_rollback_mutations.py
+          rustc --edition=2021 -D warnings --test formal/replay_proof_models.rs -o "$RUNNER_TEMP/replay-tests"
+          "$RUNNER_TEMP/replay-tests"
+          rustc --edition=2021 -D warnings formal/replay_proof_models.rs -o "$RUNNER_TEMP/replay"
+          "$RUNNER_TEMP/replay" carrier-startup
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
