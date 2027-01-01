@@ -1,7 +1,7 @@
 name: Checked atomic SC reference model
 on:
   pull_request:
-    paths: ['formal/checked_atomic_refinement.smt2','formal/replay_checked_atomic_refinement.py','docs/checked-atomic-sc-reference.md','.github/workflows/checked-atomic-sc-reference.yml']
+    paths: ['formal/checked_atomic_refinement.smt2','formal/replay_proof_models.rs','docs/checked-atomic-sc-reference.md','.github/workflows/checked-atomic-sc-reference.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,6 +14,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: 1.88.0
       - name: Verify exact reference and solve full-width obligations
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -21,9 +24,11 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object formal/checked_atomic_refinement.smt2)" = 6bae04ccafadefbf58a038a30fbefcfb2f6cb0fe
-          test "$(git hash-object formal/replay_checked_atomic_refinement.py)" = 77d5ceb3f011a7c1770bcb58bc0b84fd9d366437
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
-          python3 formal/replay_checked_atomic_refinement.py
-          python3 -O formal/replay_checked_atomic_refinement.py
+          z3 --version
+          rustc --edition=2021 -D warnings --test formal/replay_proof_models.rs -o "$RUNNER_TEMP/replay-tests"
+          "$RUNNER_TEMP/replay-tests"
+          rustc --edition=2021 -D warnings formal/replay_proof_models.rs -o "$RUNNER_TEMP/replay"
+          "$RUNNER_TEMP/replay" atomic-refinement
           test -z "$(git status --porcelain --untracked-files=all)"
