@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: atto-lang/atto-platform-conformance
-          ref: 8f7ca8e431570572876ea83389b99d1273f64eb3
+          ref: 49fdd43556fe13adf28d9afe3e410c8bae32e8cc
           path: conformance
           persist-credentials: false
           sparse-checkout: |
