@@ -145,9 +145,62 @@ fn take_known(baseline: &mut BTreeMap<String, usize>, entry: &str) -> bool {
     }
 }
 
+/// Entries that `current` has and `base` does not, so nobody can list new debt as old.
+fn added_entries(base: &BTreeMap<String, usize>, current: &BTreeMap<String, usize>) -> Vec<String> {
+    current
+        .iter()
+        .filter(|(entry, count)| **count > base.get(*entry).copied().unwrap_or(0))
+        .map(|(entry, _)| entry.clone())
+        .collect()
+}
+
+/// Reads the baseline at `revision`. Returns None when that revision has no baseline yet.
+fn baseline_at(root: &str, revision: &str) -> Result<Option<BTreeMap<String, usize>>, String> {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(["-C", root])
+            .args(args)
+            .output()
+            .map_err(|error| format!("git: {error}"))
+    };
+    let listed = git(&[
+        "ls-tree",
+        "--name-only",
+        "--full-tree",
+        revision,
+        "--",
+        BASELINE,
+    ])?;
+    if !listed.status.success() {
+        return Err(format!("cannot read base revision {revision}"));
+    }
+    if listed.stdout.is_empty() {
+        return Ok(None);
+    }
+    let shown = git(&["show", &format!("{revision}:{BASELINE}")])?;
+    if !shown.status.success() {
+        return Err(format!("cannot read {BASELINE} at {revision}"));
+    }
+    parse_baseline(&String::from_utf8_lossy(&shown.stdout)).map(Some)
+}
+
 fn main() {
     let root = env::args().nth(1).unwrap_or_else(|| ".".to_string());
-    let print_baseline = env::args().nth(2).as_deref() == Some("--print-baseline");
+    let options: Vec<String> = env::args().skip(2).collect();
+    let (print_baseline, base) = match options
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [] => (false, None),
+        ["--print-baseline"] => (true, None),
+        ["--base", revision] => (false, Some(revision.to_string())),
+        _ => {
+            eprintln!("usage: no-python-check [root] [--print-baseline | --base <revision>]");
+            process::exit(2);
+        }
+    };
     let output = Command::new("git")
         .args(["-C", &root, "ls-files", "--stage", "-z"])
         .output()
@@ -168,6 +221,25 @@ fn main() {
             process::exit(2);
         }
     };
+
+    let mut added = 0usize;
+    if let Some(revision) = base {
+        match baseline_at(&root, &revision) {
+            Ok(Some(previous)) => {
+                for entry in added_entries(&previous, &baseline) {
+                    eprintln!(
+                        "{BASELINE}: entries may only be removed, but this was added: {entry}"
+                    );
+                    added += 1;
+                }
+            }
+            Ok(None) => println!("{revision} has no {BASELINE}; accepting it as the first one"),
+            Err(problem) => {
+                eprintln!("{problem}");
+                process::exit(2);
+            }
+        }
+    }
 
     let (mut new, mut known) = (0usize, 0usize);
     for raw in output
@@ -207,8 +279,10 @@ fn main() {
         eprintln!("{BASELINE}: remove {count} stale entry: {entry}");
         stale += count;
     }
-    if new > 0 || stale > 0 {
-        eprintln!("{new} new Python policy violation(s), {stale} stale baseline entries");
+    if new > 0 || stale > 0 || added > 0 {
+        eprintln!(
+            "{new} new Python policy violation(s), {stale} stale and {added} added baseline entries"
+        );
         process::exit(1);
     }
     println!("No new Python tooling. Existing violations still to port to Rust: {known}");
@@ -304,6 +378,26 @@ mod tests {
         ));
         assert!(take_known(&mut baseline, &entry("a.py", "b1", "")));
         assert!(!take_known(&mut baseline, &entry("a.py", "b1", "")));
+    }
+
+    #[test]
+    fn baseline_entries_may_only_be_removed() {
+        let base = parse_baseline("a.py\tblob b1\nx.sh\tline python3 a.py\n").unwrap();
+        let smaller = parse_baseline("a.py\tblob b1\n").unwrap();
+        assert!(added_entries(&base, &base).is_empty());
+        assert!(added_entries(&base, &smaller).is_empty());
+        for extra in [
+            "b.py\tblob b2",
+            "a.py\tblob b2",
+            "x.sh\tline python3 a.py\nx.sh\tline python3 a.py",
+        ] {
+            let grown = parse_baseline(extra).unwrap();
+            assert_eq!(
+                added_entries(&base, &grown).len(),
+                1,
+                "must reject {extra:?}"
+            );
+        }
     }
 
     #[test]
