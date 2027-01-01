@@ -48,7 +48,7 @@ Accepted declaration behavior includes:
 - fieldless zero-argument construction via Java-reference spelling `new X()`.
 - out-of-line methods, `mtd (X self) name(...)`, before or after the class. The receiver may also be written `(self: X)`, `(X)` or `(X _)`.
 
-An out-of-line method produces the same IR as one written in the class body. It shares the class's name+arity slots, counts toward its interfaces, and is private unless it says `pub`. A `mut` receiver, a class with mutable private state and an unknown class are errors.
+An out-of-line method produces the same IR as one written in the class body. It shares the class's name+arity slots, counts toward its interfaces, and is private unless it says `pub`. An unknown class is an error.
 
 A private class with `let int` fields can also be written to, by methods inside or outside it:
 
