@@ -12,6 +12,7 @@ import {lowerContextualScalar} from './contextual-scalar-v1.mjs';
 import {selectTrapStatusProjection} from './trap-status-projection-v2.mjs';
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {joinModuleNames} from './module-names.mjs';
+import {joinLibraryNames} from './library-names.mjs';
 import {validateNamedStageBody,emitNamedStage} from './closed-named-stage.mjs';
 import {lowerVerifiedQuantitySource} from './verified-quantity-source.mjs';
 import {MEASURE_SOURCE,requestsMeasurePrelude} from './measure-prelude.mjs';
@@ -5906,7 +5907,7 @@ function admitUnusedRefinementsBeforeCheckedUnwrap(tokens){
 }
 
 export function compileToProgramIRV2(source, options) {
-  const rawTokens=joinModuleNames(tokenize(source,false,false,options?.stdout===true,true,true,true),fail);
+  const rawTokens=joinLibraryNames(joinModuleNames(tokenize(source,false,false,options?.stdout===true,true,true,true),fail));
   const sourceTokens=lowerClosedReceiver(new Parser(rawTokens),fail);
   const transfers=new Set(sourceTokens.filter(t=>t.kind==='captureTake'));
   checkSession(sourceTokens,fail);

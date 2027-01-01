@@ -9,9 +9,9 @@ async function execute(js,expected){
   const guest=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
   assert.equal(guest.main(),BigInt(expected));
 }
-for(const id of ['std/testing_scalar','std/testing_scalar.atto','atto.std/testing_scalar','atto.std/testing_scalar.atto']){
+for(const id of ['std.testing_scalar','"std.testing_scalar"','"std/testing_scalar"','"std/testing_scalar.atto"','"atto.std/testing_scalar"','"atto.std/testing_scalar.atto"']){
   test('std stays hosted even if scalar or unused '+id,async()=>{
-    const decl=`import fnc equal_int from "${id}"; `;
+    const decl=`import fnc equal_int from ${id}; `;
     const body='pub fnc main():int{return equal_int(42,42);}';
     await execute(compileProgramV2(decl+body),0);
     assert.throws(()=>compileFreestandingCore(decl+'namespace core; '+body),/E_CORE_LAYER/);
