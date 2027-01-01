@@ -61,7 +61,8 @@ test('an out-of-line method satisfies an interface',()=>{
 test('malformed receivers fail closed',()=>{
   const cases=[
     ['pub mtd (Y self) f(int a): int { return a; }',/unknown class Y/],
-    ['pub mtd (mut X self) f(int a): int { return a; }',/mutable out-of-line receiver/],
+    ['pub mtd (mut X) f(int a): int { return a; }',/expected self/],
+    ['pub mtd (mut) f(int a): int { return a; }',/./],
     ['pub mtd (X self) f(self, int a): int { return a; }',/receiver is already declared/],
     ['pub mtd (X self) mtd f(int a): int { return a; }',/DUPLICATE_METHOD_INTRODUCER/],
     ['pub mtd (X other) f(int a): int { return a; }',/expected \)/],
@@ -118,4 +119,74 @@ test('serialized IR cannot use a void method as a value',()=>{
   const intCall=structuredClone(ir);
   intCall.functions[0].body.call={kind:'int',value:'1'};
   assert.throws(()=>compileProgramIRV2(intCall),/void-call sequence requires a direct call/);
+});
+
+const COUNTER='define class Counter as let int count = 2; end';
+const ADD='add(int by): int { set self.count <- self.count + by; return self.count; }';
+const GET='pub mtd (self: Counter) get(): int { return self.count; }';
+const counter=(...lines)=>file(COUNTER,...lines);
+
+test('a method outside its class writes fields through a mut receiver, in both parameter orders',async()=>{
+  for(const receiver of ['mut self: Counter','mut Counter self','Counter'])
+    for(const params of ['int by, bool twice','by: int, twice: bool','int by, twice: bool'])
+      for(const write of ['set self.count <- ','set self.count = ','self.count = ']){
+        const method=`pub mtd (${receiver}) add(${params}): int { ${write}self.count + (if twice then by * 2 else by fi); return self.count; }`;
+        const source=main('val c = new Counter(); const a = c.add(5, false); return c.add(a, true) * 2;');
+        for(const lines of [[COUNTER,method,source],[method,source,COUNTER]])
+          assert.equal((await load(file(...lines))).main(),42n,lines.join('\n'));
+      }
+});
+
+test('fields, arguments and results keep their source order',async()=>{
+  const run=async(body,...methods)=>(await load(counter('pub mtd (mut self: Counter) '+ADD,GET,...methods,main(body)))).main();
+  const start='val c = new Counter(); ';
+  assert.equal(await run(start+'const a = c.add(30); const b = c.add(10); return c.get();'),42n);
+  assert.equal(await run(start+'val d = new Counter(); const a = c.add(8); const b = d.add(50); return c.get() * 100 + d.get();'),1052n);
+  // The left side reads the field before the right side writes it, and the other way round.
+  assert.equal(await run(start+'return c.get() * 100 + c.add(1);'),203n);
+  assert.equal(await run(start+'return c.add(1) * 100 + c.get();'),303n);
+  const zero='pub mtd (mut self: Counter) zero(int a, int b): void { set self.count <- a; set self.count <- self.count - b; }';
+  assert.equal(await run(start+'c.zero(50, 8); return c.get();',zero),42n);
+  assert.equal(await run(start+'c.zero(50, 9); const a = c.add(1); return a;',zero),42n);
+  // An argument that the method ignores, and an update that nobody reads, still trap.
+  const skip='pub mtd (mut self: Counter) skip(int a): int { set self.count <- 1; return self.count; }';
+  await assert.rejects(run(start+'return c.skip(9223372036854775807 + 1);',skip),/overflow/i);
+  await assert.rejects(run(start+'const a = c.add(9223372036854775807); return 0;'),/overflow/i);
+});
+
+test('the receiver decides what a method may write and who may call it',()=>{
+  const call=' return c.add(40);';
+  const refuse=(pattern,...lines)=>assert.throws(()=>compileProgramV2(file(...lines)),pattern,lines.join('\n'));
+  for(const receiver of ['self: Counter','Counter self'])
+    refuse(/E_RECEIVER_READONLY/,COUNTER,`pub mtd (${receiver}) ${ADD}`,main('val c = new Counter();'+call));
+  // The write is found in a method that nobody calls too.
+  refuse(/E_RECEIVER_READONLY/,COUNTER,'pub mtd (self: Counter) '+ADD,'pub mtd (mut self: Counter) two(): int { return 2; }',main('return 1;'));
+  for(const receiver of ['mut self: Counter','Counter'])
+    refuse(/write requires mutable receiver/,COUNTER,`pub mtd (${receiver}) ${ADD}`,main('const c = new Counter();'+call));
+  // A mut receiver needs a writable object even when the body writes nothing.
+  refuse(/write requires mutable receiver/,COUNTER,'pub mtd (mut self: Counter) two(): int { return 2; }',main('const c = new Counter(); return c.two();'));
+  const box='define class Box as end',pick='pub mtd (mut self: Box) pick(a: int, int b): int { return a - b; }';
+  refuse(/write requires mutable receiver/,box,pick,main('const x = new Box(); return x.pick(50, 8);'));
+  refuse(/private method call/,COUNTER,'mtd (mut self: Counter) '+ADD,main('val c = new Counter();'+call));
+  refuse(/duplicate method name\/arity Counter\.add\/1/,COUNTER,'pub mtd (self: Counter) add(int by): int { return by; }',
+    'pub mtd (mut self: Counter) add(by: int): int { set self.count <- by; return by; }',main('return 1;'));
+  refuse(/undeclared field/,COUNTER,'pub mtd (mut self: Counter) bad(): int { set self.other <- 1; return 1; }',main('return 1;'));
+  refuse(/unresolved identifier/,COUNTER,'pub mtd (mut self: Counter) bad(): int { set self.count <- other; return 1; }',main('return 1;'));
+  refuse(/expected int/,COUNTER,'pub mtd (mut self: Counter) bad(bool on): int { set self.count <- on; return 1; }',main('return 1;'));
+  refuse(/must be used/,COUNTER,'pub mtd (mut self: Counter) '+ADD,main('val c = new Counter(); c.add(1); return 1;'));
+});
+
+test('a mut receiver works on a class without fields, and a reader on a class with one',async()=>{
+  const box=file('define class Box as end','pub mtd (mut self: Box) pick(a: int, int b): int { return a - b; }');
+  assert.equal((await load(file(box,main('val x = new Box(); return x.pick(50, 8);')))).main(),42n);
+  assert.equal((await load(counter(GET,main('val c = new Counter(); return c.get() * 21;')))).main(),42n);
+});
+
+test('methods in the class and outside it share the fields',async()=>{
+  const source=file('define class Pair as','  private let int left = 1;','  private let int right = 2;',
+    '  pub mtd grow(int by): int { set self.left <- self.left + by; return self.right; }','end',
+    'pub mtd (mut self: Pair) swap(): void { set self.right <- self.left; return; }',
+    'pub mtd (Pair self) get_right(): int { return self.right; }',
+    main('val p = new Pair(); const a = p.grow(39); p.swap(); return p.get_right() + a;'));
+  assert.equal((await load(source)).main(),42n);
 });
