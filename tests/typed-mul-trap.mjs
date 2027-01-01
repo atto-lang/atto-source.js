@@ -11,11 +11,11 @@ pub fnc recover(int a,int b):int { val r=trap! product(a,b); return r.is_err()?4
 pub fnc unwrap(int a,int b):int { val r=trap! product(a,b); return r.unwrap(); }
 pub fnc nested(int a,int b):int { val r=trap! product(a,b); val s=trap! r; return s.is_err()?42:s.unwrap(); }
 fnc sequence(int a,int b,int d):int { return product(a,b)/d; }
-pub fnc sequencePlain(int a,int b,int d):int { return sequence(a,b,d); }
-pub fnc sequenceUnwrap(int a,int b,int d):int { val r=trap! sequence(a,b,d); return r.unwrap(); }
-pub fnc sequenceRecover(int a,int b,int d):int { val r=trap! sequence(a,b,d); return r.is_err()?42:r.unwrap(); }
+pub fnc sequence_plain(int a,int b,int d):int { return sequence(a,b,d); }
+pub fnc sequence_unwrap(int a,int b,int d):int { val r=trap! sequence(a,b,d); return r.unwrap(); }
+pub fnc sequence_recover(int a,int b,int d):int { val r=trap! sequence(a,b,d); return r.is_err()?42:r.unwrap(); }
 fnc terminal():int { panic! new Error("terminal"); }
-pub fnc panicCase():int { val r=trap! terminal(); return r.is_err()?42:r.unwrap(); }
+pub fnc panic_case():int { val r=trap! terminal(); return r.is_err()?42:r.unwrap(); }
 `;
 const overflow=e=>e instanceof RangeError&&e.name==='ArithmeticOverflowError'&&e.code==='integer_overflow'&&e.abiCode===65537&&Object.isFrozen(e);
 const unwrapError=e=>e instanceof Error&&e.name==='ResultUnwrapError'&&overflow(e.cause)&&Object.isFrozen(e);
@@ -31,7 +31,7 @@ export function qualify(g){
     calls+=5;
   }
   for(const name of ['plain','classify','recover','unwrap','nested'])assert.throws(()=>g[name](1,2n),TypeError);
-  assert.throws(()=>g.panicCase(),e=>e.effect==='panic');
+  assert.throws(()=>g.panic_case(),e=>e.effect==='panic');
   assert.equal(g.recover(6n,7n),42n);
   assert.deepEqual({values,overflows,calls},{values:99,overflows:70,calls:845});
   return {values,overflows,calls,foreign:5,terminal:1,reuse:1};
@@ -49,21 +49,21 @@ function qualifySequence(g){
     else{category='normal';value=p/d;}
     counts[category]++;
     if(category==='normal'){
-      assert.equal(g.sequencePlain(a,b,d),value);
-      assert.equal(g.sequenceUnwrap(a,b,d),value);
-      assert.equal(g.sequenceRecover(a,b,d),value);
+      assert.equal(g.sequence_plain(a,b,d),value);
+      assert.equal(g.sequence_unwrap(a,b,d),value);
+      assert.equal(g.sequence_recover(a,b,d),value);
     }else{
       const error=category==='divideZero'?zero:overflow;
-      assert.throws(()=>g.sequencePlain(a,b,d),error);
-      assert.throws(()=>g.sequenceUnwrap(a,b,d),e=>e.name==='ResultUnwrapError'&&Object.isFrozen(e)&&error(e.cause));
+      assert.throws(()=>g.sequence_plain(a,b,d),error);
+      assert.throws(()=>g.sequence_unwrap(a,b,d),e=>e.name==='ResultUnwrapError'&&Object.isFrozen(e)&&error(e.cause));
       // trap! catches either arithmetic category; this is NOT a typed catch.
-      assert.equal(g.sequenceRecover(a,b,d),42n);
+      assert.equal(g.sequence_recover(a,b,d),42n);
     }
   }
   assert.equal(Object.values(counts).reduce((a,b)=>a+b,0),2197);
   assert.ok(Object.values(counts).every(n=>n>0));
   // Explicit first-failure witness: overflow must win over zero divisor.
-  assert.throws(()=>g.sequencePlain(MAX,2n,0n),overflow);
+  assert.throws(()=>g.sequence_plain(MAX,2n,0n),overflow);
   return counts;
 }
 async function main(){

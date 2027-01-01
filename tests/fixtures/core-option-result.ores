@@ -14,8 +14,8 @@ define module core as
       return Ok(x);
     fi
   }
-  pub fnc fallback(Option<int> x,int defaultValue): int {
-    return Option.unwrap_or(x,defaultValue);
+  pub fnc fallback(Option<int> x,int default_value): int {
+    return Option.unwrap_or(x,default_value);
   }
   pub fnc contains(Option<int> x): bool {
     return Option.is_some(x);
