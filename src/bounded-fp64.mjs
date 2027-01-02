@@ -32,7 +32,7 @@ export function compileBoundedFP64(source) {
   if(!probe)need('main');
   need('(');
   let selector;
-  const reserved=new Set(['_','pub','fnc','return','val','if','then','fi','else','let','const','true','false','for','while','int','float','void','eq','neq']);
+  const reserved=new Set(['_','pub','fnc','return','val','if','do','then','fi','else','let','const','true','false','for','while','int','float','void','eq','neq']);
   if(probe){
     need('int');
     if(peek()?.kind!=='id'||reserved.has(peek().value))fail('E_RESERVED');
@@ -94,13 +94,18 @@ export function compileBoundedFP64(source) {
   while(!eat('return')){
     if(++count>1024)fail('E_SOURCE_LIMIT');
     nodes=0;
-    if(eat('if')){
+    const prefix=eat('do');
+    if(prefix||eat('if')){
+      if(prefix)need('if');
       const left=expr();
       const op=eat('neq')||eat('!=')?'!==':eat('eq')||eat('==')?'===':fail();
       const right=expr();
-      need('then');need('return');
+      const braced=!prefix&&eat('{');
+      // Keep bare 'then' for callers of the migration-compatible profile.
+      if(prefix||(!braced&&!eat('do')))need('then');
+      need('return');
       out.push('if('+left+op+right+')return '+integer()+'n;');
-      need(';');need('fi');
+      need(';');need(braced?'}':'fi');
     }else{
       const dst=cell(false);need('=');
       out.push(dst+'='+expr()+';');need(';');
