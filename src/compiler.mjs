@@ -1821,7 +1821,7 @@ export function compile(source) {
   if (typeof source === "string" && source.includes("Signal")) {
     const ts = checkedSourceTokens(source, true);
     if (ts.some((t,i) => t.value === "Signal" && ts[i-1]?.value === "=" && ts[i+1]?.value === "<"))
-      return emitReactiveInt(ts, CompileError);
+      return emitReactiveInt(ts, CompileError, AGGREGATE_RESERVED_WORDS);
   }
   // Match real declarations only. Keep scalar IR and untrusted entry points
   // closed until they can represent and meter nominal Result operations.

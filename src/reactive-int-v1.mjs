@@ -1,18 +1,15 @@
 // Trusted direct ESM profile only. Source names are map keys, never emitted.
 // Bounded straight-line main, earlier declarations only, no escaping handles.
-export function emitReactiveInt(tokens, CompileError) {
+export function emitReactiveInt(tokens, CompileError, reserved) {
   let i = 0;
   const bindings = new Map();
+  const helpers = new Map();
   const code = [
     "import { create_reactive_runtime } from '@atto-lang/source-js/reactive-state-v1';",
     'function checked(x) {',
     '  if (BigInt.asIntN(64,x) !== x) throw new RangeError("E_REACTIVE_OVERFLOW");',
     '  return x;',
     '}',
-    'export function main() {',
-    '  const { signal, computed, reactive_scope, batch } = create_reactive_runtime();',
-    '  const scope = reactive_scope();',
-    '  try {',
   ];
   const fail = message => { throw new CompileError('E_REACTIVE_INT: ' + message, tokens[i]); };
   const at = value => tokens[i]?.value === value;
@@ -57,32 +54,48 @@ export function emitReactiveInt(tokens, CompileError) {
     take('.', 'get', '(', ')');
     return b.id + '.get()';
   }
-  function conditional() {
+  function conditional(budget) {
     take('{', 'if');
     const condition = booleanValue();
     take('then', 'return');
-    const yes = expression();
+    const yes = expression(null, 0, 0, budget);
     take(';', 'fi', 'return');
-    const no = expression();
+    const no = expression(null, 0, 0, budget);
     take(';', '}');
     return '(' + condition + ' ? ' + yes + ' : ' + no + ')';
   }
-  function expression(parameter = null, min = 0, depth = 0) {
+  // Count each operand, operator and call at every invocation, not just
+  // once per declaration. Charge both arms even though execution is lazy.
+  function charge(budget, units = 1) {
+    if (budget && (budget.work += units) > 2048) fail('computed work limit');
+  }
+  function expression(parameter = null, min = 0, depth = 0, budget = null) {
     if (depth > 32) fail('expression depth limit');
     let value;
     if (at('(')) {
       i++;
-      value = expression(parameter, 0, depth + 1);
+      value = expression(parameter, 0, depth + 1, budget);
       take(')');
     } else if (tokens[i]?.kind === 'int') {
+      charge(budget);
       const n = BigInt(tokens[i].value.replaceAll('_',''));
       if (n > 9223372036854775807n) fail('integer out of range');
       value = n + 'n';
       i++;
     } else {
       const key = name();
+      charge(budget);
       if (key === parameter) value = 'v';
-      else {
+      else if (budget && at('(')) {
+        const callee = helpers.get(key);
+        if (!callee) fail('expected earlier pure integer helper: ' + key);
+        charge(budget, callee.work);
+        take('(');
+        const argument = expression(parameter, 0, depth + 1, budget);
+        take(')');
+        value = callee.id + '(' + argument + ')';
+      } else {
+        if (budget?.helper) fail('pure integer helper cannot capture ' + key);
         const b = lookup(key, 'read');
         if (b.boolean || b.text) fail('expected int');
         take('.');
@@ -96,7 +109,8 @@ export function emitReactiveInt(tokens, CompileError) {
       const precedence = at('*') ? 2 : 1;
       if (precedence < min) break;
       const op = tokens[i++].value;
-      const rhs = expression(parameter, precedence + 1, depth + 1);
+      charge(budget);
+      const rhs = expression(parameter, precedence + 1, depth + 1, budget);
       value = 'checked(' + value + op + rhs + ')';
     }
     return value;
@@ -139,7 +153,34 @@ export function emitReactiveInt(tokens, CompileError) {
     code.push('    ' + mutation(true));
   }
   if (tokens.length > 2048) fail('token limit');
+  // Admit only closed unary int -> int helpers before main. Register after
+  // checking the entire body so no recursive or unresolved edges can enter.
+  while (at('pure')) {
+    if (helpers.size >= 16) fail('pure helper count limit');
+    take('pure', 'fnc');
+    const key = name();
+    if (helpers.has(key) || reserved.has(key) || key === 'batch' || key === 'string')
+      fail('duplicate or reserved pure helper');
+    take('(', 'int');
+    const parameter = name();
+    if (parameter === key || helpers.has(parameter) || reserved.has(parameter) || parameter === 'string')
+      fail('ambiguous or reserved pure parameter');
+    take(')');
+    take(at('->') ? '->' : ':', 'int', '{', 'return');
+    const budget = {work: 0, helper: true};
+    const body = expression(parameter, 0, 0, budget);
+    take(';', '}');
+    const id = 'h' + helpers.size;
+    helpers.set(key, {id, work: budget.work});
+    code.push('function ' + id + '(v) { return ' + body + '; }');
+  }
   take('pub','fnc','main','(',')',':','int','{');
+  code.push(
+    'export function main() {',
+    '  const { signal, computed, reactive_scope, batch } = create_reactive_runtime();',
+    '  const scope = reactive_scope();',
+    '  try {',
+  );
   while (!at('return')) {
     if (!at('const')) {
       statement();
@@ -147,7 +188,7 @@ export function emitReactiveInt(tokens, CompileError) {
     }
     take('const');
     const key = name();
-    if (bindings.has(key)) fail('duplicate binding');
+    if (bindings.has(key) || helpers.has(key)) fail('duplicate binding');
     if (bindings.size >= 64) fail('binding limit');
     let annotation;
     if (at(':')) {
@@ -222,8 +263,11 @@ export function emitReactiveInt(tokens, CompileError) {
           take('eq');
           value = '(' + left + ' === ' + operand() + ')';
         }
+      } else if (!cell) {
+        const budget = {work: 0};
+        value = at('{') ? conditional(budget) : expression(null, 0, 0, budget);
       } else {
-        value = text ? stringValue() : boolean ? booleanValue() : (!cell && at('{') ? conditional() : expression());
+        value = text ? stringValue() : boolean ? booleanValue() : expression();
       }
       init = (cell ? 'signal(' : 'computed(() => ') + value + ')';
       read = true;
