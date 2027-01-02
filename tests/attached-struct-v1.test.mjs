@@ -469,3 +469,16 @@ test('zero-width values cannot bypass field or parameter budgets',()=>{
   assert.throws(()=>compileAttachedStruct(guest('define struct B {'+names.join(';')+';}')),/leaf limit/);
   assert.throws(()=>compileAttachedStruct(guest('define struct B {} with {constructor('+names.join(',')+'){}}')),/formal budget|formal limit/);
 });
+
+test('checked omission expressions see only earlier bound slots',async()=>{
+  const program=(expr,args)=>'define struct A {int n;} with {constructor(x: int, y?: int ??='+expr+
+    ', z?: int ??= y*2){self.n=z;}} fnc main():int{const A a=A::make('+args+');return a.n;}';
+  const compile=(expr,args)=>compileAttachedStruct(program(expr,args),{omissionDefaults:true});
+  assert.equal(await run(compile('x+1','20')),42n);
+  assert.equal(await run(compile('x+1','x:20,z:11')),11n);
+  assert.equal(await run(compile('x+1','y:21,x:9223372036854775807')),42n);
+  await assert.rejects(run(compile('x+1','9223372036854775807')),/E_OVERFLOW/);
+  assert.throws(()=>compile('z+1','1,2,3'),/unknown parameter/);
+  assert.throws(()=>compile('self.n','1,2,3'),/self unavailable/);
+  assert.throws(()=>compile('true','1,2,3'),/default type mismatch/);
+});
