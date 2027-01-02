@@ -193,14 +193,23 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
     fail('empty program');
   const classNames=new Set(),classHeaders=sourceClasses.map(cls=>{
     const hasField=Object.hasOwn(cls,'finalInt');
-    record(cls,hasField?['name','pub','methods','finalInt']:['name','pub','methods'],'class');
+    const stored=Object.hasOwn(cls,'fields');
+    if(stored&&hasField)fail('conflicting class field forms');
+    record(cls,['name','pub','methods',...(hasField?['finalInt']:stored?['fields']:[])],'class');
+    const fields=stored?sequence(cls.fields,256,'class fields').map(field=>{
+      record(field,['name','pub','initial'],'class field');
+      if(typeof field.pub!=='boolean')fail('invalid field visibility');
+      return {name:classIdent(field.name,'class field'),pub:field.pub,initial:int(field.initial)};
+    }):null;
+    if(stored&&!fields.length)fail('redundant empty fields');
+    if(fields&&new Set(fields.map(f=>f.name)).size!==fields.length)fail('duplicate class field');
     const finalInt=hasField?classIdent(cls.finalInt,'final int field'):null;
     const name=classIdent(cls.name,'class name');
     if(classNames.has(name)||seenModules.has(name))fail('duplicate class/module '+name);
     classNames.add(name);
     if(typeof cls.pub!=='boolean')fail('invalid class visibility');
     const slots=new Set(),methods=sequence(cls.methods,256,'class methods').map(method=>{
-      record(method,['name','pub','params','paramTypes','returnType','body'],'class method');
+      record(method,['name','pub','params','paramTypes','returnType','body',...(stored?['steps']:[])],'class method');
       const methodName=callableIdent(method.name,'method name');
       if(typeof method.pub!=='boolean')fail('invalid method visibility');
       const params=sequence(method.params,32,'method parameters').map(p=>classIdent(p,'method parameter'));
@@ -219,10 +228,11 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
       if(slots.has(slot))fail('duplicate caller-visible method arity '+name+'.'+slot);
       slots.add(slot);
       return {name:methodName,pub:method.pub,params:[...params],
-        paramTypes:[...paramTypes],returnType,body:method.body};
+        paramTypes:[...paramTypes],returnType,body:method.body,
+        ...(stored?{steps:sequence(method.steps,32,'method steps')}:{})};
     });
-    if(finalInt&&methods.some(m=>m.name===finalInt))fail('conflicting field and method');
-    return {name,pub:cls.pub,methods,...(finalInt?{finalInt}:{})};
+    if(methods.some(m=>m.name===finalInt||fields?.some(f=>f.name===m.name)))fail('conflicting field and method');
+    return {name,pub:cls.pub,methods,...(finalInt?{finalInt}:{}),...(fields?{fields}:{})};
   });
   const slots=new Set(),symbolKinds=new Map(),exportNames=new Set(moduleNames);
   const headers=sourceFunctions.map(f=>{
@@ -493,6 +503,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         if(expected!=='symbol')fail('Symbol literal type mismatch');
         return {kind:'symbol',value:symbolName(expr.value)};
       case 'newClass': {
+        if(classHeaders[expr.classIndex]?.fields)fail('construction of a class with stored fields');
         const stored=Object.hasOwn(expr,'initial');
         record(expr,stored?['kind','classIndex','initial']:['kind','classIndex'],'class construction');
         if(!Number.isSafeInteger(expr.classIndex)||Object.is(expr.classIndex,-0)||
@@ -1045,6 +1056,23 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
   const fieldReaders=new Set(classHeaders.filter(c=>c.finalInt).flatMap(c=>c.methods));
   const methodEdges=classHeaders.map(cls=>cls.methods.map(()=>new Set()));
   let activeClassIndex=-1,activeMethodIndex=-1;
+  function storedField(index){
+    if(!Number.isSafeInteger(index)||Object.is(index,-0)||index<0||
+       index>=classHeaders[activeClassIndex].fields.length)fail('invalid field index');
+    return index;
+  }
+  function methodStep(step,method){
+    if(!step||typeof step!=='object'||Array.isArray(step))fail('invalid method step');
+    if(Object.getOwnPropertyDescriptor(step,'kind')?.value==='set'){
+      record(step,['kind','field','value'],'field write');
+      return {kind:'set',field:storedField(step.field),value:methodNode(step.value,method,1,'int')};
+    }
+    record(step,['kind','call'],'method step');
+    if(step.kind!=='call')fail('invalid method step kind');
+    const call=methodNode(step.call,method,1,'void');
+    if(!['selfCall','namedSelfCall'].includes(call.kind))fail('method step requires a self call');
+    return {kind:'call',call};
+  }
   function methodNode(expr,method,depth=0,expected=method.returnType){
     if(++nodes>LIMIT_NODES||depth>LIMIT_DEPTH)fail('method expression complexity exceeded');
     if(!expr||typeof expr!=='object'||Array.isArray(expr))fail('invalid method expression');
@@ -1060,6 +1088,11 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         return {kind:'receiverRepeat',count:expr.count,call,body:methodNode(expr.body,method,depth+1,expected)};
       }
       case 'selfField':
+        if(classHeaders[activeClassIndex]?.fields){
+          record(expr,['kind','field'],'field read');
+          if(expected!=='int')fail('invalid field read');
+          return {kind:'selfField',field:storedField(expr.field)};
+        }
         record(expr,['kind'],'final field read');
         if(expected!=='int'||!fieldReaders.has(method))fail('invalid final field read');
         return {kind:'selfField'};
@@ -1135,7 +1168,8 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
            expr.methodIndex>=methods.length)
           fail('invalid self method target');
         const target=methods[expr.methodIndex];
-        if(target.returnType==='void'||target.returnType!==expected)
+        // Only a method step expects 'void'.
+        if(target.returnType!==expected)
           fail('self method return type mismatch');
         const args=sequence(expr.args,32,'self call args');
         if(args.length!==target.params.length)fail('self method arity mismatch');
@@ -1195,9 +1229,11 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
   }));
   const classes=classHeaders.map((cls,classIndex)=>({
     name:cls.name,pub:cls.pub,...(cls.finalInt?{finalInt:cls.finalInt}:{}),
+    ...(cls.fields?{fields:cls.fields}:{}),
     methods:cls.methods.map((method,methodIndex)=>{
       activeClassIndex=classIndex;activeMethodIndex=methodIndex;
       return {...method,
+        ...(method.steps?{steps:method.steps.map(step=>methodStep(step,method))}:{}),
         body:method.returnType==='void'?null:methodNode(method.body,method,0,method.returnType)};
     })
   }));
