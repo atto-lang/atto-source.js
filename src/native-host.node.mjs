@@ -5,7 +5,7 @@ import {isAbsolute} from 'node:path';
 import {compileNativeMain} from './compiler.mjs';
 
 // A rejected operation must not release capacity while its helper still runs.
-function run(executable, args, signal, timeoutMs, cwd, input) {
+function run(executable, args, signal, timeoutMs, cwd, input, binary = false) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     let child;
@@ -14,7 +14,7 @@ function run(executable, args, signal, timeoutMs, cwd, input) {
     } catch {
       return reject(new Error('E_NATIVE_SPAWN'));
     }
-    let failure, size = 0;
+    let failure, size = 0, diagnostics = 0;
     const chunks = [];
     function stop(error) {
       if (failure) return;
@@ -31,8 +31,13 @@ function run(executable, args, signal, timeoutMs, cwd, input) {
     for (const pipe of [child.stdout,child.stderr]) {
       pipe.on('error',() => stop(new Error('E_NATIVE_IO')));
       pipe.on('data',chunk => {
+        if (binary && pipe === child.stderr) {
+          diagnostics += chunk.length;
+          if (diagnostics > 4096) stop(new Error('E_NATIVE_OUTPUT_LIMIT'));
+          return;
+        }
         size += chunk.length;
-        if (size > 4096) stop(new Error('E_NATIVE_OUTPUT_LIMIT'));
+        if (size > (binary ? 1048580 : 4096)) stop(new Error('E_NATIVE_OUTPUT_LIMIT'));
         else if (pipe === child.stdout) chunks.push(chunk);
       });
     }
@@ -53,6 +58,12 @@ function run(executable, args, signal, timeoutMs, cwd, input) {
       if (failure) return reject(failure);
       if (child.stdin && !child.stdin.writableFinished) return reject(new Error('E_NATIVE_IO'));
       if (code !== 0) return reject(new Error('E_NATIVE_EXIT '+code));
+      if (binary) {
+        const frame = Buffer.concat(chunks);
+        if (frame.length < 4 || frame.readUInt32LE(0) !== frame.length - 4)
+          return reject(new Error('E_NATIVE_RESULT'));
+        return resolve(frame.subarray(4));
+      }
       const output = Buffer.concat(chunks).toString('latin1');
       if (!/^(?:0|-?[1-9][0-9]{0,18})\n$/.test(output))
         return reject(new Error('E_NATIVE_RESULT'));
@@ -139,6 +150,8 @@ export function compileNativeNodeMain(source, config) {
   } else {
     throw new Error('E_NATIVE_MODE');
   }
+  const binary = signature === 'bytes->bytes';
+  if (binary && mode !== 'standalone') throw new Error('E_NATIVE_MODE');
   if (signature === 'archive-session-v1') {
     if (mode !== 'project' || !workDir || !shared || pkg !== 'archive_store' ||
         symbol !== 'session_blocking') throw new Error('E_NATIVE_DENIED');
@@ -256,10 +269,10 @@ export function compileNativeNodeMain(source, config) {
       active++;
       if (shared) shared.active++;
       try {
-        const bytes = signature === 'bytes->i64';
-        const action = bytes ? ['call-bytes', fn, String(a.byteLength)] : ['call', fn, String(a), String(b)];
+        const bytes = binary || signature === 'bytes->i64';
+        const action = bytes ? [binary ? 'call-buffer' : 'call-bytes', fn, String(a.byteLength)] : ['call', fn, String(a), String(b)];
         return await withWorkDir(workDir,identity,cwd =>
-          run(executable,[...prefix,...action],signal,timeoutMs,cwd,bytes ? a : undefined));
+          run(executable,[...prefix,...action],signal,timeoutMs,cwd,bytes ? a : undefined,binary));
       } finally {
         active--;
         if (shared) {
