@@ -2,6 +2,10 @@ name: Actor coordination host
 on: [push, pull_request]
 permissions:
   contents: read
+concurrency:
+  group: actor-coordination-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   coordination:
     runs-on: ubuntu-24.04

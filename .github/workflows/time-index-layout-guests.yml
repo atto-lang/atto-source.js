@@ -1,0 +1,25 @@
+name: Compiled time-index layout guests
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: time-index-layout-guests-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Test the four compiled guest families
+        run: |
+          node --test --test-concurrency=1 tests/time-index-aligned-layout-v1.test.mjs tests/time-index-segment-ranges-v1.test.mjs tests/time-index-strided-storage-v1.test.mjs tests/time-index-storage-sizing-v1.test.mjs
