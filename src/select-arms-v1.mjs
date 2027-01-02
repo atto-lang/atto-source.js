@@ -73,7 +73,7 @@ class Compiler {
     this.slots = new Map(); this.channels = []; this.sites = []; this.scope = null;
     this.values = 0; this.helpers = []; this.body = [];
     this.known = []; this.names = []; this.counters = []; this.loops = [];
-    this.steps = 0; this.dry = false; this.selects = false;
+    this.steps = 0; this.dry = false; this.selects = false; this.angle = false;
   }
   get token() { return this.tokens[this.at]; }
   nextIs(ahead, text) {
@@ -153,15 +153,17 @@ class Compiler {
     return saved;
   }
   restore(saved) { if (this.scope) this.scope.proven = saved; }
+  // A bare `>` closes the policy list that a guard is written in.
+  relation(op) { return this.is(op) && !(this.angle && op === '>'); }
   comparison() {
     const start = this.at, left = this.sum();
     for (const op of COMPARISONS) {
-      if (!this.is(op)) continue;
+      if (!this.relation(op)) continue;
       this.operator();
       const from = this.at, right = this.sum();
       if (op !== '==' && op !== '!=') this.expectType(start, typeOf(left), 'int');
       this.expectType(from, typeOf(right), typeOf(left));
-      if (COMPARISONS.some(o => this.is(o))) this.fail('SYNTAX', 'comparisons do not chain');
+      if (COMPARISONS.some(o => this.relation(o))) this.fail('SYNTAX', 'comparisons do not chain');
       return {op: 'compare', by: op, a: left, b: right};
     }
     return left;
@@ -214,7 +216,14 @@ class Compiler {
     if (this.token.kind === 'int') return {op: 'lit', n: this.number(MAX, 'TYPE')};
     if (this.eat('true')) return {op: 'flag', value: true};
     if (this.eat('false')) return {op: 'flag', value: false};
-    if (this.eat('(')) { const e = this.expr(); this.need(')'); return e; }
+    if (this.eat('(')) {
+      const angle = this.angle;
+      this.angle = false;
+      const e = this.expr();
+      this.angle = angle;
+      this.need(')');
+      return e;
+    }
     if (this.eat('if')) {
       const c = this.condition();
       this.need('then');
@@ -285,7 +294,8 @@ class Compiler {
     return n * scale;
   }
   // `group` is null without a combination, otherwise {take}; take 0 means every
-  // input. `limit` is how often the arm may win in one loop activation.
+  // input. `limit` is how often the arm may win in one loop activation. A false
+  // guard makes it 0 for this select.
   policies(once) {
     let group = null;
     if (!this.eat('<')) return {group, limit: once ? 1n : COUNT_LIMIT};
@@ -307,7 +317,7 @@ class Compiler {
         n = this.number(COUNT_LIMIT, 'POLICY');
         if (n === 0n) this.failAt(at, 'POLICY', `${key} must be positive`);
       } else if (key === 'per' || key === 'cooldown') { this.need('='); n = this.duration(); }
-      else if (key === 'guard') this.failAt(at, 'UNSUPPORTED', 'guard policies are not in this profile');
+      else if (key === 'guard') { this.need('='); n = this.guard(); }
       else if (!combination) this.failAt(at, 'POLICY', `unknown policy ${key}`);
       if (combination) group = {take: key === 'all' ? 0 : key === 'any' ? 1 : Number(n)};
       seen.set(key, n);
@@ -316,7 +326,17 @@ class Compiler {
     const rl = seen.get('rl') ?? 0n;
     if (rl === 0n && (seen.has('per') || seen.has('burst'))) this.failAt(open, 'POLICY', 'per and burst require rl');
     if ((seen.get('burst') ?? 0n) > rl) this.failAt(open, 'POLICY', 'burst cannot exceed rl');
+    if (seen.get('guard') === 0n) return {group, limit: 0n};
     return {group, limit: seen.get('count') ?? seen.get('limit') ?? (once ? 1n : COUNT_LIMIT)};
+  }
+  // The value of a guard, read once when the select starts.
+  guard() {
+    this.operators = 0;
+    this.angle = true;
+    const at = this.at, e = this.expr();
+    this.angle = false;
+    if (typeOf(e) !== 'bool') this.failAt(at, 'TYPE', 'a guard is a bool, and a comparison with > needs parentheses');
+    return this.decide(at, e, 'guard is not known');
   }
   channel() {
     const at = this.at, name = this.name(), slot = this.slots.get(name);
@@ -497,7 +517,7 @@ class Compiler {
     }
   }
   // What `e` computes, with a bool as 0 or 1, or null when it overflows. Only
-  // loop exits and ranges use this. The guest still computes every value.
+  // guards, loop exits and ranges use this. The guest still computes every value.
   evaluate(e, taken) {
     const flag = b => b ? 1n : 0n;
     switch (e.op) {
@@ -558,7 +578,8 @@ class Compiler {
     const {arms, winner, type} = this.sites[site];
     if (this.dry) return {code: this.lower(null, []), type};
     if (!winner && arms.every(arm => this.counters[arm.wins] >= arm.limit))
-      this.failAt(at, 'EXHAUSTED', 'every arm of this select has reached its limit');
+      this.failAt(at, 'EXHAUSTED', arms.some(arm => arm.limit === 0n)
+        ? 'every arm of this select has a false guard or has reached its limit' : 'every arm of this select has reached its limit');
     if (!winner) this.failAt(at, 'NEVER_READY', 'no arm of this select can ever commit');
     return {code: this.lower(winner.body, winner.taken), type};
   }
@@ -646,10 +667,10 @@ class Compiler {
     if (!this.dry) slot.id = id;
   }
 
-  // The value a loop depends on. A dry pass only checks, so any value will do.
-  decide(at, e) {
+  // The value a loop or a guard depends on. A dry pass only checks, so any value will do.
+  decide(at, e, problem = 'loop cannot be followed') {
     const n = this.dry ? 0n : this.evaluate(e, []);
-    if (n === null) this.failAt(at, 'UNSUPPORTED', 'this value overflows, so the loop cannot be followed');
+    if (n === null) this.failAt(at, 'UNSUPPORTED', `this value overflows, so the ${problem}`);
     return n;
   }
   bound() {
