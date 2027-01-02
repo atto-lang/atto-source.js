@@ -4,6 +4,9 @@ on:
     paths: ['src/**','verification/terminal-future-reentry-v1/**','tests/scheduled-unwind-ready-backpressure.test.mjs','.github/workflows/terminal-future-reentry.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   settlement:
     runs-on: ubuntu-24.04

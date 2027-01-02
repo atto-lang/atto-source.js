@@ -4,6 +4,9 @@ on:
     paths: ['src/worker-control-loop.mjs','src/select-continuation-fence.mjs','verification/control-backpressure-v1/**','.github/workflows/control-backpressure-v1.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   host:
     runs-on: ubuntu-24.04

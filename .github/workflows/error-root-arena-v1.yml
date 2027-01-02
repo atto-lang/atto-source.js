@@ -10,6 +10,9 @@ on:
       - '.github/workflows/error-root-arena-v1.yml'
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   reference:
     if: github.event.pull_request.head.repo.full_name == github.repository

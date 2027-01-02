@@ -7,6 +7,9 @@ on:
     paths: ['src/task-backing-runner-v1.mjs','src/multi-pool-reservation-ledger-v1.mjs','tests/task-backing-runner-v1.mjs','.github/workflows/task-backing-runner-v1.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   task:
     runs-on: ubuntu-24.04

@@ -7,6 +7,9 @@ on:
     paths: ['src/**','tests/static-call-sites-v1.test.mjs','tests/static-facts-v0.test.mjs','.github/workflows/static-call-sites-v1.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   actual:
     runs-on: ubuntu-24.04

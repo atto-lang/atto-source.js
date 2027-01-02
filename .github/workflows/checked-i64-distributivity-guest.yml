@@ -7,6 +7,9 @@ on:
     paths: ['src/**', 'tests/checked-i64-distributivity.test.mjs', 'tests/checked-i64-composition-differential.test.mjs', '.github/workflows/checked-i64-distributivity-guest.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   guest:
     runs-on: ubuntu-24.04

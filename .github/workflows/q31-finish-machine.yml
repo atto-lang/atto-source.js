@@ -7,6 +7,9 @@ on:
     paths: ['formal/q31-merge-machine.smt2','formal/q31-finish-machine.smt2','formal/q31-finish-order.smt2','.github/workflows/q31-finish-machine.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   proof:
     runs-on: ubuntu-24.04

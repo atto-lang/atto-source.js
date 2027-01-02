@@ -7,6 +7,9 @@ on:
     paths: ['src/continuation-backing-v1.mjs','tests/continuation-backing-v1.mjs','src/multi-pool-scoped-backing-v1.mjs','src/multi-pool-reservation-ledger-v1.mjs','.github/workflows/continuation-owned-backing.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   backing:
     runs-on: ubuntu-24.04

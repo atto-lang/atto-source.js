@@ -6,6 +6,9 @@ on:
     paths: ['formal/ExclusiveLeaseTaskInduction.smt2', '.github/workflows/exclusive-lease-task-induction.yml', 'verification/deadline_lease_proof_mutations.rs']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   proof:
     runs-on: ubuntu-24.04

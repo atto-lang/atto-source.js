@@ -6,6 +6,9 @@ on:
     paths: ['src/proxy-stream-credit-ledger-v1.mjs', 'tests/proxy-stream-credit-*.test.mjs', '.github/workflows/proxy-stream-credit-ledger.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   host-ledger:
     runs-on: ubuntu-latest

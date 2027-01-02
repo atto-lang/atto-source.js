@@ -4,6 +4,9 @@ on:
     paths: ['src/physical-reservation-ledger-v1.mjs','tests/dual-physical-reservation-ledger.test.mjs','tests/physical-ledger-final-generation-v1.mjs','tests/physical-reservation-ledger-v1.test.mjs','tests/physical-ledger-u64-boundaries-v1.mjs','.github/workflows/physical-reservation-ledger-v1.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   ledger:
     runs-on: ubuntu-latest
