@@ -41,12 +41,22 @@ test('initially empty wait, zero payload and direct await',async()=>{
     async main=>assert.equal(await main(),42n));
 });
 
-test('timer wakes suspended root and a pinned deadline survives removal',{timeout:5000},async()=>{
+// Time the guest separately from the CLI subprocess (already bounded by run).
+async function timedGuest(main) {
+  let watchdog;
+  try {
+    return await Promise.race([main(),new Promise((_,reject)=>{
+      watchdog=setTimeout(()=>reject(Error('guest timer exceeded 5000 ms')),5000);
+    })]);
+  } finally { clearTimeout(watchdog); }
+}
+
+test('timer wakes suspended root and a pinned deadline survives removal',async()=>{
   await guest(base+'p.put_after(42,20); const Future<Selection<int>> f = select from p; '+
     'p.remove(42); const Selection<int> r = await f; return r.key; }',
-    async main=>assert.equal(await main(),42n));
+    async main=>assert.equal(await timedGuest(main),42n));
   await guest(base+pending+'p.put_after(1,0); '+done,
-    async main=>assert.rejects(main(),/E_SELECTION_NO_VALUE/));
+    async main=>assert.rejects(timedGuest(main),/E_SELECTION_NO_VALUE/));
 });
 
 test('no producer is diagnosed and exceptional exit cancels a pending timer',async()=>{
@@ -256,6 +266,78 @@ test('only the selected binding is refined and only in the true branch',async()=
     group.replace('selected(x)','selected(ch)'), 'p.edit { p.edit { p.clear(); }; };',
     'val SelectPlan<int> q = SelectPlan.new<int>(); p.edit { q.clear(); };'])
     assert.throws(()=>compileLiveSelectV1(mixedPlan+bad+pending+done),/expected available|unresolved|nested|own plan/);
+});
+
+test('direct and captured plan waits cannot initialize bool',()=>{
+  for (const expr of ['const bool b = await select from p;',pending+'const bool b = await f;'])
+    assert.throws(()=>compileLiveSelectV1(base+'p.put_after(1,0); '+expr+' return 42; }'),/result type mismatch/);
+});
+test('send waits for capacity and a late cancel preserves the committed receipt',async()=>{
+  await guest(base+channel+'writech ch, 2; p.put_write(7,ch,40); '+pending+
+    'p.put(7,ch); const Selection<int> first = await f; '+
+    'p.put_write(8,ch,40); const Future<Selection<int>> sent = select from p; sent.cancel(); await sent; '+
+    'p.put(8,ch); const Selection<int> last = await select from p; return first.value + last.value; }',
+    async main=>assert.equal(await main(),42n));
+});
+test('cancel detaches pending sends and never runs a cancelled projection',async()=>{
+  for (const source of [base+channel+'writech ch,1; p.put_write(1,ch,42); '+pending,
+      base+channel+'const Future<int> f = select<int> { case ch >> val n -> 1; }; '])
+    await guest(source+'f.cancel(); f.cancel(); await f; return 0; }',async main=>assert.rejects(main(),/E_SELECT_CANCELLED/));
+  assert.throws(()=>compileLiveSelectV1(base+pending+'f.cancel(); return 0; }'),/unconsumed/);
+  assert.throws(()=>compileLiveSelectV1(base+pending+'await f; f.cancel(); return 0; }'),/available Future/);
+});
+
+test('native consumer receives structured operations without JS expressions',async()=>{
+  const {lowerLiveSelectV1}=await import('../src/live-select-compiler-v1.mjs');
+  const {body,version}=lowerLiveSelectV1(mixedPlan+pending+
+    'p.edit { p.add_any(9,flag >> val ok,ch >> val n -> { if selected(n) then return n; fi return -9223372036854775808; }); }; '+done);
+  assert.equal(version,1);
+  const edit=body.find(x=>x[0]==='edit');
+  const [op,slot,key,mir,expr]=edit[2][0];
+  assert.deepEqual([op,slot,key],['group',0,'9']);
+  assert.deepEqual(mir.decode,['bool01','i64']);
+  assert.deepEqual(expr,['if',['selected',1],['member',1,'i64'],'-9223372036854775808']);
+  assert.deepEqual(body.at(-1),['return',['field',4,'value']]);
+});
+
+import {wideCases} from './fixtures/select-source-v2/wide-cases.mjs';
+for (const {name,source,reject,value} of wideCases) {
+  test('guest arm identities and wide receives: '+name,async()=>{
+    if (reject) assert.throws(()=>compileLiveSelectV1(source),new RegExp(reject));
+    else await guest(source,async main=>assert.equal(await main(),BigInt(value)));
+  });
+}
+
+import {rendezvousCases} from './fixtures/select-source-v2/rendezvous-cases.mjs';
+for (const [index,c] of rendezvousCases.entries()) {
+  test('shared unbuffered guest '+index,async()=>{
+    if (c.reject) {
+      assert.throws(()=>compileLiveSelectV1(c.source),new RegExp(c.reject));
+      return;
+    }
+    await guest(c.source,async main=>{
+      if (c.error) await assert.rejects(main(),new RegExp(c.error));
+      else assert.equal(await main(),BigInt(c.value));
+    });
+  });
+}
+
+test('CLI unbuffered two-of-three joins two pending sends in source order',async()=>{
+  await guest(`pub susp fnc main(): int {
+    val Channel<int> a = Channel.new<int>(0);
+    val Channel<int> b = Channel.new<int>(0);
+    val Channel<int> c = Channel.new<int>(0);
+    val SelectPlan<int> p = SelectPlan.new<int>();
+    val SelectPlan<int> q = SelectPlan.new<int>();
+    p.add_quorum(7,2,a,b,c);
+    const Future<Selection<int>> r = select live from p;
+    q.put_write(1,c,2);
+    const Future<Selection<int>> f = select from q;
+    writech a,40;
+    const Selection<int> hit = await r;
+    await f;
+    return hit.value_at(0) + hit.ordinal_at(1);
+  }`,async main=>assert.equal(await main(),42n));
 });
 
 test('a receive is one >> token pair, never two spaced marks',async()=>{

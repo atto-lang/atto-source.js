@@ -8,6 +8,11 @@ import {SelectArbiter} from './select-runtime.mjs';
 import {SelectableI64Channel} from './selectable-i64-channel.mjs';
 
 const engines = new WeakMap();
+// Waits, rather than staged bindings, preserve FIFO across live edits.
+// A channel indexes only admitted peers in this isolate.
+const offers = new WeakMap();
+const capacity = Object.getOwnPropertyDescriptor(SelectableI64Channel.prototype,'capacity').get;
+const closed = Object.getOwnPropertyDescriptor(SelectableI64Channel.prototype,'closed').get;
 const LIMIT = 256;
 const PENDING_LIMIT = 64;
 
@@ -106,7 +111,7 @@ export class DynamicI64ReadPlan {
       params[k] = d.value;
     }
     const policy = new ReadyPolicyState(params,256);
-    this.#put(key,{kind:'group',sources,quorum,mode,policy,projection});
+    this.#put(key,{kind:'group',sources,quorum,mode,policy,projection,multi:sources.some(c=>capacity.call(c)===0)});
   }
 
   putMailbox(key, source) {
@@ -143,6 +148,7 @@ export class DynamicI64ReadPlan {
     requireKey(key);
     if (this.#entries.size >= LIMIT && !this.#entries.has(key))
       throw new RangeError('read plan exceeds 256 channels');
+    arm.identity=Object.freeze({key});
     this.#publish(new Map(this.#entries).set(key, arm));
   }
 
@@ -154,7 +160,7 @@ export class DynamicI64ReadPlan {
     const editor=Object.create(null);
     let next;
     for (const method of ['put','putCombination','putMailbox','putWrite','putFuture',
-                         'putDeadline','remove','clear','enable','disable']) {
+                         'putDeadline','remove','removeArm','clear','enable','disable']) {
       editor[method]=(...args)=>{
         if (!draft) throw Error('expired plan editor');
         return draft[method](...args);
@@ -173,6 +179,16 @@ export class DynamicI64ReadPlan {
     return true;
   }
 
+  armHandle(key) {
+    requireKey(key);
+    return this.#entries.get(key)?.identity ?? null;
+  }
+  removeArm(handle) {
+    // Compare identity before reading anything from an untrusted argument.
+    for (const [key,arm] of this.#entries)
+      if (arm.identity===handle) return this.remove(key);
+    return false;
+  }
   contains(key) { requireKey(key); return this.#entries.has(key); }
   get hasDeadline() {
     for (const arm of this.#entries.values())
@@ -306,14 +322,19 @@ class ReadEngine {
     const generation = {arms,keys,version,cursor:this.#generation.cursor};
     const staged = [];
     try {
-      for (const wait of this.#live) staged.push(this.#stage(wait,generation));
+      for (const wait of this.#live) if (wait.current.pending()) staged.push(this.#stage(wait,generation));
     } catch (error) {
       for (const stage of staged) stage.retire();
       throw error;
     }
     this.#generation = generation;
     for (const stage of staged) stage.install();
-    return () => { for (const stage of staged) stage.poll(); };
+    // Retiring an old timer may synchronously reenter a plan. Publish
+    // every owner and its version before allowing any cleanup callback.
+    return () => {
+      for (const stage of staged) stage.releasePrevious();
+      for (const stage of staged) stage.poll();
+    };
   }
 
   trySelect() {
@@ -345,17 +366,24 @@ class ReadEngine {
       throw new RangeError('read plan pending capacity exhausted');
     if (!live && !this.#generation.arms.some(a=>!a.paused)) throw new RangeError('cannot select from an empty read plan');
     const wait = {live,current:null,result:null,probe:deliver===null};
-    wait.finish = receipt => {
+    wait.detach = receipt => {
+      for (const source of wait.current.endpoints) offers.get(source).delete(wait);
       wait.result = Object.freeze(receipt);
       wait.current = null;
       this.#live.delete(wait);
       this.#pending--;
-      if (deliver) deliver(wait.result);
+    };
+    wait.deliver = () => { if (deliver) deliver(wait.result); };
+    wait.finish = receipt => {
+      wait.detach(receipt);
+      wait.deliver();
     };
     wait.cancel = () => {
-      if (!wait.current) return false;
-      wait.current.retire();
-      wait.finish({kind:'cancelled'});
+      const stage=wait.current;
+      if (!stage?.pending()) return false;
+      wait.detach({kind:'cancelled'});
+      stage.retire();
+      wait.deliver();
       return true;
     };
     const stage = this.#stage(wait,this.#generation);
@@ -371,23 +399,133 @@ class ReadEngine {
     const arbiter = new SelectArbiter(Math.max(1,arms.length));
     let previous = wait.current;
     const slots = [], physical = [];
+    const endpoints = new Set();
     const stage = {
-      slots,
+      slots,endpoints,groups:new Set(),
+      pending: () => wait.current===stage && arbiter.winner===null && !arbiter.cancelled,
+      opposite(source,kind) {
+        if (!stage.pending()) return;
+        for (let n=0;n<slots.length;n++) {
+          const slot=slots[(generation.cursor+n)%slots.length];
+          if (slot.handoff && slot.arm.source===source && slot.arm.kind!==kind &&
+              slot.parts[0].sub.active) return slot;
+        }
+      },
+      // Find distinct sending invocations, preserving source ordinal priority.
+      // A sender may offer several channels. An augmenting path can move an
+      // earlier input to another sender rather than losing a feasible quorum.
+      multi(slot,now,trigger) {
+        const {arm,index,parts}=slot;
+        const chosen=new Map();
+        function assign(i,seen) {
+          const source=arm.sources[i];
+          if (closed.call(source) || !parts[i].sub.active) return false;
+          // Prefer a free sender before displacing an earlier assignment.
+          for (const displace of [false,true]) for (const sender of offers.get(source)) {
+            if (chosen.has(sender)!==displace) continue;
+            if (sender===wait || seen.has(sender)) continue;
+            const owner=sender.current;
+            const send=owner.opposite(source,'read');
+            if (!send) continue;
+            seen.add(sender);
+            const old=chosen.get(sender);
+            if (old && !assign(old.i,seen)) continue;
+            chosen.set(sender,{i,owner,send});
+            return true;
+          }
+          return false;
+        }
+        const queues=[];
+        for (let i=0;i<parts.length && chosen.size+queues.length<arm.quorum;i++) {
+          const source=arm.sources[i];
+          if (!capacity.call(source)) assign(i,new Set());
+          else if (channelSize.call(source) && parts[i].sub.active) queues.push(i);
+        }
+        if (chosen.size+queues.length!==arm.quorum || (trigger && !chosen.has(trigger))) return false;
+        // The isolate cannot yield between this readiness check and the
+        // queue commit. Notify newly writable endpoints only after cleanup.
+        if (arm.policy.probe(now)!=='eligible') return false;
+        const batch=queues.length ? SelectableI64Channel.tryReadCombinationDeferred(
+          queues.map(i=>arm.sources[i]),queues.length) : null;
+        if (batch && batch.kind!=='value') return false;
+        const values=Array.from(chosen.values(),({i,send})=>Object.freeze({index:i,value:send.arm.value}));
+        if (batch) for (const {index,value} of batch.values)
+          values.push(Object.freeze({index:queues[index],value}));
+        values.sort((a,b)=>a.index-b.index);
+        const receipt={kind:'combination',mode:arm.mode,values:Object.freeze(values),index};
+        if (arm.projection) receipt.projection=arm.projection;
+        if (keys!==null) Object.assign(receipt,{key:keys[index],version});
+        // No cleanup or delivery until every participant is terminal.
+        if (!arm.policy.try_commit(now,true)) throw Error('policy commit invariant');
+        for (const {owner,send} of chosen.values()) owner.claim(send);
+        generation.cursor=(index+1)%slots.length;
+        wait.detach(receipt);
+        for (const {owner} of chosen.values()) owner.retire();
+        stage.retire();
+        for (const sender of chosen.keys()) sender.deliver();
+        wait.deliver();
+        batch?.publish();
+        return true;
+      },
+      claim(slot,value) {
+        const index=slot.index;
+        const receipt=slot.arm.kind==='read' ? {kind:'value',value,index} : {kind:'written',index};
+        if (keys!==null) Object.assign(receipt,{key:keys[index],version});
+        generation.cursor=(index+1)%slots.length;
+        wait.detach(receipt);
+      },
+      pair(slot) {
+        const {source,kind}=slot.arm;
+        if (!stage.pending() || closed.call(source) || !slot.parts[0].sub.active) return false;
+        for (const peer of offers.get(source)) {
+          if (peer===wait) continue;
+          const other=peer.current;
+          if (kind==='write' && other.groups.has(source)) {
+            // Probe just this receiver's eligible arms. Never recursively
+            // solicit a third plan through a sibling send.
+            other.poll(source,wait);
+            if (!stage.pending()) return true;
+            continue;
+          }
+          const match=other.opposite(source,kind);
+          if (!match) continue;
+          const value=kind==='write' ? slot.arm.value : match.arm.value;
+          // One synchronous owner turn. Detach both before any revoker,
+          // timer cleanup or continuation can reenter and steal a side.
+          other.claim(match,value);
+          stage.claim(slot,value);
+          other.retire();
+          stage.retire();
+          peer.deliver();
+          wait.deliver();
+          return true;
+        }
+        return false;
+      },
       retire: () => arbiter.cancel(),
       fail(error) {
-        if (wait.current !== stage) return;
+        if (!stage.pending()) return;
+        wait.detach({kind:'failed',version,error:normalizeSelectFailure(error)});
         stage.retire();
-        wait.finish({kind:'failed',version,error:normalizeSelectFailure(error)});
+        wait.deliver();
       },
       install() {
+        if (previous) for (const source of previous.endpoints)
+          if (!endpoints.has(source)) offers.get(source).delete(wait);
+        for (const source of endpoints) {
+          if (!offers.has(source)) offers.set(source,new Set());
+          offers.get(source).add(wait);
+        }
         for (const entry of physical) entry.binding.owner = stage;
         wait.current = stage;
-        previous?.retire();
-        previous = null;
         available.clear();
       },
-      poll() {
-        if (wait.current !== stage) return;
+      releasePrevious() {
+        previous?.retire();
+        previous = null;
+      },
+      poll(offered,trigger) {
+        if (!stage.pending()) return;
         let exhausted = 0;
         const now = clock();
         // Check every group before committing a sibling. A bad deadline
@@ -423,6 +561,13 @@ class ReadEngine {
           const slot = slots[index];
           if (slot.disabled) continue;
           const {reg,arm,parts} = slot;
+          if (offered && !(arm.kind==='read' && arm.source===offered) &&
+              !(arm.multi && arm.sources.includes(offered))) continue;
+          if (arm.multi) {
+            if (slot.gate.kind==='ready' && stage.multi(slot,now,trigger)) return;
+            continue;
+          }
+          if (slot.handoff && stage.pair(slot)) return;
           const binding = parts[0];
           let group;
           if (!reg.tryWin(() => {
@@ -448,8 +593,9 @@ class ReadEngine {
           return;
         }
         if (slots.length && exhausted === slots.length) {
+          wait.detach({kind:'exhausted',version});
           stage.retire();
-          wait.finish({kind:'exhausted',version});
+          wait.deliver();
         }
       },
       physical
@@ -505,9 +651,14 @@ class ReadEngine {
           disabled = gate.kind === 'exhausted' ||
             ((gate.kind === 'ready' || gate.kind === 'future') && unavailable(arm,gate));
           if (!disabled && gate.kind==='future') schedule(timer,index,gate.tick);
-          if (!disabled) for (const source of arm.sources) parts.push(acquire('read',source,index));
+          if (!disabled) for (const source of arm.sources) {
+            parts.push(acquire('read',source,index));
+            if (arm.multi && !capacity.call(source)) { endpoints.add(source); stage.groups.add(source); }
+          }
         } else parts.push(acquire(arm.kind,arm.source,index));
-        slots.push({index,arm,parts,reg,timer,retire,disabled});
+        const handoff=(arm.kind==='read' || arm.kind==='write') && !capacity.call(arm.source);
+        if (handoff) endpoints.add(arm.source);
+        slots.push({index,arm,parts,reg,timer,retire,disabled,handoff});
       }
     } catch (error) {
       stage.retire();

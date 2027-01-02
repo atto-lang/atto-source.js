@@ -1,5 +1,6 @@
 import {normalizeSelectFailure} from './select-failure.mjs';
 
+const RENDEZVOUS = Symbol("rendezvous");
 const MAX_CHANNEL_CAPACITY = 1_048_576;
 const MAX_WAITER_LIMIT = 4096;
 const I64_MIN = -(1n << 63n);
@@ -161,6 +162,9 @@ export class SelectableI64Channel {
   #notificationFailure = null;
   #closed = false;
 
+  // Explicit opt-in. Raw ring probes cannot arbitrate a remote wait.
+  static rendezvous(options) { return new SelectableI64Channel(RENDEZVOUS,options); }
+
   constructor(capacity, options={}) {
     // Never execute a caller getter while selecting an admission quota.
     if (options===null || typeof options!=="object" || Array.isArray(options))
@@ -175,7 +179,8 @@ export class SelectableI64Channel {
     if (limit && (!limit.enumerable || !Object.hasOwn(limit,"value")))
       throw new TypeError("channel options require own data fields");
     const maxWaiters=limit?.value===undefined?64:limit.value;
-    if (!Number.isSafeInteger(capacity) ||
+    if (capacity===RENDEZVOUS) capacity=0;
+    else if (!Number.isSafeInteger(capacity) ||
         capacity < 1 || capacity > MAX_CHANNEL_CAPACITY)
       throw new RangeError(
         'channel capacity must be an integer in 1..'+MAX_CHANNEL_CAPACITY);
@@ -322,6 +327,7 @@ export class SelectableI64Channel {
       if (!d || !Object.hasOwn(d,'value') || !d.value ||
           !(#values in d.value) || seen.has(d.value))
         throw new TypeError('distinct channel identities required');
+      if (!d.value.#values.length) throw new TypeError('unbuffered compound group');
       seen.add(d.value); endpoints.push(d.value);
     }
     const chosen = [];
