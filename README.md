@@ -233,3 +233,9 @@ Inside a method, `self.helper(x)` and `helper(x)` select the same method on the 
 The compiler rejects bare `self.helper` and recursive method cycles. A read of the declared private final integer field remains valid. A local binding such as `const f = counter.add::ref;` can reference a public method. Local interface and trait obligations are checked before code generation.
 
 Run `node --test tests/class-receiver-calls.test.mjs tests/program-classes-v2.test.mjs tests/final-receiver.test.mjs` to check receiver dispatch.
+
+## Compiler threads
+
+`--pthreads=N` sets how many threads the compiler itself may use, from 1 to 256. The default is 4. It can stand anywhere before a `--`. The output is the same for every N, and a bad count stops with `E_PTHREADS` and exit status 2. It does not change how many threads the compiled program uses.
+
+This compiler does all its work on one thread today, so every N gives the same build time. It takes the option so that one command line works for every Atto compiler.

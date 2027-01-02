@@ -5,6 +5,7 @@ import {basename, dirname, join, resolve, isAbsolute} from 'node:path';
 import {randomBytes,createHash} from 'node:crypto';
 import {TextDecoder} from 'node:util';
 import {fileURLToPath} from 'node:url';
+import {argumentsWithoutPthreads} from '../src/pthreads-option.mjs';
 import {ProgramIRError} from '../src/program-ir-v2.mjs';
 import {compile, check, compileUntrusted, checkPortableUnresolvedName} from '../src/compiler.mjs';
 import {compileCountedReadyV1} from '../src/counted-select-ready-compiler.mjs';
@@ -69,7 +70,7 @@ async function readSource(path, {rejectBom = false} = {}) {
 
 let temp=null;
 try {
-  const rawArgs=process.argv.slice(2);
+  const rawArgs=argumentsWithoutPthreads();
   if(rawArgs[0]==='--permission-check=runtime') {
     // Exact check-only transport into the already admitted canonical scalar profile.
     // No guest execution, output files, or scope/mode overrides.
