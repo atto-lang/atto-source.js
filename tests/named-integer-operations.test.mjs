@@ -26,13 +26,13 @@ const intMain = expr => 'pub fnc main(): int { return ' + expr + '; }';
 const boolMain = expr => 'pub fnc main(): bool { return ' + expr + '; }';
 
 for (const [label, compiler] of Object.entries(COMPILERS)) {
-  test(label + ': Integer.rem, Integer.mod and Integer.bitXor match signed-i64 semantics', async () => {
+  test(label + ': Integer.rem, Integer.mod and Integer.bit_xor match signed-i64 semantics', async () => {
     for (const [expr, expected] of [
       ['Integer.rem(-9, 4)', -1n], ['Integer.rem(9, -4)', 1n], ['Integer.rem(-9, -4)', -1n],
       ['Integer.rem(' + MIN + ', -1)', 0n], ['Integer.rem(5, ' + MIN + ')', 5n],
       ['Integer.mod(-9, 4)', 3n], ['Integer.mod(-9, -4)', 3n], ['Integer.mod(9, -4)', 1n],
       ['Integer.mod(' + MIN + ', -1)', 0n], ['Integer.mod(-1, ' + MIN + ')', 9223372036854775807n],
-      ['Integer.bitXor(5, 3)', 6n], ['Integer.bitXor(' + MIN + ', 9223372036854775807)', -1n],
+      ['Integer.bit_xor(5, 3)', 6n], ['Integer.bit_xor(' + MIN + ', 9223372036854775807)', -1n],
       ['Integer.rem(17, 5) * 3 + 4', 10n],
     ]) assert.equal(await evaluate(compiler, intMain(expr)), expected, expr);
   });
@@ -44,7 +44,7 @@ for (const [label, compiler] of Object.entries(COMPILERS)) {
   test(label + ': reserved operators are rejected with their replacement', () => {
     for (const [source, message] of [
       [intMain('9 % 4'), /'%' is reserved.*Integer\.rem/],
-      [intMain('5 ^ 3'), label==='program-v2'?/E_OPERATOR_CARET.*\^\^/:/'\^' is reserved.*Integer\.bitXor/],
+      [intMain('5 ^ 3'), label==='program-v2'?/E_OPERATOR_CARET.*\^\^/:/'\^' is reserved.*Integer\.bit_xor/],
       [boolMain('true ^^ false'), label==='program-v2'?/boolean expression required/:/'\^\^' is reserved.*Xor\(a, b\)/],
       [intMain('Integer.pow(2, 3)'), /Integer\.pow is unsupported/],
     ]) assert.throws(() => compiler(source), message, source);
@@ -85,7 +85,7 @@ test('program-v2: malformed calls and shadowing are rejected, not silently rebou
   ]) assert.throws(() => compileProgramV2(source), message, source);
 });
 
-test('program-v2: canonical integer XOR agrees with named bitXor', async()=>{
+test('program-v2: canonical integer XOR agrees with named bit_xor', async()=>{
   assert.equal(await evaluate(compileProgramV2,intMain('5 ^^ 3')),6n);
-  assert.equal(await evaluate(compileProgramV2,intMain('Integer.bitXor(5, 3)')),6n);
+  assert.equal(await evaluate(compileProgramV2,intMain('Integer.bit_xor(5, 3)')),6n);
 });

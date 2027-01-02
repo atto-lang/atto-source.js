@@ -1,4 +1,4 @@
-; Canonical complete_main.atto 112a45fd94235f5bb98481e3259ed1320d777981.
+; Canonical complete_main.atto 74f1425a449d1294df54aa196d19529472a938dc.
 ; Mathematical boundary oracle, conditional on a correct truncating helper.
 ; Characterize its quotient by signed magnitude and a floor interval.
 (set-logic QF_LIA)

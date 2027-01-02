@@ -24,7 +24,7 @@ test('CLI scalar inline task checks an unused initializer',async()=>{
 test('CLI scalar inline tasks reject escaping or unsupported effects',()=>{
   for(const source of [
     'pub fnc main():int{return sync task<int>{return true;};}',
-    'pub fnc main():int{return sync task<int>{val int x=1;x=42;return x;};}',
+    'pub fnc main():int{return sync task<int>{val int x=1;set x <- 42;return x;};}',
     'pub fnc main():int{return sync task<int>{return await 42;};}',
     'pub fnc main():int{return sync task<int>{return task<int>{return 42;};};}',
     'pub fnc main():int{val int z=sync task<int>{val int x=42;return x;};return x;}',
@@ -63,21 +63,37 @@ test('actual scalar CLI checks, publishes and executes task ESM; rejected input 
 
 test('task-local mutable int versions preserve lexical evaluation and snapshots',async()=>{
   for(const source of [
-    'pub fnc main():int{return sync task<int>{let int x=1;x=40; x=x+2;return x;};}',
-    'pub fnc main():int{return sync task{let int x=20;val int before=x;x=22;return before+x;};}',
-    'pub fnc main():int{return sync task{let int x=40;x=sync task{let int y=x;y=y+1;return y;};return x+1;};}',
-    'pub fnc main():int{return sync task{let int x=20;x=x+1;return x;}+sync task{let int x=22;x=x-1;return x;};}',
+    'pub fnc main():int{return sync task<int>{let int x=1;set x <- 40; set x <- x+2;return x;};}',
+    'pub fnc main():int{return sync task{let int x=20;val int before=x;set x <- 22;return before+x;};}',
+    'pub fnc main():int{return sync task{let int x=40;set x <- sync task{let int y=x;set y <- y+1;return y;};return x+1;};}',
+    'pub fnc main():int{return sync task{let int x=20;set x <- x+1;return x;}+sync task{let int x=22;set x <- x-1;return x;};}',
   ])assert.equal((await load(source)).main(),42n,source);
-  const m=await load('pub fnc main():int{return sync task{let int x=0;x=9223372036854775807+1;x=42;return x;};}');
+  const m=await load('pub fnc main():int{return sync task{let int x=0;set x <- 9223372036854775807+1;set x <- 42;return x;};}');
   assert.throws(()=>m.main(),/overflow/i);
 });
 test('mutable task writes cannot mutate immutable, outer or undeclared names',()=>{
   for(const source of [
-    'pub fnc main():int{return sync task{val int x=1;x=42;return x;};}',
-    'pub fnc main():int{val int x=1;return sync task{x=42;return x;};}',
-    'pub fnc main():int{return sync task{let int x=1;return sync task{x=42;return x;};};}',
-    'pub fnc main():int{return sync task{x=42;return x;};}',
-    'pub fnc main():int{return sync task{let int x=0;x=true;return x;};}',
+    'pub fnc main():int{return sync task{val int x=1;set x <- 42;return x;};}',
+    'pub fnc main():int{val int x=1;return sync task{set x <- 42;return x;};}',
+    'pub fnc main():int{return sync task{let int x=1;return sync task{set x <- 42;return x;};};}',
+    'pub fnc main():int{return sync task{set x <- 42;return x;};}',
+    'pub fnc main():int{return sync task{let int x=0;set x <- true;return x;};}',
     'pub fnc main():int{return sync task{let int x=0;let int x=42;return x;};}',
   ])assert.throws(()=>compileAttoScalarV1(source),undefined,source);
+});
+
+test('inline tasks and trap! are never read as paren-free calls',async()=>{
+  const wrap=body=>'pub fnc main():int{'+body+'}';
+  for(const body of [
+    'return sync task<int>{return 42;};',
+    'return sync  task<int>{return 42;};',
+    'val int r=sync task<int>{return 42;};return r;',
+  ])assert.equal((await load(wrap(body))).main(),42n,body);
+  const trapped=compileToProgramIRV2(wrap(
+    'val Result<int,Error> r=trap! sync task<int>{return 1;};guard r.is_err(){return 1;}return 42;'));
+  assert.ok(trapped);
+  // An ordinary paren-free call still works, also when its argument is `task`.
+  const call=(name,arg)=>'fnc '+name+'(int x):int{return x+1;}'+wrap('val int '+arg+'=41;return '+name+' '+arg+';');
+  assert.equal((await load(call('add','n'))).main(),42n);
+  assert.equal((await load(call('add','task'))).main(),42n);
 });

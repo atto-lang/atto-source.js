@@ -225,3 +225,11 @@ Pinned at atto-common-source `f3a44e2a`: 34 shared units, 61.6% of library code 
 For extensions, variants and the lock format, see
 [shared core, alloc and std source](https://github.com/atto-lang/atto-common-source/blob/main/docs/SHARED_STDLIB.md).
 <!-- shared-stdlib:end -->
+
+## Instance method calls in program-v2
+
+Inside a method, `self.helper(x)` and `helper(x)` select the same method on the current receiver by name and argument count. A class method takes precedence over a file function. Private helpers remain internal. Named arguments evaluate in source order.
+
+The compiler rejects bare `self.helper` and recursive method cycles. A read of the declared private final integer field remains valid. A local binding such as `const f = counter.add::ref;` can reference a public method. Local interface and trait obligations are checked before code generation.
+
+Run `node --test tests/class-receiver-calls.test.mjs tests/program-classes-v2.test.mjs tests/final-receiver.test.mjs` to check receiver dispatch.

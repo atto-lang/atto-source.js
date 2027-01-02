@@ -570,3 +570,32 @@ test('scalar closure helper is module-scoped, not constructed per guest entry', 
     assert.equal(await guest(source),43n);
   }
 });
+
+test('leading typed direct calls compose checked arithmetic without dropping arguments', async () => {
+  const forms = ['<int>', 'int •'];
+  const source=(prefix,head,terminal)=>`pub fnc main(): int { const f = ${prefix} ${head}; return ${terminal}; }`;
+  for(const prefix of forms){
+    for(const [head,terminal,want] of [
+      ['|int x| -> x*2','f(10)+f(11)',42n],
+      ['|int x| -> x','(f(f(19))+2)*2',42n],
+      ['|int x| -> x','f(40)- -2',42n],
+      ['|int x| -> x','f(40)+1*2',42n],
+      ['|int x,int y| -> x-y','f(3*7,1+3)',17n],
+      ['|int x| -> x','f(3)+f(2)*f(13)',29n],
+      ['|int x| -> x','f(100)-(f(70)-f(1))',31n],
+      ['|int x| -> x','f(-9223372036854775808)',-(1n<<63n)],
+      ['|int x| -> x+1','f(9223372036854775806)',(1n<<63n)-1n]
+    ])assert.equal(await guest(source(prefix,head,terminal)),want);
+    for(const [head,terminal] of [
+      ['|int x| -> x+1','f(9223372036854775807)'],
+      ['|int x| -> x','f(9223372036854775807)+f(1)-f(1)'],
+      ['|int x,int y| -> x','f(42,9223372036854775807+1)'],
+      ['|int x| -> x','f(0)*f(9223372036854775807+1)']
+    ])await assert.rejects(()=>guest(source(prefix,head,terminal)),/E_OVERFLOW/);
+    for(const [head,terminal] of [
+      ['|int x| -> x','f()'],['|int x| -> x','f(true)'],
+      ['|int x,int x| -> x','f(1,2)'],['|int x| -> x','f(1)+outside(2)'],
+      ['|int x| -> x','f(f(true))'],['|int x| -> x','f(1)+f']
+    ])assert.throws(()=>compile(source(prefix,head,terminal)),/error:/);
+  }
+});

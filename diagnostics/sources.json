@@ -1,0 +1,14 @@
+[
+  "src/architecture-declarations-v1.mjs",
+  "src/compiler.mjs",
+  "src/core-future-ownership.mjs",
+  "src/execution-domain-admission.mjs",
+  "src/int-const-lambda-v1.mjs",
+  "src/opaque-newtype-emitter.mjs",
+  "src/pipe-template-v1.mjs",
+  "src/scalar-ir.mjs",
+  "src/schema-body-v1.mjs",
+  "src/schema-header-resolution-v1.mjs",
+  "src/string-literal-syntax.mjs",
+  "src/void-lambda-v1.mjs"
+]

@@ -4,7 +4,7 @@ on:
     paths:
       - 'stdlib/perf.atto'
       - 'core/perf_policy.atto'
-      - 'core/perf_policy_namespace.atto'
+      - 'tests/fixtures/perf-policy-source.mjs'
       - 'tests/perf_policy_namespace_guest.test.mjs'
       - 'tests/perf_policy_source.test.mjs'
       - 'tests/perf_policy_guest.test.mjs'
@@ -19,7 +19,7 @@ on:
     paths:
       - 'stdlib/perf.atto'
       - 'core/perf_policy.atto'
-      - 'core/perf_policy_namespace.atto'
+      - 'tests/fixtures/perf-policy-source.mjs'
       - 'tests/perf_policy_namespace_guest.test.mjs'
       - 'tests/perf_policy_source.test.mjs'
       - 'tests/perf_policy_guest.test.mjs'

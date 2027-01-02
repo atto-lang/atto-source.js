@@ -9,9 +9,11 @@ test('lexical defer LIFO, read at exit, register only reached and preserve resul
  'let int n=0;val int r=sync task<int>{defer n=42;defer n=7;return 0;};return n;',
  'let int n=0;let int v=0;val int r=sync task<int>{defer n=v;v=42;return 0;};return n;',
  'let int n=0;val Option<int> m=None;val Result<int,Error> r=trap! sync task<int>{defer n=42;val int v=m.unwrap();defer n=7;return v;};guard r.is_err(){return 1;}return n;',
- 'let int n=0;val int r=sync task<int>{defer n=2;return 40;};return n+r;',
- 'let int n=42;val int r=true ? 0 : sync task<int>{defer n=1;return 1;};return n+r;'
+ 'let int n=0;val int r=sync task<int>{defer n=2;return 40;};return n+r;'
  ])assert.equal(await run(b),42n,b);
+ // A value conditional must be pure, also in the arm that is not taken.
+ assert.throws(()=>compileProgramV2(main(
+  'let int n=42;val int r=true ? 0 : sync task<int>{defer n=1;return 1;};return n+r;')),{code:'E_IF_EFFECT'});
 });
 test('cleanup fails closed for immutable targets, task locals and effectful RHS',()=>{
  for(const b of ['val int n=0;return sync task<int>{defer n=42;return 0;};','return sync task<int>{let int n=0;defer n=42;return n;};','let int n=0;return sync task<int>{defer n=n+1;return 42;};','let int n=0;val Option<int> m=None;return sync task<int>{defer n=m.unwrap();return 42;};','let int n=0;return task<int>{defer n=42;return 0;};'])assert.throws(()=>compileProgramV2(main(b)),b);

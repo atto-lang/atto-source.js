@@ -6,10 +6,10 @@ import {rejectUnsupportedWorkerPlacement} from '../src/worker-actor-client.mjs';
 // Same Atto source shape as atto-source.rs/tests/fixtures/browser/remote-actor-receiver.atto.
 const actor_source = `
 define actor Counter as
-    let int total = 0;
+    state { let int total = 0; }
     receive(ActorMail<int> mail): void {
-        self.total = self.total + mail.value;
-        stdio.println(self.total);
+        self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
+        stdio.println(self.handle_state(critical-read |s| -> s.total));
         return;
     }
 end
@@ -31,6 +31,33 @@ const message=(n)=>{
   new DataView(buffer).setBigInt64(0,BigInt(n),true);
   return {actor_id:1,wire_type:'i64',buffer};
 };
+test('every actor reaches its state only through handle_state',async()=>{
+  const write='self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });';
+  const read='self.handle_state(critical-read |s| -> s.total)';
+  assert.ok(actor_source.includes(write)&&actor_source.includes(read));
+  const sealed=e=>e instanceof TranspileError&&/E_SEALED/.test(e.message);
+  for(const direct of [
+    actor_source.replace(write,'self.total = self.total + mail.value;'),
+    actor_source.replace(read,'self.total'),
+    actor_source.replace('= s.total +','= self.total +'),
+    actor_source.replace(write,write+' self.total = 0;'),
+  ])assert.throws(()=>transpile_to_worker(direct),sealed);
+  for(const bad of [
+    actor_source.replace('critical-write','critical-read'),
+    actor_source.replace('critical-read','critical-write'),
+    actor_source.replace('|s| -> {','|mail| -> {'),
+    actor_source.replace('|s| -> {','|other| -> {'),
+    actor_source.replace('|s| -> s.total','|s| -> other.total'),
+    actor_source.replace('+ mail.value;','+ mail.value; s.total = 0;'),
+  ]){assert.notEqual(bad,actor_source);assert.throws(()=>transpile_to_worker(bad),TranspileError);}
+  // The guard name, a bare handle_state and `serial` do not change the program.
+  const plain=transpile_to_worker(actor_source).module_source;
+  for(const same of [
+    actor_source.replaceAll('|s|','|held|').replaceAll('s.total','held.total'),
+    actor_source.replaceAll('self.handle_state','handle_state'),
+    actor_source.replace('define actor','define serial actor'),
+  ]){assert.notEqual(same,actor_source);assert.equal(transpile_to_worker(same).module_source,plain);}
+});
 test('compiled actor keeps per-tenant state and same i64 route/receipt payload as Wasm receiver',async()=>{
   const a=await build(actor_source),b=await build(actor_source);
   await assert.rejects(a.on_route(message(1)),/E_GUEST_NOT_READY/);
@@ -58,8 +85,8 @@ test('checked i64 overflow carries supervisor-ready actor panic metadata without
 });
 test('strict actor subset rejects unsupported effects, injections, extra actors and malformed AST',()=>{
   const rejects=[
-    actor_source.replace('self.total = self.total + mail.value;','self.total = mail.value;'),
-    actor_source.replace('self.total + mail.value','self.total * mail.value'),
+    actor_source.replace('self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });','self.handle_state(critical-write |s| -> { s.total = mail.value; });'),
+    actor_source.replace('s.total + mail.value','s.total * mail.value'),
     actor_source.replace('return 0;','return foo();'),
     actor_source.replace('spawn Counter()','spawn Other()'),
     actor_source.replace('return;\n    }','await sleep(); return;\n    }'),
@@ -67,7 +94,7 @@ test('strict actor subset rejects unsupported effects, injections, extra actors 
     actor_source+'import("evil");',
     actor_source.replace('let int total = 0;','let int total = 9223372036854775808;'),
     actor_source.replace('ActorMail<int>','ActorMail<bool>'),
-    actor_source.replace('stdio.println(self.total);','stdio.println(mail.value);')
+    actor_source.replace('stdio.println(self.handle_state(critical-read |s| -> s.total));','stdio.println(mail.value);')
   ];
   for(const source of rejects)
     assert.throws(()=>transpile_to_worker(source),error=>error instanceof TranspileError);

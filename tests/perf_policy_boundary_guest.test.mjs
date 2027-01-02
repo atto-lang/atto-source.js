@@ -1,20 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {compileFreestandingCore} from '../src/freestanding-core.mjs';
 import {compileProgramV2} from '../src/program-v2.mjs';
+import {perfPolicySources} from './fixtures/perf-policy-source.mjs';
 
 const MAX=(1n<<63n)-1n, MIN=-(1n<<63n), CAP=65536n, DROP=2147483647n;
 const load=source=>import('data:text/javascript,'+encodeURIComponent(source));
 const sha=source=>createHash('sha256').update(source).digest('hex');
-const source=async path=>readFile(new URL(path,import.meta.url),'utf8');
 
 test('compiled module and namespace agree with independent i64 policy oracle',async()=>{
- const a=await source('../core/perf_policy.atto'),b=await source('../core/perf_policy_namespace.atto');
- const moduleCode=compileFreestandingCore(a), namespaceCode=compileProgramV2(b);
+ const {module:a,namespace:b}=await perfPolicySources();
+ const moduleCode=compileFreestandingCore(a,'perf_policy'), namespaceCode=compileProgramV2(b);
  for(const code of [moduleCode,namespaceCode])assert.doesNotMatch(code,/^\s*import\s/m);
- const mod=(await load(moduleCode)).core, ns=await load(namespaceCode);
+ const mod=(await load(moduleCode)).perf_policy, ns=await load(namespaceCode);
  let vectors=0;
  function verify(name,args,want){
   const x=mod[name](...args),y=ns[name](...args);

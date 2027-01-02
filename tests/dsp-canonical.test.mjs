@@ -16,7 +16,7 @@ async function guest(source){
  return import('data:text/javascript;charset=utf-8,'+encodeURIComponent(esm));
 }
 test('canonical DSP source exact fixture and arithmetic differential',async()=>{
- const source=await pinned('moving_average.atto','82383c52ee509a95df805c33d498d3dc2f4b6a7c');
+ const source=await pinned('moving_average.atto','3a4c34e49784e5105dc9f712a5fd7aa3d5153da1');
  const m=await guest(source);
  assert.equal(m.vrtl_dsp_fixture(),42n);
  let cases=0;
@@ -35,31 +35,31 @@ test('legacy bare-assignment moving-average fixture executes with checked condit
  assert.equal(m.vrtl_dsp_fixture(),42n);
 });
 test('canonical scalar set executes branch joins on both paths',async()=>{
- const m=await guest('pub fnc choose(int x): int { let int q = 40; if x > 0 then set q = q + 2; fi return q; }');
+ const m=await guest('pub fnc choose(int x): int { let int q = 40; if x > 0 then set q <- q + 2; fi return q; }');
  assert.equal(m.choose(1n),42n);assert.equal(m.choose(0n),40n);
 });
 test('bare scalar assignment and const rebinding must reject',()=>{
- for(const source of ['pub fnc f(): int { let int x = 1; x = 2; return x; }','pub fnc f(): int { const int x = 1; set x = 2; return x; }']){
+ for(const source of ['pub fnc f(): int { let int x = 1; x = 2; return x; }','pub fnc f(): int { const int x = 1; set x <- 2; return x; }']){
   assert.throws(()=>compileProgramV2(source));
  }
 });
 
 test('scalar set root and same-target two-arm join preserve sequence',async()=>{
- const m=await guest('pub fnc choose(int x): int { let int q = 1; set q = q + 1; if x > 0 then set q = q * 21; else set q = q + 38; fi return q; }');
+ const m=await guest('pub fnc choose(int x): int { let int q = 1; set q <- q + 1; if x > 0 then set q <- q * 21; else set q <- q + 38; fi return q; }');
  assert.equal(m.choose(1n),42n);assert.equal(m.choose(0n),40n);
 });
 test('scalar set lazy join does not evaluate an untaken overflow',async()=>{
- const m=await guest('pub fnc choose(int x): int { let int q = 42; if x > 0 then set q = 9223372036854775807 + x; fi return q; }');
+ const m=await guest('pub fnc choose(int x): int { let int q = 42; if x > 0 then set q <- 9223372036854775807 + x; fi return q; }');
  assert.equal(m.choose(0n),42n);assert.throws(()=>m.choose(1n));
 });
 test('scalar set rejects absent, parameter, immutable and noninteger targets',()=>{
  for(const source of [
-  'pub fnc f(): int { set x = 1; return x; }',
-  'pub fnc f(int x): int { set x = 1; return x; }',
-  'pub fnc f(): int { const int x = 1; if true then set x = 2; fi return x; }',
-  'pub fnc f(): int { let int x = 1; set x = true; return x; }',
-  'pub fnc f(): int { let int x = 1; if true then set x = true; fi return x; }',
-  'pub fnc f(): int { let int x = 1; let int y = 2; if true then set x = 2; else set y = 3; fi return x; }',
-  'pub fnc f(): int { let int x = 1; if true then set x = 2; set x = 3; fi return x; }'
+  'pub fnc f(): int { set x <- 1; return x; }',
+  'pub fnc f(int x): int { set x <- 1; return x; }',
+  'pub fnc f(): int { const int x = 1; if true then set x <- 2; fi return x; }',
+  'pub fnc f(): int { let int x = 1; set x <- true; return x; }',
+  'pub fnc f(): int { let int x = 1; if true then set x <- true; fi return x; }',
+  'pub fnc f(): int { let int x = 1; let int y = 2; if true then set x <- 2; else set y <- 3; fi return x; }',
+  'pub fnc f(): int { let int x = 1; if true then set x <- 2; set x <- 3; fi return x; }'
  ])assert.throws(()=>compileProgramV2(source),undefined,source);
 });

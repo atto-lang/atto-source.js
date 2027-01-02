@@ -42,7 +42,7 @@ test('complete compiler closure and old fingerprint rejection',()=>{
  while(pending.length){const n=pending.pop();if(seen.has(n))continue;seen.add(n);
    for(const m of read(n).toString('utf8').matchAll(/^\s*(?:import|export)\s+.*?from\s+['"]\.\/([^'"]+)['"]/gm))pending.push(m[1]);}
  const entries=[...seen].sort().map(n=>[n,hash(read(n))]);
- assert.equal(entries.length,20);
+ assert.equal(entries.length,22);
  assert.ok(seen.has('opaque-newtype-emitter.mjs'));
  const expected=hash(JSON.stringify(['atto-js-scalar-install-v3',entries]));
  assert.equal(scalarCompilerClosureSha256(),expected);
@@ -52,7 +52,7 @@ test('complete compiler closure and old fingerprint rejection',()=>{
    const changed=entries.map(([n,h],j)=>[n,i===j?hash(Buffer.concat([read(n),Buffer.from('\\n// mutation')])):h]);
    assert.notEqual(hash(JSON.stringify(['atto-js-scalar-install-v3',changed])),expected);
  }
- const omitted=new Set(["architecture-declarations-v1.mjs","schema-body-v1.mjs","schema-header-resolution-v1.mjs","portable-unicode-identifier-v1.mjs","ir-data-snapshot.mjs","entry-metering-v1.mjs","pipe-template-v1.mjs","void-lambda-v1.mjs","int-const-lambda-v1.mjs"]);
+ const omitted=new Set(["module-names.mjs","reactive-int-v1.mjs","architecture-declarations-v1.mjs","schema-body-v1.mjs","schema-header-resolution-v1.mjs","portable-unicode-identifier-v1.mjs","ir-data-snapshot.mjs","entry-metering-v1.mjs","pipe-template-v1.mjs","void-lambda-v1.mjs","int-const-lambda-v1.mjs"]);
  const old=hash(JSON.stringify(['atto-js-scalar-install-v1',entries.filter(([n])=>!omitted.has(n))]));
  assert.notEqual(old,expected);
  const root=mkdtempSync(join(tmpdir(),'atto-cache-input-'));

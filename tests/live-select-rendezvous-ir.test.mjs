@@ -25,3 +25,21 @@ test('native consumers must opt in to unbuffered and mixed groups separately',()
   for (const args of ['all(1,a,b)','any(1,b,a)','quorum(1,1,a,b)'])
     assert.throws(()=>lower(source('p.add_'+args+'; await select from p; return 0;')),/unbuffered compound group/);
 });
+
+test('mixed readiness parses both branches before emitting native projections',()=>{
+  const options={rendezvous:true,groupRendezvous:true,mixedGroups:true};
+  const program=source('const int v = await select<int> { '+
+    'upon<any>(b >> val x,a >> val y) -> { if selected(y) then ^ y; else ^ 73; fi }, '+
+    'when b >> val z -> z }; return v;');
+  const unit=lowerLiveSelectV1(program,options);
+  const init=unit.body.find(row=>row[0]==='let' && row[2]==='int')[3];
+  assert.equal(init[0],'join');
+  assert.equal(init[1][0],'static');
+  assert.equal(init[1][1].length,2);
+  assert.deepEqual(init[1][1][0][1],['if',['selected',1],['member',1,'i64'],'73']);
+  for (const invalid of [program.replace(' fi }',' }'),program.replace('else ^ 73','else ^ y'),
+    program.replace('b >>','b > >'),program.replace('}, when','} when')]) {
+    for (const compile of [compileLiveSelectV1,s=>lowerLiveSelectV1(s,options)])
+      assert.throws(()=>compile(invalid),/E_LIVE_SELECT_PROFILE/);
+  }
+});

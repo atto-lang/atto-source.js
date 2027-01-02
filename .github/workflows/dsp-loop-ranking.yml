@@ -24,8 +24,8 @@ jobs:
           sudo apt-get install -y z3
           z3 --version
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
-          test "$(git hash-object verification/formal/dsp-complete-loop-ranking-v1.smt2)" = a4d11c368dcb68a3824ce4120afb1b3626065964
-          test "$(git hash-object verification/formal/dsp-complete-boundary-oracle-v1.smt2)" = d2ebb562d4b79202e3c67ff5dab25ca6e9821607
+          test "$(git hash-object verification/formal/dsp-complete-loop-ranking-v1.smt2)" = d49e7445e58709ab08e58ac217bb7c49fbb0846f
+          test "$(git hash-object verification/formal/dsp-complete-boundary-oracle-v1.smt2)" = 13d5ad96da1ff69b6ad286b4ad6e9a4dc5c47c64
           actual="$(timeout 30 z3 -smt2 verification/formal/dsp-complete-loop-ranking-v1.smt2)"
           printf '%s\n' "$actual"
           test "$(printf '%s\n' "$actual" | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat'

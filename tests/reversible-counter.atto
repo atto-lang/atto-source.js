@@ -1,0 +1,9 @@
+define serial actor Counter receives int as
+    state { let int value = 1; }
+    receive(ActorMail<int> mail): void using state.read, state.write {
+        self.handle_state(critical-write |s| -> {
+            s.value = s.value.wrapping_add(mail.value);
+            s.value ^^= mail.value;
+        });
+    }
+end

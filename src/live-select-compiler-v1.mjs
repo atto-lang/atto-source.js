@@ -52,6 +52,12 @@ function parseUnit(source,ir,rendezvous=false,groupRendezvous=false,mixedGroups=
     return true;
   }
   function need(word) { if (!eat(word)) fail('expected '+word); }
+  // The lexer yields two > tokens. Only an unspaced >> is a receive.
+  function receive() {
+    const [a,b]=[peek(),tokens[i+1]];
+    if (a.value!=='>' || b?.value!=='>' || a.line!==b.line || a.col+1!==b.col) fail('expected >>');
+    i+=2;
+  }
   function name() {
     if (peek().kind !== 'id' || reserved.has(peek().value)) fail('identifier required');
     return tokens[i++].value;
@@ -106,7 +112,7 @@ function parseUnit(source,ir,rendezvous=false,groupRendezvous=false,mixedGroups=
     // Use the source ordinal, never the compact receipt rank or payload truthiness.
     function branch(depth) {
       if (depth>64) fail('projection nesting limit');
-      if (eat('return')) { const code=integer(); need(';'); return code; }
+      if (eat('return') || eat('^')) { const code=integer(); need(';'); return code; }
       need('if');
       let guard, member=-1;
       if (peek().value==='selected' && tokens[i+1]?.value==='(') {
@@ -120,8 +126,11 @@ function parseUnit(source,ir,rendezvous=false,groupRendezvous=false,mixedGroups=
       need('then');
       const yes=branch(depth+1);
       if (member>=0) hide(member);
-      need('fi');
+      // `if c then ... else ... fi` ends the block; without else it continues.
+      const otherwise=eat('else');
+      if (!otherwise) need('fi');
       const no=branch(depth+1);
+      if (otherwise) { need('fi'); eat(';'); }
       if (ir) return ['if',guard,yes,no];
       const expr='('+guard+'?'+yes+':'+no+')';
       if (member<0) return expr;
@@ -158,7 +167,7 @@ function parseUnit(source,ir,rendezvous=false,groupRendezvous=false,mixedGroups=
         if (mode) checkGroupEndpoint(channels,ch);
         if (++endpoints>256 || channels.length>=64) fail('arm capacity');
         channels.push(ch);
-        need('>'); need('>'); need('val');
+        receive(); need('val');
         const local = name();
         if (slots.has(local) || bindings.includes(local)) fail('duplicate arm binding');
         bindings.push(local);
@@ -173,7 +182,8 @@ function parseUnit(source,ir,rendezvous=false,groupRendezvous=false,mixedGroups=
       const mir=lowerReceive(hir);
       site.push({hir,mir});
       projections.push(compileProjection(hir,mir,mode,bindings));
-      need(';');
+      // Either separator; the last arm needs none.
+      if (!eat(';') && !eat(',') && peek().value!==end) fail('expected ; or , between arms');
       const sources=mir.sources.map(slot=>'_s'+slot);
       arms.push(mir.mode==='single' ? sources[0] :
         '["'+mir.mode+'",'+(mir.mode==='quorum'?mir.take:'undefined')+',['+sources.join(',')+']]');
@@ -365,8 +375,8 @@ function parseUnit(source,ir,rendezvous=false,groupRendezvous=false,mixedGroups=
         if (channels.includes(ch)) fail('duplicate endpoint');
         checkGroupEndpoint(channels,ch);
         channels.push(ch);
-        if (eat('>')) {
-          need('>'); need('val');
+        if (peek().value==='>') {
+          receive(); need('val');
           const local=name();
           if (slots.has(local) || bindings.includes(local)) fail('duplicate arm binding');
           bindings.push(local);

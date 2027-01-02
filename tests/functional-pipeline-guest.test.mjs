@@ -138,3 +138,11 @@ test('task/sync/yield cannot be function, parameter or val names in pure pipelin
         name+': pure guest must reject reserved callable/binding');
   }
 });
+test('signed 64-bit prelude aliases execute without imports',()=>isolated(async dir=>{
+  const program='fnc keep(int64 n): i64 { return n; } pub fnc main(): int64 { val int64 n=keep(42); return n; }';
+  const output=join(dir,'widths.mjs');
+  await writeFile(output,compileFunctionalPipelineSource(program));
+  assert.equal((await import(pathToFileURL(output).href)).main(),42n);
+  for(const invalid of ['int32','uint64','MissingScalar'])
+    assert.throws(()=>compileFunctionalPipelineSource(program.replaceAll('int64',invalid)));
+}));

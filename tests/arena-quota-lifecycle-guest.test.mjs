@@ -7,8 +7,8 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {compileProgramV2} from '../src/program-v2.mjs';
 const pins=[
- ['stdlib/policy/core/arena_limits.atto','d0a368c312ed27debf0cefb31b68c16cbcf5266e'],
- ['stdlib/policy/alloc/arena_lifecycle.atto','fbd7346de30eecb8b92ec7fe53ea39a5e9907b81'],
+ ['stdlib/policy/core/arena_limits.atto','541e158913935647d9032a55f24e75a7a6ddde97'],
+ ['stdlib/policy/alloc/arena_lifecycle.atto','1e95189c87762a4698f6da2a040dbacd2b14a7fa'],
  ['tests/fixtures/arena-quota-lifecycle-guest.atto','2b1eb28f07b792f2727abe9a5691849f024e304a']
 ];
 const bodies=pins.map(([path,pin])=>{

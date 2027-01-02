@@ -379,7 +379,14 @@ export function compileIntConstLambdaDirect(tokens) {
   expect('return');
   let args;
   let direct = false;
-  if (has('(') || (has('tuple') && binding.functionName !== 'tuple') || (saved && has(saved.identifier))) {
+  // A grouped direct invocation has a distinct prefix from a literal tuple.
+  const scalarTerminal = !saved && !moduleScope && binding.leadingResult &&
+    explicitlyTyped && binding.params.every(p=>p.type==='int');
+  const grouped = scalarTerminal && has('(') && tokens[i+1]?.value===binding.functionName &&
+    tokens[i+2]?.value==='(';
+  if (grouped) {
+    direct = true;
+  } else if (has('(') || (has('tuple') && binding.functionName !== 'tuple') || (saved && has(saved.identifier))) {
     args = tupleOperand();
     expect('|>'); requireCallable(); expect('.'); expect('apply');
   } else {
@@ -397,9 +404,9 @@ export function compileIntConstLambdaDirect(tokens) {
       direct = true;
     }
   }
-  let answer = directCall(args);
+  let answer = grouped ? null : directCall(args);
   let terminalArithmetic = false;
-  if (direct && binding.leadingResult && ['+','-','*'].includes(peek().value)) {
+  if (grouped || (direct && binding.leadingResult && ['+','-','*'].includes(peek().value))) {
     // Only explicit leading result heads opt into this bounded terminal
     // direct-call grammar. Do not broaden tuple, member or legacy admission.
     let operations = 0;
@@ -411,6 +418,8 @@ export function compileIntConstLambdaDirect(tokens) {
         expect(')');
         return value;
       }
+      // Parenthesize signed literals so subtraction cannot tokenize as --.
+      if (scalarTerminal && (has('-') || peek().kind==='int')) return '('+number()+'n)';
       requireCallable();
       return directCall(parseArgs(false,true,depth+1));
     };
@@ -426,7 +435,7 @@ export function compileIntConstLambdaDirect(tokens) {
       }
       return left;
     };
-    answer = rest(answer,0,0);
+    answer = rest(grouped ? atom(0) : answer,0,0);
     terminalArithmetic = true;
   }
   expect(';'); expect('}');

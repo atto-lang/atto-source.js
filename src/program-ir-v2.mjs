@@ -1,5 +1,7 @@
+import {regexDispatch} from './regex-dispatch-v1.mjs';
 import {snapshotIRData} from './ir-data-snapshot.mjs';
 import {isIdentifier} from './portable-unicode-identifier-v1.mjs';
+import {isModuleName} from './module-names.mjs';
 import {validateNamedStageBody} from './closed-named-stage.mjs';
 /**
  * Strict JSON-safe resolved IR contract for the experimental program-v2 backend.
@@ -87,6 +89,10 @@ function ident(s,where) {
   if(typeof s!=='string'||!isIdentifier(s))fail(where+': invalid identifier');
   return s;
 }
+function moduleIdent(s,where) {
+  if(!isModuleName(s))fail(where+': invalid module name');
+  return s;
+}
 function classIdent(s,where){
   ident(s,where);
   if((CLASS_RESERVED.has(s)&&s!=='mtd'&&s!=='method')||
@@ -168,7 +174,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
     return s;
   })();
   const seenModules=new Set(),moduleNames=sequence(input.modules,512,'modules').map(m=>{
-    const name=ident(m,'module name');
+    const name=moduleIdent(m,'module name');
     if(seenModules.has(name))fail('duplicate module '+name);
     seenModules.add(name);
     return name;
@@ -186,7 +192,9 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
   if(!moduleNames.length&&!sourceFunctions.length&&!sourceGenerators.length&&!sourceClasses.length)
     fail('empty program');
   const classNames=new Set(),classHeaders=sourceClasses.map(cls=>{
-    record(cls,['name','pub','methods'],'class');
+    const hasField=Object.hasOwn(cls,'finalInt');
+    record(cls,hasField?['name','pub','methods','finalInt']:['name','pub','methods'],'class');
+    const finalInt=hasField?classIdent(cls.finalInt,'final int field'):null;
     const name=classIdent(cls.name,'class name');
     if(classNames.has(name)||seenModules.has(name))fail('duplicate class/module '+name);
     classNames.add(name);
@@ -213,7 +221,8 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
       return {name:methodName,pub:method.pub,params:[...params],
         paramTypes:[...paramTypes],returnType,body:method.body};
     });
-    return {name,pub:cls.pub,methods};
+    if(finalInt&&methods.some(m=>m.name===finalInt))fail('conflicting field and method');
+    return {name,pub:cls.pub,methods,...(finalInt?{finalInt}:{})};
   });
   const slots=new Set(),symbolKinds=new Map(),exportNames=new Set(moduleNames);
   const headers=sourceFunctions.map(f=>{
@@ -231,7 +240,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
     record(f,fields,'function');
     const throws=explicitThrows?sequence(f.throws,1,'ordinary throws row'):null;
     if(throws!==null&&throws.some(t=>t!=='Error'))fail('E_EFFECT: only Error is admitted in this throws profile');
-    const module=f.module===null?null:ident(f.module,'owner module');
+    const module=f.module===null?null:moduleIdent(f.module,'owner module');
     if(module!==null && !seenModules.has(module))fail('missing owner module '+module);
     const name=ident(f.name,'function name');
     if(f.kind!=='fnc'&&f.kind!=='routine')fail('unknown function kind');
@@ -248,7 +257,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
     const returnType=typed?f.returnType:'int';
     if((returnType==='float'||paramTypes.includes('float'))&&(f.kind!=='fnc'||module!==null||explicitThrows))
       fail('E_FLOAT_CALLABLE_PROFILE: root fnc without explicit throws required');
-    if(returnType!=='void'&&!types.includes(returnType)&&!(returnType==='result<int,string>'&&!f.pub))fail('unsupported function return type');
+    if(!(returnType==='string'&&f.kind==='fnc'&&module===null&&!params.length&&!explicitThrows)&&returnType!=='void'&&!types.includes(returnType)&&!(returnType==='result<int,string>'&&!f.pub))fail('unsupported function return type');
     if(returnType==='void'&&f.body!==null)fail('void function body must be null');
     if(returnType!=='void'&&(f.body===null||typeof f.body!=='object'))
       fail('nonvoid function requires an expression body');
@@ -267,7 +276,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
   });
   const generatorHeaders=sourceGenerators.map(gen=>{
     record(gen,['module','name','pub','params','paramTypes','elementType','yields'],'generator');
-    const module=gen.module===null?null:ident(gen.module,'generator owner module');
+    const module=gen.module===null?null:moduleIdent(gen.module,'generator owner module');
     if(module!==null&&!seenModules.has(module))fail('missing generator owner module '+module);
     const name=generatorIdent(gen.name,'generator name');
     if(typeof gen.pub!=='boolean')fail('invalid generator visibility');
@@ -336,6 +345,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
   let taskDepth=0;
   const caughtSlots=owners.map(()=>new Set());
   const errorSlots=owners.map(()=>new Set());
+  let regexMatches=0;
   function node(expr,owner,depth=0,expected='int',active=[]){
     if(++nodes>LIMIT_NODES||depth>LIMIT_DEPTH)fail('expression complexity exceeded');
     if(!expr||typeof expr!=='object'||Array.isArray(expr))fail('invalid expression');
@@ -483,12 +493,14 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         if(expected!=='symbol')fail('Symbol literal type mismatch');
         return {kind:'symbol',value:symbolName(expr.value)};
       case 'newClass': {
-        record(expr,['kind','classIndex'],'class construction');
+        const stored=Object.hasOwn(expr,'initial');
+        record(expr,stored?['kind','classIndex','initial']:['kind','classIndex'],'class construction');
         if(!Number.isSafeInteger(expr.classIndex)||Object.is(expr.classIndex,-0)||
            expr.classIndex<0||expr.classIndex>=classHeaders.length)
           fail('invalid class construction target');
         if(expected!=='class:'+expr.classIndex)fail('class construction type mismatch');
-        return {kind:'newClass',classIndex:expr.classIndex};
+        if(stored!==!!classHeaders[expr.classIndex].finalInt)fail('constructor field mismatch');
+        return {kind:'newClass',classIndex:expr.classIndex,...(stored?{initial:int(expr.initial)}:{})};
       }
       case 'methodCall':
       case 'namedMethodCall': {
@@ -506,7 +518,8 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
           fail('invalid method target');
         const method=cls.methods[expr.methodIndex];
         if(!method.pub)fail('private method cannot be called externally');
-        if(method.returnType==='void')fail('void method cannot be used as expression');
+        // Only a void-call sequence expects 'void'.
+        if(method.returnType==='void'&&expected!=='void')fail('void method cannot be used as expression');
         if(method.returnType!==expected)fail('method return type mismatch');
         const receiver=node(expr.receiver,owner,depth+1,'class:'+expr.classIndex,active);
         const args=sequence(expr.args,32,'method call args');
@@ -715,13 +728,15 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
           update:node(expr.update,owner,depth+1,'int',scoped),
           body:node(expr.body,owner,depth+1,expected,scoped)};
       }
-      case 'taskMutableLocal':case 'local':case 'floatLocal':case 'boolLocal':case 'stringLocal':case 'trapLocal':case 'trapOptionLocal':case 'trapBoolLocal':case 'optionBoolLocal':case 'optionLocal':case 'resultLocal':{
+      case 'ownedBoolLocal':case 'ownedIntLocal':case 'taskMutableLocal':case 'local':case 'floatLocal':case 'boolLocal':case 'stringLocal':case 'trapLocal':case 'trapOptionLocal':case 'trapBoolLocal':case 'optionBoolLocal':case 'optionLocal':case 'resultLocal':{
+        if((desc.value==='ownedIntLocal'||desc.value==='ownedBoolLocal')&&(allowScalarWhile||taskDepth||expected!=='int'))
+          fail('invalid owned scalar context');
         record(expr,['kind','slot','init','body'],'immutable local');
         if(owner>=headers.length||!Number.isSafeInteger(expr.slot)||Object.is(expr.slot,-0)||expr.slot<0||
            expr.slot>=LIMIT_NODES||captureSlots[owner].has(expr.slot)||active.includes(expr.slot))
           fail('invalid or repeated local slot');
         captureSlots[owner].add(expr.slot);
-        const t=desc.value==='optionBoolLocal'?'option<bool>':desc.value==='trapBoolLocal'?'trapBoolResult':desc.value==='optionLocal'?'option<int>':desc.value==='resultLocal'?'result<int,int>':desc.value==='trapOptionLocal'?'trapOptionResult':desc.value==='trapLocal'?'trapResult':desc.value==='floatLocal'?'float':desc.value==='boolLocal'?'bool':desc.value==='stringLocal'?'string':'int';
+        const t=desc.value==='optionBoolLocal'?'option<bool>':desc.value==='trapBoolLocal'?'trapBoolResult':desc.value==='optionLocal'?'option<int>':desc.value==='resultLocal'?'result<int,int>':desc.value==='trapOptionLocal'?'trapOptionResult':desc.value==='trapLocal'?'trapResult':desc.value==='floatLocal'?'float':(desc.value==='boolLocal'||desc.value==='ownedBoolLocal')?'bool':desc.value==='stringLocal'?'string':'int';
         if(allowScalarWhile===true&&(t==='bool'||t==='string'))fail('ordinary-only local type');
         const init=node(expr.init,owner,depth+1,t,active);
         if(desc.value==='taskMutableLocal'){if(allowScalarWhile||taskDepth)fail('E_SYNC_TASK_PROFILE: invalid mutable capture declaration');mutableTaskSlots[owner].add(expr.slot);}
@@ -846,7 +861,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         record(expr,['kind','call','value'],'void-call sequence');
         const effectKind=expr.call&&typeof expr.call==='object'&&
           Object.getOwnPropertyDescriptor(expr.call,'kind')?.value;
-        if(effectKind!=='call'&&effectKind!=='namedCall')
+        if(!['call','namedCall','methodCall','namedMethodCall'].includes(effectKind))
           fail('void-call sequence requires a direct call');
         return {kind:'seqVoidCall',
           call:node(expr.call,owner,depth+1,'void',active),
@@ -960,6 +975,21 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         return {kind:'adtMatch',adt:expr.adt,subject,arms:checked};
       }
       case 'match': {
+        if(Object.hasOwn(expr,'subjectType')&&expr.subjectType==='string'){
+          record(expr,['kind','subjectType','first','subject','arms'],'regex match');
+          if(allowScalarWhile===true||expected!=='int'||typeof expr.first!=='boolean'||++regexMatches>16)
+            fail('E_REGEX_PROFILE');
+          const subject=node(expr.subject,owner,depth+1,'string',active);
+          const arms=sequence(expr.arms,17,'regex arms');
+          if(!arms.length)fail('E_REGEX_COVERAGE');
+          const checked=arms.map((arm,i)=>{
+            record(arm,['value','body'],'regex arm');
+            if(!(i===arms.length-1&&arm.value===null)&&!validLocalString(arm.value))fail('E_REGEX_ARM');
+            return {value:arm.value,body:node(arm.body,owner,depth+1,'int',active)};
+          });
+          regexDispatch(checked.filter(a=>a.value!==null).map(a=>a.value),expr.first,checked.at(-1).value===null,fail);
+          return {kind:'match',subjectType:'string',first:expr.first,subject,arms:checked};
+        }
         const typed=Object.hasOwn(expr,'subjectType');
         record(expr,typed?['kind','subjectType','subject','arms']:['kind','subject','arms'],'match');
         if(typed&&expr.subjectType!=='bool')fail('invalid explicit match domain');
@@ -1012,12 +1042,27 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
       default:fail('unsupported expression kind');
     }
   }
+  const fieldReaders=new Set(classHeaders.filter(c=>c.finalInt).flatMap(c=>c.methods));
+  const methodEdges=classHeaders.map(cls=>cls.methods.map(()=>new Set()));
+  let activeClassIndex=-1,activeMethodIndex=-1;
   function methodNode(expr,method,depth=0,expected=method.returnType){
     if(++nodes>LIMIT_NODES||depth>LIMIT_DEPTH)fail('method expression complexity exceeded');
     if(!expr||typeof expr!=='object'||Array.isArray(expr))fail('invalid method expression');
     const desc=Object.getOwnPropertyDescriptor(expr,'kind');
     if(!desc||!Object.hasOwn(desc,'value'))fail('invalid method expression kind');
     switch(desc.value){
+      case 'receiverRepeat': {
+        record(expr,['kind','count','call','body'],'receiver loop');
+        if(depth!==0||!Number.isSafeInteger(expr.count)||expr.count<1||expr.count>16)
+          fail('receiver loop budget');
+        const call=methodNode(expr.call,method,depth+1,'int');
+        if(call.kind!=='selfCall'||call.args.length)fail('expected nullary self call');
+        return {kind:'receiverRepeat',count:expr.count,call,body:methodNode(expr.body,method,depth+1,expected)};
+      }
+      case 'selfField':
+        record(expr,['kind'],'final field read');
+        if(expected!=='int'||!fieldReaders.has(method))fail('invalid final field read');
+        return {kind:'selfField'};
       case 'int':
         record(expr,['kind','value'],'method int');
         if(expected!=='int')fail('method int type mismatch');
@@ -1078,6 +1123,40 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
           condition:methodNode(expr.condition,method,depth+1,'bool'),
           yes:methodNode(expr.yes,method,depth+1,expected),
           no:methodNode(expr.no,method,depth+1,expected)};
+      case 'selfCall':
+      case 'namedSelfCall': {
+        const named=desc.value==='namedSelfCall';
+        record(expr,named?
+          ['kind','methodIndex','args','paramOrder']:
+          ['kind','methodIndex','args'],named?'named self call':'self call');
+        const methods=classHeaders[activeClassIndex]?.methods;
+        if(!methods||!Number.isSafeInteger(expr.methodIndex)||
+           Object.is(expr.methodIndex,-0)||expr.methodIndex<0||
+           expr.methodIndex>=methods.length)
+          fail('invalid self method target');
+        const target=methods[expr.methodIndex];
+        if(target.returnType==='void'||target.returnType!==expected)
+          fail('self method return type mismatch');
+        const args=sequence(expr.args,32,'self call args');
+        if(args.length!==target.params.length)fail('self method arity mismatch');
+        let order=target.params.map((_,i)=>i);
+        if(named){
+          const requested=sequence(expr.paramOrder,32,'self call argument order');
+          if(requested.length!==args.length)fail('named self call arity mismatch');
+          const seen=new Set();
+          order=requested.map(i=>{
+            if(!Number.isSafeInteger(i)||Object.is(i,-0)||i<0||
+              i>=target.params.length||seen.has(i))
+              fail('invalid self call parameter order');
+            seen.add(i);return i;
+          });
+          if(seen.size!==target.params.length)fail('incomplete self call parameter order');
+        }
+        methodEdges[activeClassIndex][activeMethodIndex].add(expr.methodIndex);
+        return {kind:desc.value,methodIndex:expr.methodIndex,
+          args:args.map((arg,i)=>methodNode(arg,method,depth+1,target.paramTypes[order[i]])),
+          ...(named?{paramOrder:order}:{})};
+      }
       case 'intrinsic': {
         record(expr,['kind','name','args'],'method intrinsic');
         const signatures={
@@ -1102,17 +1181,35 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
   }
   const functions=headers.map((f,i)=>({...f,
     body:f.returnType==='void'?null:node(sourceFunctions[i].body,i,0,f.returnType??'int')}));
+  // Validate only the sanitized IR. A descriptor is a literal and cannot
+  // include captured data, indirect calls or arbitrary returned expressions.
+  for(const f of functions)if(f.returnType==='string'){
+    const text=f.body.value;
+    if(f.body.kind!=='string'||!/^fnc\((?:value (?:int|float|bool)(?:,value (?:int|float|bool))*)?\)->(?:fnc\(value (?:int|float|bool)\)->)*(?:int|float|bool);effects=undeclared$/.test(text)||
+       (text.includes('->fnc(')&&(text.includes(',')||text.startsWith('fnc()'))))
+      fail('invalid scalar signature descriptor');
+  }
   const generators=generatorHeaders.map((gen,i)=>({
     ...gen,
     yields:gen.yields.map(expr=>node(expr,headers.length+i,0,gen.elementType))
   }));
-  const classes=classHeaders.map(cls=>({
-    name:cls.name,pub:cls.pub,
-    methods:cls.methods.map(method=>({
-      ...method,
-      body:method.returnType==='void'?null:methodNode(method.body,method,0,method.returnType)
-    }))
+  const classes=classHeaders.map((cls,classIndex)=>({
+    name:cls.name,pub:cls.pub,...(cls.finalInt?{finalInt:cls.finalInt}:{}),
+    methods:cls.methods.map((method,methodIndex)=>{
+      activeClassIndex=classIndex;activeMethodIndex=methodIndex;
+      return {...method,
+        body:method.returnType==='void'?null:methodNode(method.body,method,0,method.returnType)};
+    })
   }));
+  methodEdges.forEach(edges=>{
+    const color=new Uint8Array(edges.length);
+    function visit(i){
+      if(color[i]===1)fail('recursive class method graph unsupported pending fuel');
+      if(color[i]===2)return;
+      color[i]=1;for(const j of edges[i])visit(j);color[i]=2;
+    }
+    edges.forEach((_,i)=>visit(i));
+  });
   const color=new Uint8Array(headers.length);
   function visit(i) {
     if(color[i]===1)fail('recursive call graph unsupported pending fuel');

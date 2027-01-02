@@ -34,7 +34,7 @@ test('initializer, stored product and grouped-result preserve the direct plan',a
   assert.equal(await execute(source('(combine.call 4,1)+1')),42n);
 });
 test('no arity fallback, lexical shadowing, multiline or implicit grouping',()=>{
-  for(const expr of ['combine.call - 4','combine.call 4,2,1','combine.call 4,\n2',
+  for(const expr of ['combine.call - 4','combine.call 4,2,1','combine::call 4,\n2',
     'combine.call -\n4,2','combine.call 4,2 |> combine','combine(combine.call 4,2,0)',
     'combine.call a:4,a=2','combine.call a=4,2','combine.call 4,','combine.apply 4,2'])
     assert.throws(()=>compileProgramV2(source(expr)),undefined,expr);

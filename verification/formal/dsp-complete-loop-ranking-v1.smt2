@@ -1,5 +1,5 @@
 ; Reference arithmetic/termination obligations for complete_main.atto
-; canonical blob 112a45fd94235f5bb98481e3259ed1320d777981.
+; canonical blob 74f1425a449d1294df54aa196d19529472a938dc.
 ; NOT a source parser, IR lowering, runtime or termination proof for arbitrary code.
 ; Assumes normal return from the pure arithmetic helper calls, and that
 ; each iteration continues past its early-error returns.

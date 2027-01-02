@@ -8,8 +8,9 @@ Call `compileCoreNamespace({source, expectedNamespace})` with explicit
 source bytes. The helper never opens files, resolves relative imports,
 fetches packages or treats the namespace string as authority. It
 compiles real guest scalar functions through the program-v2 IR and ESM
-emitter. This limited profile does not replace the existing full staged
-`core/{slice,iter,cmp}.atto` algorithms, and it is **not** a verified
+emitter. This limited profile has no array functions; those are in the shared
+`stdlib/core/{slice,iter}.atto` of atto-common-source, which this compiler cannot
+compile yet. It is **not** a verified
 `atto.core/*` package importer, real ownership checker, `Slice<T>`,
 `Iterator<T>`, generic `Array<T>` implementation or NativeAOT backend.
 

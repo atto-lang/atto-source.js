@@ -1,5 +1,6 @@
 // Trusted host adapter for explicitly compiled scheduled-unwind-v1 ESM.
 // Not a guest-visible capability API or security boundary for hostile JS.
+import {ownedCallback} from './owned-callback-v1.mjs';
 import {create_execution_context} from './unwind-context.mjs';
 import {SelectableI64Future} from './selectable-i64-future.mjs';
 const claimedFutures=new WeakSet();
@@ -53,3 +54,45 @@ function suspendFuture(ctx,future,project){
 export function deferFuture(ctx,future){return suspendFuture(ctx,future,()=>undefined);}
 export function awaitFuture(ctx,future){return suspendFuture(ctx,future,value=>value);}
 export function recoverFuture(ctx,future){return suspendFuture(ctx,future,value=>ctx.recovered(value));}
+
+// Slots belong to one scheduled frame. Only the scheduler resumes them.
+// The last quantum is synchronous, so the captured values can be consumed
+// without exposing a Promise or a callback handle to the guest.
+export function createHandlerSlot(ctx,inputs,argument,terms){
+  return {ctx,inputs,argument,terms,values:[],handle:null,state:'new'};
+}
+function clearValues(values){values.fill(0n);values.length=0;}
+export function dropHandlerSlot(ctx,slot){
+  if(slot.ctx!==ctx)throw new Error('E_CAPTURE_OWNER');
+  if(slot.state==='closed')return;
+  slot.state='closed';
+  if(slot.handle)slot.handle.drop();
+  else clearValues(slot.values);
+  slot.handle=null;slot.inputs=null;slot.argument=null;slot.terms=null;
+}
+export function invokeHandlerSlot(ctx,slot){
+  if(slot.ctx!==ctx||slot.state!=='new')throw new Error('E_CAPTURE_UNAVAILABLE');
+  slot.state='loading';
+  function step(){
+    const index=slot.values.length;
+    if(index<slot.inputs.length){
+      return suspendFuture(ctx,slot.inputs[index],value=>{
+        slot.values.push(value);
+        return step();
+      });
+    }
+    slot.state='waiting';
+    slot.handle=ownedCallback(slot.values,(values,input)=>{
+      let result=input;
+      for(const term of slot.terms){
+        const operand=values[term.index];
+        result=term.op==='+'?result+operand:term.op==='-'?result-operand:result*operand;
+        if(result<-(1n<<63n)||result>=(1n<<63n))
+          ctx.signal_failure('raise',new RangeError('ORES_I64_OVERFLOW'));
+      }
+      return result;
+    },clearValues);
+    return suspendFuture(ctx,slot.argument,value=>slot.handle.invoke(()=>value));
+  }
+  return step();
+}

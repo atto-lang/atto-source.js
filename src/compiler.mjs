@@ -1,7 +1,12 @@
+// Generated subset of atto-common-source diagnostics.mjs
+const E_BANG_KEYWORD_WHITESPACE = "E_BANG_KEYWORD_WHITESPACE";
+const E_REMOVED_RT_FAIL = "E_REMOVED_RT_FAIL";
+import {emitReactiveInt} from './reactive-int-v1.mjs';
 import {architectureDeclarationsFromTokens} from "./architecture-declarations-v1.mjs";
 import {schemaBodyFromTokens,canonicalBodyIR} from "./schema-body-v1.mjs";
 import {schemaHeaderFromTokens} from "./schema-header-resolution-v1.mjs";
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
+import {MAX_MODULE_COMPONENTS,reservedModuleWord} from './module-names.mjs';
 import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
 import {createScalarIR, validateScalarIR, UnresolvedScalarName} from './scalar-ir.mjs';
 import {rejectExecutionDomains} from './execution-domain-admission.mjs';
@@ -16,9 +21,10 @@ import {compileIntConstLambdaDirect} from './int-const-lambda-v1.mjs';
 const MAX_BYTES = 262144;
 const I64_MAX = (1n << 63n) - 1n;
 export class CompileError extends Error {
-  constructor(message, where) {
+  constructor(message, where, code) {
     super('error: ' + message + (where ? ' at ' + where.line + ':' + where.col : ''));
     this.name = 'CompileError';
+    if (code !== undefined) { this.code = code; this.offset = where?.offset; }
   }
 }
 function validateSourceText(src) {
@@ -131,7 +137,7 @@ function lex(src, allowLambdaPairs = false) {
         throw new CompileError(
           'Topic.try_publish requires checked actor/group, share! and Result lowering; JS scalar backend unsupported',loc);
       if (missingBangKeywordSeparator(s, src.slice(i)))
-        throw new CompileError('E_BANG_KEYWORD_WHITESPACE: ASCII whitespace required after '+s+'!',loc);
+        throw new CompileError(E_BANG_KEYWORD_WHITESPACE + ': ASCII whitespace required after '+s+'!',loc, E_BANG_KEYWORD_WHITESPACE);
       if(s==='mut' && src[i]==='!' && src[i+1]!=='=' &&
          !(src.startsWith('!eq',i)&&!isIdentifierPart(identifierCharAt(src,i+3)))) advance();
       // Record the first contextual ownership bang so the typed Future
@@ -177,7 +183,7 @@ function lex(src, allowLambdaPairs = false) {
     }else if(src.startsWith('...',i)){add('sym','...',loc);advance();advance();advance();}
     else if(src.startsWith('->',i)||src.startsWith('<-',i)||src.startsWith('::',i)||src.startsWith(':=',i)||(allowLambdaPairs&&(src.startsWith('|>',i)||src.startsWith('=>',i)))){add('sym',src.slice(i,i+2),loc);advance();advance();}
     else if(src[i]==='%')throw new CompileError("'%' is reserved and is not AttoLang source syntax; use Integer.rem(a, b) or Integer.mod(a, b)",loc);
-    else if(src[i]==='^')throw new CompileError(src.startsWith('^^',i)?"'^^' is reserved and is not AttoLang source syntax; use Xor(a, b)":"'^' is reserved and is not AttoLang source syntax; use Integer.bitXor(a, b)",loc);
+    else if(src[i]==='^')throw new CompileError(src.startsWith('^^',i)?"'^^' is reserved and is not AttoLang source syntax; use Xor(a, b)":"'^' is reserved and is not AttoLang source syntax; use Integer.bit_xor(a, b)",loc);
     else if('(){}[]:,;+-*/=.!<>@•|'.includes(src[i])){add('sym',src[i],loc);advance();}
     else throw new CompileError('unsupported character',loc);
   }
@@ -339,6 +345,15 @@ class Parser {
       throw new CompileError('E_TYPE_NAME: reserved or oversized aggregate identifier',at);
     return name;
   }
+  // One int parameter: `int a` and `a: int` mean the same, and a list may mix them.
+  // `int: int` stays an error, because `int` is the type and not a name.
+  intParameter(readName){
+    const at=this.peek(),nameFirst=at.kind==='id'&&at.value!=='int'&&this.ts[this.pos+1]?.value===':';
+    if(!nameFirst)this.expect('int');
+    const name=readName.call(this);
+    if(nameFirst){this.expect(':');this.expect('int');}
+    return name;
+  }
   // Only compile-time scalar literals in local const bindings. No dynamic
   // evaluation, aggregate values or runtime reflection in this bootstrap path.
   readAggregateScalar(params, allowRuntime) {
@@ -406,7 +421,7 @@ class Parser {
       this.expect('(');const userParams=[];
       if(!this.match(')')){
         do{
-          this.expect('int');const parameter=this.aggregateIdentifier();
+          const parameter=this.intParameter(this.aggregateIdentifier);
           if(userParams.length>=16||userParams.includes(parameter)||parameter===name||this.nominalRecords.has(parameter))
             throw new CompileError('E_MAP_SUBTYPE_PARAMETER',at);
           userParams.push(parameter);
@@ -484,8 +499,7 @@ class Parser {
       const userParams=[];
       if(!this.match(')')){
         do{
-          this.expect('int');
-          const parameter=this.aggregateIdentifier();
+          const parameter=this.intParameter(this.aggregateIdentifier);
           if(userParams.length>=16||userParams.includes(parameter)||parameter===name||this.nominalRecords.has(parameter))
             throw new CompileError('E_RECORD_SUBTYPE_PARAMETER: duplicate, reserved or oversized parameter list',at);
           userParams.push(parameter);
@@ -1254,7 +1268,16 @@ class Parser {
   }
   parse(){
     const module=this.peek().value==='define' && this.ts[this.pos+1]?.value==='module';
-    if(module){this.pos++;this.expect('module');this.id();this.match('as');}
+    let moduleClose='end';
+    if(module){
+      this.pos++;this.expect('module');
+      // One flat name, dotted or not. The closing word matches the opening one.
+      const at=this.peek(),name=[this.id()];while(this.match('.'))name.push(this.id());
+      if(name.length>MAX_MODULE_COMPONENTS)throw new CompileError('E_SOURCE_LIMIT: module name exceeds eight components',at,'E_SOURCE_LIMIT');
+      const reserved=name.find(reservedModuleWord);
+      if(reserved)throw new CompileError(`E_RESERVED: '${reserved}' is a reserved word and cannot be used in a module name`,at,'E_RESERVED');
+      if(this.match('{'))moduleClose='}';else this.match('as');
+    }
     const functions=[],exports=[];
     // Preserve module-local type exemplars without changing export/root rules.
     this.aggregateTypes=new Map();this.aggregateLocals=new Map();this.scalarConsts=null;
@@ -1274,7 +1297,7 @@ class Parser {
     }
     const moduleTypes=this.aggregateTypes,moduleLocals=this.aggregateLocals;
     if(this.nominalRecords.size&&moduleTypes.size)throw new CompileError('E_RECORD_SUBTYPE_PROFILE: module aggregate aliases not admitted',this.peek());
-    while(this.peek().kind!=='eof'&&!(module&&this.peek().value==='end')){
+    while(this.peek().kind!=='eof'&&!(module&&this.peek().value===moduleClose)){
       if(this.peek().value==='export'){
         if(module)throw new CompileError('file export requires file-root scope',this.peek());
         if(exports.length>=1024)throw new CompileError('file export budget',this.peek());
@@ -1312,7 +1335,7 @@ class Parser {
       const name=this.id();if(moduleLocals.has(name)||this.nominalRecords.has(name))throw new CompileError('duplicate module binding '+name,at);
       this.expect('(');const params=[];
       if(!this.match(')')){
-        do{if(params.length>=128)throw new CompileError('parameter limit');this.expect('int');const v=this.id();if(params.includes(v)||this.nominalRecords.has(v))throw new CompileError('duplicate parameter '+v);params.push(v);}while(this.match(','));
+        do{if(params.length>=128)throw new CompileError('parameter limit');const v=this.intParameter(this.id);if(params.includes(v)||this.nominalRecords.has(v))throw new CompileError('duplicate parameter '+v);params.push(v);}while(this.match(','));
         this.expect(')');
       }
       // The bootstrap parser only supports int functions with a single
@@ -1339,7 +1362,7 @@ class Parser {
       functions.push({name,params,body,pub,...(writtenPrivate?{writtenPrivate:true}:{})});
       for(const [marker,token] of markers)this.guarantees.push({marker,token,slot:functions.length-1});
     }
-    if(module)this.expect('end');
+    if(module)this.expect(moduleClose);
     if(this.peek().kind!=='eof')throw new CompileError('trailing tokens',this.peek());
     if(!functions.length)throw new CompileError('no functions');
     const resolved=new Map();
@@ -1454,8 +1477,8 @@ class Parser {
       // Named integer operations replace the reserved %, ^ and ^^ operators.
       this.pos+=2;
       const name=this.peek();
-      const ops={rem:'%',mod:'mod',bitXor:'^'};
-      if(name.kind!=='id'||!Object.hasOwn(ops,name.value))throw new CompileError('Integer.'+name.value+' is unsupported; use Integer.rem, Integer.mod or Integer.bitXor',name);
+      const ops={rem:'%',mod:'mod',bit_xor:'^'};
+      if(name.kind!=='id'||!Object.hasOwn(ops,name.value))throw new CompileError('Integer.'+name.value+' is unsupported; use Integer.rem, Integer.mod or Integer.bit_xor',name);
       this.pos++;this.expect('(');const left=this.expr();this.expect(',');const right=this.expr();this.expect(')');
       return {kind:'binary',op:ops[name.value],left,right};
     }
@@ -1547,7 +1570,7 @@ function checkedSourceTokens(source, allowLambdaPairs = false) {
   for(let i=0;i+1<tokens.length;i++) {
     const a=tokens[i],b=tokens[i+1];
     if(a.kind==='id'&&a.value==='rt'&&b.kind==='id'&&b.value==='fail')
-      throw new CompileError('E_REMOVED_RT_FAIL: use typed throw! or raise!',a);
+      throw new CompileError(E_REMOVED_RT_FAIL + ': use typed throw! or raise!',a, E_REMOVED_RT_FAIL);
   }
   // Reject affine Future violations at the compiler core boundary before IR.
   // Valid Future code still cannot execute in the scalar-only JS backend.
@@ -1795,6 +1818,11 @@ export function compileOpaqueNewtypes(source) {
 }
 
 export function compile(source) {
+  if (typeof source === "string" && source.includes("Signal")) {
+    const ts = checkedSourceTokens(source, true);
+    if (ts.some((t,i) => t.value === "Signal" && ts[i-1]?.value === "=" && ts[i+1]?.value === "<"))
+      return emitReactiveInt(ts, CompileError);
+  }
   // Match real declarations only. Keep scalar IR and untrusted entry points
   // closed until they can represent and meter nominal Result operations.
   if (typeof source === 'string' && source.includes('newtype')) {
@@ -1973,7 +2001,7 @@ export function inspectActorLifecycle(source) {
   const bang = take('sym','!');
   if (bang.offset !== op.offset + operation.length ||
       !/[ \t\r\n\v\f]/.test(source[bang.offset+1] ?? ''))
-    throw new CompileError('E_BANG_KEYWORD_WHITESPACE: expected keyword! operand', bang);
+    throw new CompileError(E_BANG_KEYWORD_WHITESPACE + ': expected keyword! operand', bang, E_BANG_KEYWORD_WHITESPACE);
   const operand = name(operation !== 'fork' && operation !== 'restore');
   let destination = null;
   if (operation === 'migrate') {
@@ -1987,7 +2015,7 @@ export function inspectActorLifecycle(source) {
 
 /** Opt-in trusted-host profile. No native code runs at compile time.
  * Never feed this artifact into the untrusted scalar module loader. */
-export function compileNativeMain(source, policy) {
+export function lowerNativeMain(source, policy) {
   if (policy?.profile !== 'regular') throw new CompileError('E_NATIVE_DENIED');
   const {tokens, ownershipBang} = lex(source);
   let index = 0;
@@ -2023,22 +2051,241 @@ export function compileNativeMain(source, policy) {
     /^"native:([a-z_][a-z_0-9]{0,62})"$/.exec(literal.value.raw);
   if (!match) reject();
   const pkg = match[1];
-  for (const token of [';','pub','fnc','main','(',')',':','int','{','return',alias,'.']) take(token);
+  for (const token of [';','pub','fnc','main','(']) take(token);
+  let parameter;
+  if (tokens[index].value === 'Bytes') {
+    take('Bytes');
+    parameter = name();
+    if (parameter === alias) reject();
+  }
+  take(')');
+  take(':');
+  const returnsBytes = tokens[index].value === 'Bytes';
+  if (returnsBytes && parameter === undefined) reject();
+  take(returnsBytes ? 'Bytes' : 'int');
+  take('{');
+  if (!returnsBytes && tokens[index].value === 'const')
+    return lowerArchiveScope({tokens,position:()=>index,take,name,alias,parameter,pkg,policy});
+  for (const token of ['return',alias,'.']) take(token);
   const symbol = name();
   take('(');
-  const a = scalar();
-  take(',');
-  const b = scalar();
-  for (const token of [')',';','}','<eof>']) take(token);
-  function authorize() {
-    if (policy.profile !== 'regular' || policy.package !== pkg ||
-        policy.symbol !== symbol || policy.signature !== 'i64,i64->i64')
-      throw new CompileError('E_NATIVE_DENIED');
+  let plan;
+  if (parameter !== undefined) {
+    take(parameter);
+    plan = Object.freeze({package:pkg, symbol, signature:returnsBytes ? 'bytes->bytes' : 'bytes->i64'});
+  } else {
+    const a = scalar();
+    take(',');
+    const b = scalar();
+    plan = Object.freeze({package:pkg, symbol, signature:'i64,i64->i64', a, b});
   }
-  authorize();
-  return Object.freeze({async main() {
-    authorize();
-    const result = await policy.invoke(pkg, symbol, a, b);
+  for (const token of [')',';','}','<eof>']) take(token);
+  authorizeNativeMain(policy, plan);
+  return plan;
+}
+
+// Straight-line ownership profile. Only the compiler can create or refer
+// to the owner slot. Instructions carry scalar indices, never a handle.
+function lowerArchiveScope({tokens, position, take, name, alias, parameter, pkg, policy}) {
+  const peek = () => tokens[position()];
+  function fail(code) { throw new CompileError(code, peek(), code); }
+  const plan = {package:pkg, symbol:'session_blocking', signature:'archive-session-v1'};
+  authorizeNativeMain(policy, plan);
+  if (pkg !== 'archive_store' || !parameter) fail('E_NATIVE_HANDLE_TYPE');
+  const reserved = new Set(['defer','await','spawn','take','borrow','share','close']);
+  if (reserved.has(alias) || reserved.has(parameter)) fail('E_NATIVE_HANDLE_NAME');
+  const used = new Set([alias,parameter]);
+  function binding() {
+    const id = name();
+    if (used.has(id) || reserved.has(id)) fail('E_NATIVE_HANDLE_NAME');
+    used.add(id);
+    return id;
+  }
+  function sequence(...values) { for (const value of values) take(value); }
+  function typedOwner(type) {
+    if (peek().value === 'NativeHandle') {
+      sequence('NativeHandle','<');
+      if (peek().value !== alias) fail('E_NATIVE_HANDLE_TYPE');
+      sequence(alias,'.');
+      if (peek().value !== type) fail('E_NATIVE_HANDLE_TYPE');
+      sequence(type,'>');
+    }
+    return binding();
+  }
+  take('const');
+  const owner = typedOwner('Archive');
+  sequence('=',alias,'.','open_blocking','(',')',';');
+  const steps = [];
+  const locals = new Map();
+  const resources = new Map();
+  function emit(step) {
+    if (steps.length >= 64) fail('E_NATIVE_HANDLE_LIMIT');
+    return steps.push(Object.freeze(step)) - 1;
+  }
+  // One lexical identity per acquisition, even when the adapter reuses
+  // its internal slot. Keep retired identities to diagnose stale accesses.
+  function acquire(id, parent) {
+    if (parent?.closed) fail('E_NATIVE_USE_AFTER_CLOSE');
+    if (parent?.child) fail('E_NATIVE_HANDLE_BUSY');
+    const resource = {slot:resources.size,parent,child:null,closed:false,deferred:false};
+    resources.set(id,resource);
+    if (parent) parent.child = resource;
+    return resource;
+  }
+  const root = acquire(owner,null);
+  function close(defer) {
+    const id = peek().value;
+    const resource = resources.get(id);
+    if (!resource) fail('E_NATIVE_HANDLE_OPERAND');
+    if (resource.closed || resource.deferred) fail('E_NATIVE_DOUBLE_CLOSE');
+    if (resource.child) fail('E_NATIVE_LIVE_CHILD');
+    sequence(id,'.','close','(',')',';');
+    if (defer) resource.deferred = true;
+    else {
+      resource.closed = true;
+      if (resource.parent) {
+        resource.parent.child = null;
+        emit({op:'close',slot:resource.slot});
+      }
+    }
+  }
+  function result() {
+    const id = peek().value;
+    const receiver = resources.get(id);
+    if (!receiver) {
+      const slot = locals.get(id);
+      if (slot === undefined) fail('E_NATIVE_HANDLE_OPERAND');
+      name();
+      return slot;
+    }
+    if (tokens[position()+1]?.value !== '.') fail('E_NATIVE_HANDLE_ESCAPE');
+    if (receiver.closed) fail('E_NATIVE_USE_AFTER_CLOSE');
+    sequence(id,'.');
+    const op = name();
+    take('(');
+    let row;
+    if (op === 'verify_blocking') {
+      row = locals.get(peek().value);
+      if (row === undefined) fail('E_NATIVE_HANDLE_OPERAND');
+      name();
+      take(',');
+    } else if (receiver !== root || op !== 'append_blocking') fail('E_NATIVE_HANDLE_METHOD');
+    if (peek().value !== parameter) fail('E_NATIVE_HANDLE_OPERAND');
+    sequence(parameter,')');
+    return emit({op,row,slot:receiver.slot});
+  }
+  while (peek().value !== 'return') {
+    if (peek().value === 'defer') {
+      take('defer');
+      close(true);
+    } else if (resources.has(peek().value)) {
+      close(false);
+    } else if (peek().value === 'const') {
+      take('const');
+      if (peek().value === 'int') {
+        take('int');
+        const local = binding();
+        take('=');
+        locals.set(local,result());
+        take(';');
+      } else {
+        const id = typedOwner('Statement');
+        sequence('=',owner,'.','prepare_verify_blocking','(',')',';');
+        const child = acquire(id,root);
+        emit({op:'prepare_verify_blocking',slot:child.slot});
+      }
+    } else fail('E_NATIVE_HANDLE_ESCAPE');
+  }
+  take('return');
+  const output = result();
+  sequence(';','}','<eof>');
+  return Object.freeze({...plan, steps:Object.freeze(steps), output});
+}
+
+function authorizeNativeMain(policy, plan) {
+  if (policy?.profile !== 'regular' || policy.package !== plan.package ||
+      policy.symbol !== plan.symbol || policy.signature !== plan.signature)
+    throw new CompileError('E_NATIVE_DENIED');
+}
+
+// Read intrinsic typed array metadata rather than trusting shadowable
+// byteLength, buffer or iterator properties on caller-owned views.
+function snapshotNativeBytes(input, limit = 16777216) {
+  try {
+    const proto = Object.getPrototypeOf(Uint8Array.prototype);
+    const get = key => Object.getOwnPropertyDescriptor(proto,key).get.call(input);
+    if (get(Symbol.toStringTag) !== 'Uint8Array' || get('byteLength') > limit)
+      throw new Error();
+    // Reject shared backing even in other realms. A simultaneous writer
+    // could otherwise change the payload while the copy is being made.
+    Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'byteLength').get.call(get('buffer'));
+    return new Uint8Array(input);
+  } catch {
+    throw new TypeError('E_NATIVE_BYTES');
+  }
+}
+
+// Resource slots are host-only and never enter the scalar result array.
+// Remove a resource before invoking close. Even a throwing destructor
+// consumes the resource and must not prevent its parent from closing.
+async function executeNativeScope(policy,plan,input) {
+  const live = new Map();
+  const values = [];
+  const errors = [];
+  async function release(slot) {
+    const handle = live.get(slot);
+    live.delete(slot);
+    await handle.close();
+  }
+  try {
+    const needsStatements = plan.steps.some(step => step.op === 'prepare_verify_blocking');
+    live.set(0,await policy.openSession(needsStatements));
+    for (const [index,{op,row,slot}] of plan.steps.entries()) {
+      authorizeNativeMain(policy,plan);
+      if (op === 'prepare_verify_blocking') {
+        live.set(slot,await live.get(0).prepare());
+      } else if (op === 'close') {
+        await release(slot);
+      } else {
+        const receiver = live.get(slot);
+        const value = op === 'append_blocking'
+          ? await receiver.append(input) : await receiver.verify(values[row],input);
+        if (typeof value !== 'bigint' || BigInt.asIntN(64,value) !== value ||
+            (op === 'append_blocking' ? value <= 0n : value !== BigInt(input.length)))
+          throw new RangeError('E_NATIVE_RESULT');
+        values[index] = value;
+      }
+    }
+  } catch (error) {
+    errors.push(error);
+  } finally {
+    for (const slot of [...live.keys()].reverse()) {
+      try { await release(slot); }
+      catch (error) { errors.push(error); }
+    }
+  }
+  if (errors.length > 1) throw new AggregateError(errors,'E_NATIVE_CLEANUP');
+  if (errors.length) throw errors[0];
+  return values[plan.output];
+}
+
+export function compileNativeMain(source, policy) {
+  const plan = lowerNativeMain(source, policy);
+  return Object.freeze({async main(...args) {
+    authorizeNativeMain(policy, plan);
+    if (plan.signature === 'archive-session-v1') {
+      if (typeof policy.openSession !== 'function') throw new Error('E_NATIVE_DENIED');
+      if (args.length !== 1) throw new TypeError('E_NATIVE_BYTES');
+      const input = snapshotNativeBytes(args[0],1048576);
+      return executeNativeScope(policy,plan,input);
+    }
+    const returnsBytes = plan.signature === 'bytes->bytes';
+    const bytes = returnsBytes || plan.signature === 'bytes->i64';
+    if (bytes && args.length !== 1) throw new TypeError('E_NATIVE_BYTES');
+    const result = bytes
+      ? await policy.invoke(plan.package, plan.symbol, snapshotNativeBytes(args[0]))
+      : await policy.invoke(plan.package, plan.symbol, plan.a, plan.b);
+    if (returnsBytes) return snapshotNativeBytes(result,1048576);
     if (typeof result !== 'bigint' || BigInt.asIntN(64,result) !== result)
       throw new RangeError('E_NATIVE_RESULT');
     return result;

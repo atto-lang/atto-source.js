@@ -24,8 +24,8 @@ test('shared .atto 3x4 HTTP actor fixture rejects before scalar or JS IR lowerin
 test('serial 1x1, 3x4, public and mixed-order source HTTP actors fail closed', () => {
   const forms = [
     'define serial http actor Endpoint as end',
-    'define http actor Endpoint as int requestConcurrency = 1; int messageConcurrency = 1; end',
-    'define http actor Endpoint as int requestConcurrency = 3; int messageConcurrency = 4; end',
+    'define http actor Endpoint as int request_concurrency = 1; int message_concurrency = 1; end',
+    'define http actor Endpoint as int request_concurrency = 3; int message_concurrency = 4; end',
     'define pub shared http actor Endpoint as end',
     'pub define untrusted http actor Endpoint as end',
     'pub define http isoactor Endpoint as end',

@@ -5,9 +5,9 @@ import {createHash} from 'node:crypto';
 import {compileOwnedCoreMath,compileOwnedCoreCellPolicy,compileFreestandingCore} from '../src/freestanding-core.mjs';
 import {compileToProgramIRV2} from '../src/program-v2.mjs';
 const SHA={
-  "math": "845379a28b68e4674aed7d94489a18725ca16144",
-  "hash": "1f836230d8d976ab0a70c918c6fa48b8731bbc13",
-  "cell": "ef1e84dbab1bb476d6ac55bf1802331660879732"
+  "math": "ea286b2d64442e9427d94f347f749358d3feb529",
+  "hash": "6857c5059c9eee7614811201a5457735d4a3b636",
+  "cell": "0a53733d981a7f9beaf7a3fbbe5a2cc27b1c07c6"
 };
 const gitBlob=bytes=>createHash('sha1')
   .update(Buffer.from('blob '+bytes.length+'\0'))
@@ -22,12 +22,7 @@ test('backend-owned Atto source bytes are SHA-pinned and free of host imports',a
    assert.equal(gitBlob(bytes),want,name);
    const source=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
    assert.ok(!source.includes('\0')&&!source.startsWith('\uFEFF'));
-   if(name==='math') {
-     assert.match(source,/^use namespace atto\.core\.math;$/m);
-     assert.doesNotMatch(source,/define\s+(?:pub\s+)?module\s+math\b/);
-   } else {
-     assert.match(source,new RegExp('define module '+name+' as'));
-   }
+   assert.match(source,new RegExp('define module '+name+' as'));
    assert.doesNotMatch(source,/java:|dotnet:|import module/);
  }
 });
@@ -56,7 +51,13 @@ test('actual pure math .atto transpiles into checked ES module and executes',asy
  assert.throws(()=>math.max_int(1n<<63n,1n),/OVERFLOW/);
 });
 test('new math compilation gate does not widen core or admit hash/host modules',async()=>{
- const math=(await load('math')).toString('utf8');
+ // The same functions in the namespace form, which the gate also accepts.
+ const shared=(await load('math')).toString('utf8');
+ const math=shared.replace('define module math as','use namespace atto.core.math;').replace(/end\s*$/,'');
+ assert.match(compileOwnedCoreMath(math),/min_int/);
+ assert.throws(()=>compileOwnedCoreMath(shared.replace('define module math as','define module other as')),
+   /math requires only public top-level/);
+ assert.throws(()=>compileOwnedCoreMath('define module extra as pub fnc x():int{return 1;} end '+shared),/error:/);
  for(const source of [
   math.replace('use namespace atto.core.math;','use namespace atto.core.hash;'),
   'import module fs from "std/fs"; '+math,
@@ -154,7 +155,7 @@ test('core/cell saturated read admission rejects overflow but retains owner read
   // Source-only policy shape. This MUST NOT be promoted to a compiler loan.
   assert.match(source,/pub fnc can_borrow_read\(/);
   assert.match(source,/pub fnc can_owner_read\(/);
-  assert.match(source,/if readers >= 65535;/);
+  assert.match(source,/readers < 65535/);
   const canAcquire=(n,w)=>n>=0 && n<65535 && !w;
   const ownerRead=(n,w)=>n>=0 && n<=65535 && !w;
   for(const [n,w,acquire,read] of [

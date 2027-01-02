@@ -1,7 +1,11 @@
-# JS backend: independent Atto math/hash/cell sources
+# JS backend: Atto math/hash/cell sources
+
+The three files are pinned copies from
+[atto-common-source](https://github.com/atto-lang/atto-common-source); change
+them there. `vendor/atto-stdlib/lock.json` names the version.
 
 - `library/atto.core/math.atto` is a closed-world, pure integer source
-  namespace. New additive `compileOwnedCoreMath` compiles the verified
+  module. New additive `compileOwnedCoreMath` compiles the verified
   program-v2 dialect into checked BigInt ESM, without host imports or runtime
   library fallbacks. A Node execution test invokes the generated module.
   This does **not** mean browser or full Atto compiler parity passed.

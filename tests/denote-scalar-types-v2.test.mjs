@@ -180,7 +180,7 @@ test('narrowing cannot leak across branches, writes, or incomplete match coverag
     ['fnc bad(int x): int { return match x over on 5 -> 5, on 6 -> 6 end; } pub fnc main(): int { return bad(5); }',/literal match requires all possible members/],
     ['fnc bad(Wide x): Narrow { return match x over on 5 -> 5, default -> id(x) end; } pub fnc main(): int { return bad(7); }',/not a proven subset/],
     ['fnc bad(Wide x): Narrow { return match x over on 5 -> 5, on 6 -> 6, on 7 -> 7 end; } pub fnc main(): int { return bad(7); }',/not a proven subset/],
-    ['pub fnc main(): int { let Wide x = 5; x = 7; return id(x); }',/not a proven subset/],
+    ['pub fnc main(): int { let Wide x = 5; set x <- 7; return id(x); }',/not a proven subset/],
     ['fnc bad(Wide x): Narrow { return match x over on 5 -> 5, on 5 -> 6, default -> 5 end; } pub fnc main(): int { return bad(5); }',/duplicate match pattern/],
   ]) assert.throws(()=>compileProgramV2(prefix+src),why,src);
 });

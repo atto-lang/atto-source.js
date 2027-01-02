@@ -88,3 +88,55 @@ test('self disposal during a rerun releases newly returned cleanup once', () => 
   s.set(1); s.set(2); stop();
   assert.deepEqual(log, [0, 1]);
 });
+
+test('closing an ancestor during initial registration cannot requeue the effect', () => {
+  const parent = reactive_scope(), child = parent.child(), x = signal(0), log = [];
+  const off = child.effect(() => {
+    log.push(x.get());
+    parent.dispose();
+    x.set(1);
+    return () => log.push('cleanup');
+  });
+  x.set(2);
+  off();
+  assert.deepEqual(log, [0, 'cleanup']);
+  assert.throws(child.child, {code:'E_REACTIVE_DISPOSED'});
+});
+
+test('child release removes queued subscriptions and waits without stopping siblings', async () => {
+  const root = reactive_scope(), a = root.child(), leaf = a.child(), b = root.child();
+  const x = signal(0), seen = [];
+  const waiting = leaf.wait_until(x, v => v === 1);
+  leaf.subscribe(x, v => seen.push('a'+v));
+  b.subscribe(x, v => seen.push('b'+v));
+  batch(() => { x.set(1); a.dispose(); });
+  await assert.rejects(waiting, {name:'AbortError'});
+  x.set(2);
+  root.dispose();
+  x.set(3);
+  assert.deepEqual(seen, ['a0','b0','b1','b2']);
+});
+
+test('ancestor closing blocks re-registration and continues after nested cleanup errors', () => {
+  const root = reactive_scope(), log = [];
+  root.effect(() => () => log.push('oldest'));
+  const child = root.child();
+  child.effect(() => () => { log.push('child'); throw Error('nested failure'); });
+  root.effect(() => () => {
+    log.push('newest');
+    assert.throws(() => child.effect(() => log.push('late')), {code:'E_REACTIVE_DISPOSED'});
+  });
+  assert.throws(root.dispose, AggregateError);
+  child.dispose();
+  root.dispose();
+  assert.deepEqual(log, ['newest', 'child', 'oldest']);
+});
+
+test('scope nesting has a deterministic bound', () => {
+  const parent = reactive_scope();
+  let current = parent;
+  for (let i=0; i<64; i++) current = current.child();
+  assert.throws(current.child, {code:'E_REACTIVE_DEPTH'});
+  parent.dispose();
+  assert.throws(current.child, {code:'E_REACTIVE_DISPOSED'});
+});

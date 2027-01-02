@@ -165,25 +165,25 @@ test('inline task fail-closed syntax, nesting and budget limits',()=>{
 
 test('typed lexical task writeback and lazy scalar branches execute',async()=>{
   for(const body of [
-    'let int n = 0; val int r = sync task<int> { n = 2; return 40; }; return r+n;',
-    'let int n = 40; do sync task<void> { n = n+2; return; }; return n;',
+    'let int n = 0; val int r = sync task<int> { set n <- 2; return 40; }; return r+n;',
+    'let int n = 40; do sync task<void> { set n <- n+2; return; }; return n;',
     'let int n = 42; do sync task { val int n = 1; }; return n;',
     'val int r = sync task<int> { val x = 40; return x+2; }; return r;',
-    'let int n = 0; val int r = true ? sync task<int> { n = 2; return 40; } : sync task<int> { n = 99; return 1; }; return r+n;',
-    'let int n = 0; val int r = if false then sync task<int> { n = 99; return 1; } else sync task<int> { n = 3; return 39; } fi; return r+n;',
-    'let int n = 0; val bool r = false && sync task<bool> { n = 99; return true; }; return r ? 1 : n+42;',
-    'let int n = 0; val bool r = true || sync task<bool> { n = 99; return false; }; return r ? n+42 : 1;',
-    'let int n = 0; val bool r = true && sync task<bool> { n = 2; return true; }; return r ? n+40 : 1;',
-    'let int n = 0; val bool r = false || sync task<bool> { n = 3; return false; }; return r ? 1 : n+39;',
+    'let int n = 0; val int r = true ? sync task<int> { set n <- 2; return 40; } : sync task<int> { set n <- 99; return 1; }; return r+n;',
+    'let int n = 0; val int r = if false then sync task<int> { set n <- 99; return 1; } else sync task<int> { set n <- 3; return 39; } fi; return r+n;',
+    'let int n = 0; val bool r = false && sync task<bool> { set n <- 99; return true; }; return r ? 1 : n+42;',
+    'let int n = 0; val bool r = true || sync task<bool> { set n <- 99; return false; }; return r ? n+42 : 1;',
+    'let int n = 0; val bool r = true && sync task<bool> { set n <- 2; return true; }; return r ? n+40 : 1;',
+    'let int n = 0; val bool r = false || sync task<bool> { set n <- 3; return false; }; return r ? 1 : n+39;',
     'return Xor(true, true && false) ? 42 : 1;',
     'return true XOR true AND false ? 42 : 1;',
-    'let int n = 0; val bool r = Xor(true, sync task<bool> { n = 2; return false; }); return r ? n+40 : 1;'
+    'let int n = 0; val bool r = Xor(true, sync task<bool> { set n <- 2; return false; }); return r ? n+40 : 1;'
   ])assert.equal(await execute(main(body)),'42',body);
 });
 test('lexical task writeback rejects invalid scope, mutability and type',()=>{
   for(const [body,code] of [
-    ['val int n = 0; do sync task { n = 2; }; return n;','E_IMMUTABLE_ASSIGNMENT'],
-    ['let int n = 0; do sync task { n = true; }; return n;','E_TASK_RETURN_TYPE'],
+    ['val int n = 0; do sync task { set n <- 2; }; return n;','E_IMMUTABLE_ASSIGNMENT'],
+    ['let int n = 0; do sync task { set n <- true; }; return n;','E_TASK_RETURN_TYPE'],
     ['do sync task { val x = 42; }; return x;','E_UNBOUND'],
     ['let int n = 0; val int n = 42; return n;','E_DUPLICATE_LOCAL'],
     ['val int n = sync task<void> {}; return n;','E_TASK_RETURN_TYPE'],
@@ -199,8 +199,8 @@ test('canonical compound XOR uses typed mutable lexical slots and original value
     ['let int x = -9223372036854775808; x ^^= -1; return x;','9223372036854775807'],
     ['let int x = 9223372036854775807; x ^^= -1; return x;','-9223372036854775808'],
     ['let int x = -9223372036854775808; x ^^= x; return x;','0'],
-    ['let int x = 12; let int n = 0; x ^^= sync task<int> { n = n+1; return 10; }; return x*10+n;','61'],
-    ['let int x = 12; x ^^= sync task<int> { x = 99; return 10; }; return x;','6'],
+    ['let int x = 12; let int n = 0; x ^^= sync task<int> { set n <- n+1; return 10; }; return x*10+n;','61'],
+    ['let int x = 12; x ^^= sync task<int> { set x <- 99; return 10; }; return x;','6'],
     ['let int x = 12; do sync task { x ^^= 10; }; return x;','6'],
     ['let int x = 12; do sync task { let int x = 10; x ^^= 3; }; return x;','12'],
     ['return Xor(true,false) ? 42 : 1;','42'],
@@ -223,9 +223,9 @@ test('compound and Boolean caret rejection preserves the integer-only contract',
 
 test('inline task writeback, lazy branches and panic preserve one-shot tenant execution',async()=>{
   for(const [body,want] of [
-    ['let int n = 0; val bool r = false && sync task<bool> { n = 99; return true; }; return r ? 1 : n+42;','42'],
-    ['let int n = 0; val bool r = Xor(true, sync task<bool> { n = 2; return false; }); return r ? n+40 : 1;','42'],
-    ['let int x = 12; x ^^= sync task<int> { x = 99; return 10; }; return x;','6'],
+    ['let int n = 0; val bool r = false && sync task<bool> { set n <- 99; return true; }; return r ? 1 : n+42;','42'],
+    ['let int n = 0; val bool r = Xor(true, sync task<bool> { set n <- 2; return false; }); return r ? n+40 : 1;','42'],
+    ['let int x = 12; x ^^= sync task<int> { set x <- 99; return 10; }; return x;','6'],
     ['return sync task<int> { return 9223372036854775807 + 1; };',null]
   ]){
     const {module_source}=transpile_to_worker(main(body));
@@ -249,7 +249,7 @@ test('arithmetic right shift preserves main semantics in lexical inline tasks',a
     ['return -8 ashr 0;','-8'],
     ['return -8 >>> 2;','4611686018427387902'],
     ['return -8 ashr 1+1;','-2'],
-    ['let int n = 0; val int x = -8 ashr sync task<int> { n = n+1; return 2; }; return x+n+43;','42']
+    ['let int n = 0; val int x = -8 ashr sync task<int> { set n <- n+1; return 2; }; return x+n+43;','42']
   ])assert.equal(await execute(main(body)),want,body);
   for(const body of ['return 1 ashr -1;','return 1 ashr 64;'])
     assert.throws(()=>transpile_to_worker(main(body)),e=>e.code==='E_SHIFT_DISTANCE',body);
