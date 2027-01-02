@@ -127,6 +127,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved,transfers=n
     }
     if(!descriptor&&(!start||!needsForwarding(start)&&!builtin(start)&&!['local','invokePlan','planArity'].includes(start.kind)))continue;
     if(!descriptor&&!scalar(owner))reject('requires a unique fixed int signature');
+    const fixedInts=new Map();
     const values=new Map(owner.params.map(name=>[name,'int'])),used=new Set(owner.params),plans=new Map(),instances=new Map(),readonly=new Set();
     // Fixed scalar roots keep the same runtime value after transfer.
     // Check later source reads, but leave already checked slots reusable.
@@ -386,7 +387,13 @@ export function specializeLocalCalls(program,fail,remaining,reserved,transfers=n
         signatures.set(node.name,describe(init));
       }else if(alias)aliases.set(node.name,alias);
       else if(init.kind==='newClass'){
-        instances.set(node.name,instance(init));
+        // This profile stores a literal in the specialized receiver. A
+        // shorthand may read a fixed integer local already checked above.
+        const [item]=init.args;
+        if(init.args.length===1&&item.expr.kind==='variable'&&fixedInts.has(item.expr.name)){
+          checkRead(item.expr.name);
+          instances.set(node.name,instance({...init,args:[{...item,expr:fixedInts.get(item.expr.name)}]}));
+        }else instances.set(node.name,instance(init));
         if(!node.mutableReceiver)readonly.add(node.name);
       }
       else{
@@ -401,6 +408,8 @@ export function specializeLocalCalls(program,fail,remaining,reserved,transfers=n
           const localType=node.mutableReceiver&&['bool','float'].includes(init.kind)&&node.localType==='inferredInt'
             ?init.kind:node.localType;
           locals.push({...node,localType,init:expand(init)});
+          if(init.kind==='int'&&!node.writable&&!node.lexicalLet&&!node.bindingTransfer)
+            fixedInts.set(node.name,init);
           values.set(node.name,localType==='inferredInt'?'int':localType);
         }
       }
@@ -465,6 +474,12 @@ export function specializeLocalCalls(program,fail,remaining,reserved,transfers=n
         reject('expected a supported direct invocation');
       }
       if(e===node&&scalar(owner)&&plan.output!=='int')reject('incompatible callback return type');
+      // Direct instance calls keep their labels for the checked method binder.
+      // Callable composition and partial slots still require positional inputs.
+      if(e.kind==='call'&&instances.has(e.qualifier)&&plan.stages.length===1&&
+         plan.stages[0].kind==='methodCall'&&e.args.some(a=>a.name!==null)){
+        return {...plan.stages[0],args:e.args.map(a=>({...a,expr:expand(a.expr,depth+1)}))};
+      }
       if(e.args.length!==plan.arity||plan.curry||e.args.some(a=>a.name!==null))
         reject('wrong positional argument count');
       return apply(plan,e.args.map((a,i)=>arg(e===node&&a.expr.kind==='scalarTake'

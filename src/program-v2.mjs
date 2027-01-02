@@ -168,6 +168,9 @@ export function tokenizeScheduledUnwindSource(source) { return tokenize(source,t
 // Explicit metadata lexer entry preserves source locations and ordinary
 // trivia; default compiler tokenization still rejects annotation markers.
 export function tokenizeClosedMetadataProfileSource(source) { return tokenize(source,false,true); }
+// Raw source gaps survive decoding of literals without changing the public token shape.
+const spacedTokens = new WeakSet();
+
 // Only the checked dense compiler consumes this additional token.
 export function tokenizeDenseSource(source) {
   return tokenize(source,false,false,false,false,true,false,true);
@@ -185,9 +188,11 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
     else col++;
     pos++;
   }
+  let spaced = false;
   function emit(kind, value, start) {
     if (result.length >= MAX_TOKENS) fail('token budget exceeded', start);
     result.push({kind, value, ...start});
+    if (spaced) spacedTokens.add(result.at(-1));
   }
   // Recognize only an argument boundary of the existing closed literal stdio
   // profile. Bounded backwards scan; no arbitrary expression or metadata can
@@ -212,6 +217,7 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
   }
   while (pos < source.length) {
     const start = {line, col};
+    spaced = pos > 0 && (source[pos-1] === " " || source[pos-1] === "\t");
     const c = source[pos];
     if (/\s/.test(c)||c==='\u0085') {advance(); continue;}
     if (source.startsWith('//',pos)) {
@@ -812,8 +818,43 @@ class Parser {
       fail('E_VIRTUAL_PATH: group nested calls and separate virtual arguments',next);
     return this.argumentsAfterOpen(member.line,slots,true);
   }
-  bareRootExpression() {
+  namedItemAt(i) {
+    const first=this.tokens[i], next=this.tokens[i+1];
+    if(!next||!spacedTokens.has(first)||first.line!==next.line)return false;
+    if(first.value===':')return next.kind==='id'&&next.col===first.col+1;
+    return first.kind==='id'&&(next.value==='='||
+      (next.value===':'&&next.col===first.col+first.value.length));
+  }
+  endRoot() {
+    if(this.namedEnd===this.i){this.namedEnd=undefined;return;}
+    this.expect(';');
+  }
+  bareRootExpression(grouped=false) {
     const t=this.tokens,i=this.i;
+    // Constructors share the same argument boundary and lexical rules.
+    const prefixNew=t[i].value==='new'&&t[i+1]?.kind==='id';
+    const virtualNew=t[i].kind==='id'&&t[i+1]?.value==='::'&&t[i+2]?.value==='new';
+    if(prefixNew||virtualNew){
+      const first=i+(prefixNew?2:3);
+      if(this.namedItemAt(first)){
+        const head=t[first-1];
+        let start=i;
+        while(start>0&&t[start-1].line===head.line)start--;
+        const indent=t[first].line===head.line?0:t[first].col;
+        if(indent&&indent<=t[start].col)fail('expected indented constructor arguments',t[first]);
+        if(prefixNew)this.expect('new');
+        const name=this.name();
+        if(virtualNew){this.expect('::');this.expect('new');}
+        const layout={indent};
+        const args=this.argumentsAfterOpen('root',false,false,true,layout);
+        if(!layout.commas&&!grouped&&(this.peek().kind==='eof'||this.peek().line>t[this.i-1].line))
+          this.namedEnd=this.i;
+        else if(this.peek().value!==(grouped?')':';'))fail('expected end of constructor call',this.peek());
+        const receiver={kind:'newClass',name,args};
+        (this.freshConstructions??=[]).push(receiver);
+        return receiver;
+      }
+    }
     // Resolve an explicitly bound self invocation before interpreting a
     // same-named member as a file function or a virtual transformation.
     if(t[i].value==='self'&&t[i+1]?.value==='.'&&t[i+2]?.kind==='id'){
@@ -928,14 +969,25 @@ class Parser {
        // `sync task { … }` is an inline task, never a call to something named sync.
        !(root.value==='sync'&&first.value==='task')&&
        (first.line>callee.line||first.col>callee.col+callee.value.length)&&
-       (['int','float','localString','symbol','pipeString'].includes(first.kind)||
+       (this.namedItemAt(i+(dotted?3:1))||['int','float','localString','symbol','pipeString'].includes(first.kind)||
         ['true','false'].includes(first.value)||first.kind==='id'&&!GENERATOR_RESERVED.has(first.value)&&
         !['eq','neq','is','as','matches','and','or','ashr','then','else','end','fi'].includes(first.value))){
       const name=this.name();
       let member=name;
       if(dotted){this.expect('.');member=this.name();}
-      const args=this.argumentsAfterOpen('root');
-      if(![';',')'].includes(this.peek().value))fail('expected end of bare invocation',this.peek());
+      let indent=0;
+      if(first.line>callee.line){
+        let start=i;
+        while(start>0&&this.tokens[start-1].line===callee.line)start--;
+        if(first.col>this.tokens[start].col)indent=first.col;
+      }
+      const named=(indent||first.line===callee.line)&&this.namedItemAt(this.i);
+      const layout={indent,prefixLine:first.line===callee.line?callee.line:null};
+      const args=this.argumentsAfterOpen('root',false,false,named,layout);
+      const lineCall=(named||layout.mixed)&&!layout.commas;
+
+      if(lineCall&&!grouped&&(this.peek().kind==='eof'||this.peek().line>this.tokens[this.i-1].line))this.namedEnd=this.i;
+      else if(this.peek().value!==(grouped?')':';'))fail('expected end of bare invocation',this.peek());
       if(dotted&&name==='self')return {kind:'selfCall',name:member,args};
       return {kind:'call',qualifier:dotted?name:null,name:member,args};
     }
@@ -971,8 +1023,28 @@ class Parser {
         fail('E_BARE_INTRINSIC: group pipeline or multiline argument',token);
     }
   }
-  argumentsAfterOpen(bareLine=null,allowSlots=false,explicit=false) {
+  argumentsAfterOpen(bareLine=null,allowSlots=false,explicit=false,namedLine=false,layout=null) {
     const args=[];let namedSeen=false;
+    let separator;
+    const more=()=>{
+      const previous=this.tokens[this.i-1];
+      // Finish the ordinary expression before testing the next token for a
+      // label. A nested call, operator or internal comma belongs to that value.
+      if(!namedLine&&layout?.prefixLine===previous.line&&args.length===1&&
+         !namedSeen&&this.peek().line===previous.line&&this.namedItemAt(this.i)){
+        namedLine=true;
+        layout.mixed=true;
+      }
+      if(!namedLine)return this.eat(',');
+      const aligned=layout?.indent ? this.peek().line>previous.line&&this.peek().col===layout.indent :
+        this.peek().line===previous.line;
+      const next=!layout?.indent&&this.eat(',')?'comma':
+        aligned&&this.namedItemAt(this.i)?'space':null;
+      if(!next)return false;
+      if(separator&&separator!==next)fail('cannot mix commas and spaces between arguments',this.peek());
+      separator=next;
+      return true;
+    };
     if(bareLine!==null||!this.eat(')')) {
       do {
         if(args.length>=128)fail('argument limit',this.peek());
@@ -997,25 +1069,29 @@ class Parser {
         // Parse the ordinary lexical read, not a Record or an extra ABI slot.
         if(this.peek().kind==='sym'&&this.eat(':')){
           const token=this.peek(),next=this.tokens[this.i+1];
-          if(token.kind!=='id'||next?.kind!=='sym'||!(bareLine===null?[',',')']:[',',')',';']).includes(next.value))
+          if(token.kind!=='id'||(!namedLine&&(next?.kind!=='sym'||!(bareLine===null?[',',')']:[',',')',';']).includes(next.value))))
             fail('named argument shorthand requires a single identifier',token);
           const expr=this.expression();
           if(expr.kind!=='variable'||expr.name!==token.value)
             fail('named argument shorthand requires a lexical variable',token);
           if(bareLine!==null)this.bareRegion(start,this.i,bareLine);
-          args.push({name:expr.name,expr,pun:true});namedSeen=true;
+          args.push({name:expr.name,expr,pun:true,loc:token});namedSeen=true;
           continue;
         }
-        if(this.peek().kind==='id'&&[':', '='].includes(this.tokens[this.i+1]?.value)){
+        if(this.peek().kind==='id'&&[':', '='].includes(this.tokens[this.i+1]?.value)&&
+           (!layout||args.length>0||this.namedItemAt(this.i))){
           // Both immediate call-label separators use the same checked slot binder.
           // Equality (==) is not a label. Pair (:=) has no scalar ABI here.
           if(this.tokens[this.i+1]?.value===':'&&this.tokens[this.i+2]?.value==='=')
             fail('Pair expressions are unsupported in scalar call arguments',this.peek());
           name=this.name();this.i++;namedSeen=true;
-        }else if(namedSeen)fail('positional argument cannot follow a named argument',this.peek());
-        args.push({name,expr:this.expression(explicit?1:0)});
+        }else if(namedSeen)fail('positional argument cannot follow a named argument',this.peek(),'E_NAMED_ORDER');
+        args.push({name,expr:this.expression(explicit?1:0),...(name===null?{}:{loc:this.tokens[start]})});
+        if(namedLine&&this.tokens[start].line!==this.tokens[this.i-1].line)
+          fail('named argument spans lines',this.tokens[start]);
         if(bareLine!==null)this.bareRegion(start,this.i,bareLine);
-      } while(this.eat(','));
+      } while(more());
+      if(layout)layout.commas=separator==='comma';
       if(bareLine===null)this.expect(')');
     }
     return args;
@@ -1107,6 +1183,7 @@ class Parser {
     if(this.peek().value==='boolean') {
       this.booleanAliasToken??=this.peek();this.i++;return 'bool';
     }
+    if(this.eat('string'))return 'string';
     if(this.eat('Symbol'))return 'symbol';
     if(this.eat('Error'))return 'error';
     if(this.eat('Option')){
@@ -1328,6 +1405,7 @@ class Parser {
       this.expect(';');
       this.expect('constructor');this.expect('(');this.expect('int');
       const param=this.classIdentifier();
+      (this.constructorParams??=new Map()).set(name,param);
       this.expect(')');this.expect('{');this.expect('self');this.expect('.');
       if(this.classIdentifier()!==finalInt)fail('E_FINAL_FIELD: constructor must initialize the declared field');
       this.expect('=');
@@ -1475,7 +1553,7 @@ class Parser {
         body:{kind:'variable',name:param},genericParameter,...(writtenPrivate?{writtenPrivate:true}:{})};
     }
     this.expect('(');
-    const params = [], paramTypes = [];
+    const params = [], paramTypes = [], defaults = new Map();
     if (!this.eat(')')) {
       do {
         if (params.length >= 128) fail('parameter limit',this.peek());
@@ -1487,6 +1565,20 @@ class Parser {
         }else ({type,name:p}=this.typedParameter(()=>this.name(),true));
         if (params.includes(p)) fail('duplicate parameter ' + p);
         params.push(p); paramTypes.push(type);
+        if(this.eat('?')){
+          if(kind!=='fnc'||moduleName!==null)
+            fail('literal defaults require a file-level fnc',start);
+          this.expect('=');
+          const literal=this.peek();
+          if(type==='int')defaults.set(p,{kind:'int',value:this.integer(this.eat('-'))});
+          else if(type==='bool'&&['true','false'].includes(literal.value)){
+            this.i++;
+            defaults.set(p,{kind:'bool',value:literal.value==='true'});
+          }else if(type==='string'&&literal.kind==='localString'){
+            this.i++;
+            defaults.set(p,{kind:'string',value:literal.literal});
+          }else fail('expected matching scalar default for '+p,literal,'E_NAMED_DEFAULT');
+        }
       } while(this.eat(','));
       this.expect(')');
     }
@@ -1599,6 +1691,7 @@ class Parser {
     // direct-call-only routine first class. Leave this for runtime/ABI design.
     if (pub && kind === 'routine') fail('public routine cannot be exported');
     const fn={module:moduleName, name, kind, pub, params, body,...(writtenPrivate?{writtenPrivate:true}:{}),...(throws===undefined?{}:{throws})};
+    if(defaults.size)fn.literalDefaults=defaults;
     if((returnType==='float'||paramTypes.includes('float'))&&(kind!=='fnc'||moduleName!==null||throws!==undefined))
       fail('E_FLOAT_CALLABLE_PROFILE: root fnc without explicit throws required',start);
     // Keep the historical integer-only IR exactly stable for old consumers.
@@ -1684,7 +1777,7 @@ class Parser {
         if(this.peek().value===';')
           fail('RETURN_VALUE_REQUIRED: nonvoid return requires a value',this.peek());
         const body=this.bareRootExpression();
-        this.expect(';');
+        this.endRoot();
         statements.push({kind:'return',body});
       } else if(['throw','throw!','raise','raise!','panic','panic!'].includes(this.peek().value)){
         const effect=this.tokens[this.i++].value.replace(/!$/,'');
@@ -1837,7 +1930,7 @@ class Parser {
         const mutableReceiver=this.eat('mut');
         const type=this.classIdentifier(),name=this.name();
         this.expect('=');
-        const init=this.expression();this.expect(';');
+        const init=this.bareRootExpression();this.endRoot();
         if(init.kind!=='newClass'||init.name!==type)fail('E_RECEIVER_TYPE: expected fresh '+type);
         statements.push({kind:'local',name,init,mutableReceiver,localType:'receiver'});
       } else if(['val','let'].includes(this.peek().value)&&this.tokens[this.i+1]?.kind==='id'&&
@@ -1849,7 +1942,7 @@ class Parser {
         if(depth!==0)fail('LOCAL_BRANCH_SCOPE_UNSUPPORTED',this.peek());
         const mutableReceiver=this.tokens[this.i++].value==="val";
         const name=this.name();this.expect('=');
-        const init=this.expression();this.expect(';');
+        const init=this.bareRootExpression();this.endRoot();
         if(init.kind!=='newClass')fail('expected a fresh receiver');
         statements.push({kind:'local',name,init,mutableReceiver,localType:'receiver'});
       } else if(this.peek().value==='val'||this.peek().value==='const'||
@@ -1972,7 +2065,8 @@ class Parser {
           }
           else {localType='inferredInt';init=this.bareRootExpression();}
         }else init=this.bareRootExpression();
-        this.expect(';');
+        this.endRoot();
+        if(localType==='inferredInt'&&init.kind==='string')localType='string';
         if(isConst&&directional&&localType!=='int')fail('only directional const int is admitted here',this.peek());
         // Keep the historic directional constexpr profile separate. Ordinary
         // locals are fixed, eagerly initialized runtime values; the validated
@@ -2042,7 +2136,7 @@ class Parser {
           s.kind==='local'&&s.localType==='receiver'&&s.name===expr.qualifier);
         if(expr.kind!=='call'||(expr.qualifier!==null&&!onReceiver))
           fail('VOID_STATEMENT_DIRECT_CALL_REQUIRED',this.peek());
-        this.expect(';');
+        this.endRoot();
         statements.push({kind:'voidCall',expr});
       } else fail('unsupported statement in int function',this.peek());
     }
@@ -2532,6 +2626,12 @@ class Parser {
     this.checkLiteralCallableBoundaries(functions);
     // Resolve after declarations so a forward reference cannot inject a field value.
     for(const receiver of this.freshConstructions??[]){
+      const param=this.constructorParams?.get(receiver.name);
+      if(param&&receiver.args.length===1&&receiver.args[0].name!==null){
+        const actual=receiver.args[0];
+        if(actual.name!==param)fail('unknown constructor argument '+actual.name);
+        receiver.args[0]={name:null,expr:actual.expr};
+      }
       if(!this.literalReceivers?.has(receiver.name))continue;
       if(receiver.args.length)fail('E_RECEIVER_ARITY: expected nullary construction');
       receiver.args.push({name:null,expr:{kind:'int',value:this.literalReceivers.get(receiver.name)}});
@@ -3193,7 +3293,7 @@ class Parser {
     }
     if(this.eat('+')) return this.expression(30);
     if(this.eat('(')) {
-      const e=this.bareRootExpression();this.expect(')');
+      const e=this.bareRootExpression(true);this.expect(')');
       // Grouping finishes the transformation before the next selection.
       const suffix=this.tokens[this.i+1];
       if(this.peek().value==='::'&&['ref','arity'].includes(suffix?.value)&&
@@ -4216,7 +4316,7 @@ function resolveProgram(parsed, indexLocals) {
       default:fail('cannot infer resolved expression type '+expr.kind);
     }
   }
-  function bindArguments(formals,sourceArgs,label,owner,depth,bindings){
+  function bindArguments(formals,sourceArgs,label,owner,depth,bindings,defaults){
     const byName=new Map(formals.map((name,index)=>[name,index]));
     const paramOrder=[],seen=new Set(),actuals=[];let nextPositional=0,hasNamed=false;
     // Preserve the pun until typed lexical resolution. Scalar-replaced Pair
@@ -4227,7 +4327,9 @@ function resolveProgram(parsed, indexLocals) {
         const name=arg.expr.name;
         const local=bindings.findLast(b=>b.name===name);
         const index=owner.params.indexOf(name);
-        const type=local?local.type:index>=0?owner.paramTypes?.[index]:undefined;
+        // The historical all-int signature omits paramTypes. Use the same
+        // parameter interpretation as resolvedType, after proving the slot exists.
+        const type=local?local.type:index>=0?(owner.paramTypes?.[index]??'int'):undefined;
         const nonPair=['int','bool','float','string','symbol','error','option<int>',
           'option<bool>','result<int,int>','result<int,string>',
           'trapResult','trapOptionResult','trapBoolResult'];
@@ -4244,13 +4346,21 @@ function resolveProgram(parsed, indexLocals) {
       if(labelName===null)formal=nextPositional++;
       else{
         hasNamed=true;formal=byName.get(labelName);
-        if(formal===undefined)fail('unknown named argument '+labelName+' for '+label);
+        if(formal===undefined)fail('unknown named argument '+labelName+' for '+label,arg.loc,'E_NAMED_UNKNOWN');
       }
       if(formal>=formals.length)fail('call arity mismatch for '+label);
-      if(seen.has(formal))fail('duplicate argument binding for '+formals[formal]);
+      if(seen.has(formal))fail('duplicate argument binding for '+formals[formal],arg.loc,'E_NAMED_DUPLICATE');
       seen.add(formal);paramOrder.push(formal);actuals.push({arg,payload});
     }
-    if(seen.size!==formals.length)fail('missing argument for '+label);
+    // Pair keys and positional slots have now been resolved. Only append
+    // missing literals, preserving the evaluation order of all supplied values.
+    if(defaults)for(const [name,expr] of defaults){
+      const formal=byName.get(name);
+      if(seen.has(formal))continue;
+      seen.add(formal);paramOrder.push(formal);hasNamed=true;
+      actuals.push({arg:{expr},payload:null});
+    }
+    if(seen.size!==formals.length)fail('missing argument for '+label,sourceArgs.at(-1)?.loc,'E_NAMED_MISSING');
     return {
       args:actuals.map(({arg,payload})=>payload??resolve(arg.expr,owner,depth+1,bindings)),
       paramOrder,hasNamed
@@ -4949,9 +5059,22 @@ function resolveProgram(parsed, indexLocals) {
         const mod=expr.qualifier===null?owner.module:expr.qualifier;
         if(mod!==null && !modules.includes(mod)) fail('unknown module '+mod);
         const key=(mod===null?'@file/':'@module/'+mod+'/')+expr.name;
-        const target=slots.get(key+'/'+expr.args.length);
+        let target=slots.get(key+'/'+expr.args.length);
+        if(target===undefined&&mod===null&&!owner.params.includes(expr.name)&&
+           !bindings.some(b=>b.name===expr.name)){
+          for(const [index,fn] of functions.entries()){
+            if(fn.module!==null||fn.name!==expr.name||!fn.literalDefaults||
+               fn.params.length<=expr.args.length)continue;
+            if(target!==undefined)fail('ambiguous default arguments for '+key);
+            target=index;
+          }
+        }
         if(target===undefined) {
-          if(symbolKinds.has(key)) fail('call arity mismatch for '+key);
+          if(symbolKinds.has(key)){
+            const missing=expr.args.some(a=>a.name!==null)&&functions.some(fn=>
+              fn.module===mod&&fn.name===expr.name&&fn.params.length>expr.args.length);
+            fail('call arity mismatch for '+key,expr.args.at(-1)?.loc,missing?'E_NAMED_MISSING':null);
+          }
           fail('unresolved callable '+key);
         }
         if(typeof target!=='number')
@@ -4971,7 +5094,7 @@ function resolveProgram(parsed, indexLocals) {
           // has no runtime type argument, dynamic dispatch, or erased fallback.
         }
         const bound=bindArguments(functions[target].params,expr.args,key,
-          owner,depth,bindings);
+          owner,depth,bindings,functions[target].literalDefaults);
         return bound.hasNamed?{kind:'namedCall',target,args:bound.args,paramOrder:bound.paramOrder}:
           {kind:'call',target,args:bound.args};
       }
@@ -5099,7 +5222,7 @@ function resolveProgram(parsed, indexLocals) {
     }
   }
   const resolved=functions.map(fn=>{
-    const {genericParameter,pureDeclaration,...concrete}=fn;
+    const {genericParameter,pureDeclaration,literalDefaults,...concrete}=fn;
     const body=fn.body===null?null:resolve(fn.body,fn);
     if(pureDeclaration)valueRoots.push(body);
     return {...concrete,body};
@@ -5715,12 +5838,14 @@ function emitProgram(program, options, wrapperPlans = null) {
   });
   if(program.functions.some(fn=>fn.returnType==='float'||fn.paramTypes?.includes('float')))
     out.push('function _checkfloat(v){if(typeof v!=="number")throw new TypeError("Atto binary64 Number required");return v;}');
+  if(program.functions.some(fn=>fn.paramTypes?.includes('string')))
+    out.push('function _checkstring(v){if(typeof v!=="string"||v.length>256||!v.isWellFormed()||new TextEncoder().encode(v).length>256)throw new TypeError("bounded Atto string required");return v;}');
   program.functions.forEach((fn,i)=>{
     const params=fn.params.map((_,j)=>'_p'+j);
     out.push('function _f'+i+'('+hostArgs(params).join(',')+'){');
     params.forEach((p,j)=>{
       const type=fn.paramTypes?.[j]??'int';
-      const check={int:'_check',float:'_checkfloat',bool:'_checkbool',symbol:'_checksymbol',error:'_checkGuestError',
+      const check={int:'_check',float:'_checkfloat',bool:'_checkbool',string:'_checkstring',symbol:'_checksymbol',error:'_checkGuestError',
         'option<int>':'_checkoption','result<int,int>':'_checkresult'}[type];
       if(!check)fail('unsupported portable parameter type');
       out.push(check+'('+p+');');
