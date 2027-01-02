@@ -2,9 +2,7 @@ name: Compiled task backing runner
 on:
   pull_request:
     paths: ['src/task-backing-runner-v1.mjs','src/multi-pool-reservation-ledger-v1.mjs','tests/task-backing-runner-v1.mjs','.github/workflows/task-backing-runner-v1.yml']
-  push:
-    branches: [main]
-    paths: ['src/task-backing-runner-v1.mjs','src/multi-pool-reservation-ledger-v1.mjs','tests/task-backing-runner-v1.mjs','.github/workflows/task-backing-runner-v1.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

@@ -2,9 +2,6 @@ name: Multi-pool receipt identity product proof
 on:
   pull_request:
     paths: ['formal/MultiPoolReceiptIdentityProduct.smt2', 'formal/replay_proof_models.rs', '.github/workflows/multi-pool-receipt-identity-product.yml']
-  push:
-    branches: [main]
-    paths: ['formal/MultiPoolReceiptIdentityProduct.smt2', 'formal/replay_proof_models.rs', '.github/workflows/multi-pool-receipt-identity-product.yml']
   workflow_dispatch:
 permissions:
   contents: read

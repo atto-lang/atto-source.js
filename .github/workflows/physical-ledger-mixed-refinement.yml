@@ -2,9 +2,7 @@ name: Mixed physical ledger receipt refinement
 on:
   pull_request:
     paths: ['src/physical-reservation-ledger-v1.mjs','tests/physical-ledger-mixed-refinement-v1.mjs','.github/workflows/physical-ledger-mixed-refinement.yml']
-  push:
-    branches: [main]
-    paths: ['src/physical-reservation-ledger-v1.mjs','tests/physical-ledger-mixed-refinement-v1.mjs','.github/workflows/physical-ledger-mixed-refinement.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

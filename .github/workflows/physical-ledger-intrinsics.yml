@@ -2,9 +2,7 @@ name: Physical ledger intrinsic identity
 on:
   pull_request:
     paths: ['src/physical-reservation-ledger-v1.mjs','tests/physical-ledger-intrinsics.test.mjs','.github/workflows/physical-ledger-intrinsics.yml']
-  push:
-    branches: [main]
-    paths: ['src/physical-reservation-ledger-v1.mjs','tests/physical-ledger-intrinsics.test.mjs','.github/workflows/physical-ledger-intrinsics.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

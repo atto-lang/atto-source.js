@@ -2,9 +2,6 @@ name: JS ordered continuation identity histories
 on:
   pull_request:
     paths: ['src/select-continuation-fence.mjs', 'verification/CompletionIdentityHistoryReceipt.mjs', 'tests/completion-identity-ordered.test.mjs', '.github/workflows/completion-identity-ordered.yml']
-  push:
-    branches: [main]
-    paths: ['src/select-continuation-fence.mjs', 'verification/CompletionIdentityHistoryReceipt.mjs', 'tests/completion-identity-ordered.test.mjs', '.github/workflows/completion-identity-ordered.yml']
   workflow_dispatch:
 permissions:
   contents: read

@@ -5,12 +5,7 @@ on:
       - 'src/cleanup-capture-map.mjs'
       - 'tests/cleanup-capture-map.test.mjs'
       - '.github/workflows/cleanup-capture-map-parity.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/cleanup-capture-map.mjs'
-      - 'tests/cleanup-capture-map.test.mjs'
-      - '.github/workflows/cleanup-capture-map-parity.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

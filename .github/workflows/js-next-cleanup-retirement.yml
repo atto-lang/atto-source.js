@@ -2,9 +2,6 @@ name: js next cleanup retirement parity
 on:
   pull_request:
     paths: ['tests/scheduled-unwind-three-invocations.test.mjs', '.github/workflows/js-next-cleanup-retirement.yml', 'src/**']
-  push:
-    branches: [main]
-    paths: ['tests/scheduled-unwind-three-invocations.test.mjs', '.github/workflows/js-next-cleanup-retirement.yml', 'src/**']
   workflow_dispatch:
 permissions:
   contents: read

@@ -2,9 +2,7 @@ name: JS absolute periodic host interval
 on:
   pull_request:
     paths: ['src/std-time-runtime.mjs', 'src/phase-locked-interval-host.mjs', 'tests/phase-locked-interval-host.test.mjs', '.github/workflows/phase-locked-interval-host.yml']
-  push:
-    branches: [main]
-    paths: ['src/std-time-runtime.mjs', 'src/phase-locked-interval-host.mjs', 'tests/phase-locked-interval-host.test.mjs', '.github/workflows/phase-locked-interval-host.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

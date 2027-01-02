@@ -4,11 +4,7 @@ on:
     paths:
       - 'verification/request-domain-counter-boundary.mjs'
       - '.github/workflows/request-counter-boundary.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'verification/request-domain-counter-boundary.mjs'
-      - '.github/workflows/request-counter-boundary.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

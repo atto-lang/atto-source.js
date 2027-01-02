@@ -7,14 +7,7 @@ on:
       - 'tests/std-env-host.test.mjs'
       - 'tests/std-env-guest-dispatch-v1.test.mjs'
       - '.github/workflows/std-env-host-wire-v1.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/std-env-host.mjs'
-      - 'src/std-env-guest-dispatch-v1.mjs'
-      - 'tests/std-env-host.test.mjs'
-      - 'tests/std-env-guest-dispatch-v1.test.mjs'
-      - '.github/workflows/std-env-host-wire-v1.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

@@ -2,9 +2,6 @@ name: Fixed u64 continuation snapshot version exhaustion
 on:
   pull_request:
     paths: ['formal/ContinuationSnapshotArbitration.smt2', 'formal/ContinuationSnapshotU64VersionExhaustion.smt2', '.github/workflows/continuation-snapshot-u64-version-exhaustion.yml']
-  push:
-    branches: [main]
-    paths: ['formal/ContinuationSnapshotArbitration.smt2', 'formal/ContinuationSnapshotU64VersionExhaustion.smt2', '.github/workflows/continuation-snapshot-u64-version-exhaustion.yml']
   workflow_dispatch:
 permissions:
   contents: read

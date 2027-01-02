@@ -10,14 +10,6 @@ on:
       - 'tests/physical-worker-tail-v1.test.mjs'
       - 'tests/pool-receipt-product-v1.test.mjs'
       - '.github/workflows/pool-retirement-registry-v1.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/pool-retirement-registry-v1.mjs'
-      - 'src/actor-pooled-io-v1.mjs'
-      - 'src/actor-retirement-ledger-v1.mjs'
-      - 'tests/pool-constructor-rollback-v1.test.mjs'
-      - '.github/workflows/pool-retirement-registry-v1.yml'
   workflow_dispatch:
 permissions:
   contents: read

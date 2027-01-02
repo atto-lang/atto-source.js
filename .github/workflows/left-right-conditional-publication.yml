@@ -4,11 +4,7 @@ on:
     paths:
       - 'experiments/versioned_left_right_workers_probe.mjs'
       - '.github/workflows/left-right-conditional-publication.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'experiments/versioned_left_right_workers_probe.mjs'
-      - '.github/workflows/left-right-conditional-publication.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

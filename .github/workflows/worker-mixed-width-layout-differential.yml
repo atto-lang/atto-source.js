@@ -6,13 +6,7 @@ on:
       - 'src/worker-mixed-layout.mjs'
       - 'tests/worker-mixed-width-layout-differential.test.mjs'
       - '.github/workflows/worker-mixed-width-layout-differential.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/mixed-layout-geometry.mjs'
-      - 'src/worker-mixed-layout.mjs'
-      - 'tests/worker-mixed-width-layout-differential.test.mjs'
-      - '.github/workflows/worker-mixed-width-layout-differential.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

@@ -1,7 +1,6 @@
 name: Abstract two-frame cleanup drain rank
 on:
-  push:
-    paths: ['verification/formal/cleanup-drain-rank-v1.smt2', '.github/workflows/cleanup-drain-rank-v1.yml']
+  workflow_dispatch:
   pull_request:
     paths: ['verification/formal/cleanup-drain-rank-v1.smt2', '.github/workflows/cleanup-drain-rank-v1.yml']
 permissions:

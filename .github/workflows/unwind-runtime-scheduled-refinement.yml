@@ -11,18 +11,7 @@ on:
       - 'tests/scheduled-cleanup-cancellation-refinement.test.mjs'
       - 'tests/scheduled-cleanup-progress-refinement.test.mjs'
       - '.github/workflows/unwind-runtime-scheduled-refinement.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/unwind-context.mjs'
-      - 'src/worker-control-loop.mjs'
-      - 'tests/unwind-runtime-lexical-refinement.test.mjs'
-      - 'tests/unwind-runtime-scheduled-refinement.test.mjs'
-      - 'tests/unwind-capture-slot-recovery-refinement.test.mjs'
-      - 'src/select-continuation-fence.mjs'
-      - 'tests/scheduled-cleanup-cancellation-refinement.test.mjs'
-      - 'tests/scheduled-cleanup-progress-refinement.test.mjs'
-      - '.github/workflows/unwind-runtime-scheduled-refinement.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

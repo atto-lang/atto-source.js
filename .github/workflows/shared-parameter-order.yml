@@ -8,13 +8,6 @@ on:
       - 'bin/**'
       - 'scripts/run-guest-main.mjs'
       - '.github/workflows/shared-parameter-order.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'bin/**'
-      - 'scripts/run-guest-main.mjs'
-      - '.github/workflows/shared-parameter-order.yml'
   workflow_dispatch:
 permissions:
   contents: read

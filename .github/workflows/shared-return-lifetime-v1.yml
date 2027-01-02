@@ -8,15 +8,7 @@ on:
       - 'package-lock.json'
       - 'verification/check-shared-return-parity.sh'
       - '.github/workflows/shared-return-lifetime-v1.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/**lifetime**'
-      - 'tests/shared-return-lifetime-v1.test.mjs'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'verification/check-shared-return-parity.sh'
-      - '.github/workflows/shared-return-lifetime-v1.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

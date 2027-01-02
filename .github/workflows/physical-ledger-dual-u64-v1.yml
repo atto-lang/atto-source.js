@@ -2,9 +2,7 @@ name: Dual ledger full-width runtime oracle
 on:
   pull_request:
     paths: ['src/physical-reservation-ledger-v1.mjs', 'tests/physical-ledger-dual-u64-v1.mjs', '.github/workflows/physical-ledger-dual-u64-v1.yml']
-  push:
-    branches: [main]
-    paths: ['src/physical-reservation-ledger-v1.mjs', 'tests/physical-ledger-dual-u64-v1.mjs', '.github/workflows/physical-ledger-dual-u64-v1.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
