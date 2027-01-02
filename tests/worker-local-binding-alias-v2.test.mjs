@@ -7,7 +7,7 @@ async function execute({module_source}){
   const tenant=await mod.create_tenant({tenant:'binding',generation:1});
   return (await tenant.on_message()).value;
 }
-const leaf='fnc bump(int n): int { let y = n; set y = y + 1; return y; } ';
+const leaf='fnc bump(int n): int { let y = n; set y <- y + 1; return y; } ';
 const main=expr=>'pub fnc main(): int { return '+expr+'; }';
 test('calls use fresh slots and checked arithmetic',async()=>{
   assert.equal(await execute(transpile_to_worker(leaf+main('bump(bump(18)) + bump(21)'))),'42');

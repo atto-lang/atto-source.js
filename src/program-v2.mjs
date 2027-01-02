@@ -620,15 +620,14 @@ class Parser {
   peek() {return this.tokens[this.i];}
   eat(s) {if(this.peek().value === s) {this.i++; return true;} return false;}
   expect(s) {if(!this.eat(s)) fail('expected ' + s + ', found ' + this.peek().value,this.peek());}
-  // `name = value`, or `set name <- value`.
+  // Task-local updates use the same explicit form as ordinary locals.
   updateAhead() {
     const at=k=>this.tokens[this.i+k];
-    return at(0)?.kind==='id'&&(at(1)?.value==='='||at(0).value==='set'&&at(1)?.kind==='id'&&at(2)?.value==='<-');
+    return at(0)?.value==='set'&&at(1)?.kind==='id'&&at(2)?.value==='<-';
   }
   updateName() {
-    const set=this.tokens[this.i+1]?.value!=='=';
-    if(set)this.expect('set');
-    const name=this.name();this.expect(set?'<-':'=');return name;
+    this.expect('set');
+    const name=this.name();this.expect('<-');return name;
   }
   name() {
     const t = this.peek();
@@ -1630,9 +1629,7 @@ class Parser {
         this.expect('=');this.expect('0');this.expect(';');this.expect(index);this.expect('<');
         const count=Number(this.integer());
         if(!Number.isSafeInteger(count)||count<1||count>16)fail('receiver loop budget');
-        this.expect(';');
-        const directional=this.eat('set');
-        this.expect(index);this.expect(directional?'<-':'=');this.expect(index);this.expect('+');
+        this.expect(';');this.expect('set');this.expect(index);this.expect('<-');this.expect(index);this.expect('+');
         this.expect('1');this.expect(')');this.expect('{');
         const explicit=this.eat('self');
         if(explicit)this.expect('.');
@@ -1788,26 +1785,23 @@ class Parser {
         statements.push({kind:'branch',condition:{kind:'not',inner:condition},
           yes:failure,no:[]});
       } else if(this.peek().value==='set'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='='){
-        if(depth>1)fail('E_SCALAR_SET_SCOPE: nested scalar assignment unsupported',this.peek());
-        this.expect('set');const name=this.name();this.expect('=');
-        const init=this.expression();this.expect(';');
-        statements.push({kind:'scalarSet',name,init,branchOnly:depth!==0});
+        fail('E_EXPLICIT_SET_REQUIRED: use set name <- value',this.peek(),'E_EXPLICIT_SET_REQUIRED');
       } else if(this.peek().value==='set'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='<-'){
         if(depth>1)fail('E_SCALAR_SET_SCOPE: nested scalar assignment unsupported',this.peek());
         this.expect('set');const name=this.name();this.expect('<-');
         const init=this.expression();this.expect(';');
+        if(init.kind==='variable'&&init.name===name)
+          fail('E_SELF_MOVE: cannot assign a binding to itself',this.peek(),'E_SELF_MOVE');
         if(depth===1){
-          // An int is a plain value, so in a branch the arrow assigns like
-          // `set name = value`. Resolve checks that the target is a writable int let.
+          // Resolve proves the branch target is a writable int let.
           statements.push({kind:'scalarSet',name,init,branchOnly:true});
           continue;
         }
-        if(init.kind==='variable'&&init.name===name)
-          fail('E_OWNERSHIP: scalar transfer requires a distinct int source or literal',this.peek());
         // The target's own declaration says what the arrow updates.
         const declared=statements.findLast(st=>st.kind==='local'&&st.name===name&&!st.rebind&&!st.transferSet);
-        if(declared&&(declared.literalName||declared.localType==='string')){
-          statements.push({kind:'local',name,init,localType:'string',writable:true,rebind:true});
+        if(declared&&(declared.literalName||declared.localType==='string'||declared.localType==='bool')){
+          const localType=declared.localType==='bool'?'bool':'string';
+          statements.push({kind:'local',name,init,localType,writable:true,rebind:true});
           continue;
         }
         if(!['int','variable'].includes(init.kind)){
@@ -1855,6 +1849,7 @@ class Parser {
       } else if(this.peek().value==='val'||this.peek().value==='const'||
                  (this.peek().value==='int'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='=')||
                  (this.peek().value==='let'&&((this.tokens[this.i+1]?.value==='mut'&&this.tokens[this.i+2]?.value==='int')||['int','bool','string'].includes(this.tokens[this.i+1]?.value)||this.literalDenotations.has(this.tokens[this.i+1]?.value)||this.scalarDenotations.has(this.tokens[this.i+1]?.value)||
+                   (this.tokens[this.i+1]?.kind==='id'&&['=','<-'].includes(this.tokens[this.i+2]?.value))||
                    (this.tokens[this.i+1]?.kind==='id'&&[':', 'as'].includes(this.tokens[this.i+2]?.value)&&this.tokens[this.i+3]?.value==='int')))) {
         // Only the bounded root scalar profile. Never reinterpret a failed
         // declaration as an expression or widen task/actor ownership.
@@ -1953,8 +1948,14 @@ class Parser {
         }
         if(this.peek().value===';')fail('E_MISSING_INITIALIZER: explicit initializer required',this.peek());
         const transfer=this.eat('<-');
-        if(transfer&&(!readOnlyLet||localType!=='int'))
-          fail('E_OWNERSHIP: only explicit typed int let transfer is admitted',this.peek());
+        if(transfer&&(!readOnlyLet||!['int','bool','string','inferredTrap'].includes(localType)))
+          fail('E_OWNERSHIP: scalar arrows require a let declaration',this.peek());
+        if(readOnlyLet&&localType==='inferredTrap'){
+          const rhs=this.tokens[this.i+(transfer?0:1)];
+          const source=rhs?.kind==='id'?statements.findLast(st=>st.kind==='local'&&st.name===rhs.value):null;
+          localType=['true','false'].includes(rhs?.value)?'bool':rhs?.kind==='localString'?'string':
+            ['string','bool'].includes(source?.localType)&&this.tokens[this.i+(transfer?1:2)]?.value===';'?source.localType:'int';
+        }
         const directional=!transfer&&this.takeDirection('<');
         if(!directional&&!transfer)this.expect('=');
         let init;
@@ -1966,8 +1967,6 @@ class Parser {
           else {localType='inferredInt';init=this.bareRootExpression();}
         }else init=this.bareRootExpression();
         this.expect(';');
-        if(transfer&&!['int','variable'].includes(init.kind))
-          fail('E_OWNERSHIP: scalar transfer requires int literal or named source',this.peek());
         if(isConst&&directional&&localType!=='int')fail('only directional const int is admitted here',this.peek());
         // Keep the historic directional constexpr profile separate. Ordinary
         // locals are fixed, eagerly initialized runtime values; the validated
@@ -1978,19 +1977,9 @@ class Parser {
         }
         // `val mut x = new X()` is `val x = new X()`, with a warning.
         if(isVal&&init.kind==='newClass'&&!directional&&localType==='inferredInt')localType='receiver';
-        statements.push({kind:'local',name,init,mutableReceiver:!directional&&(constMut||isVal),immutablePairAlias:!implicitConst&&!constMut&&!readOnlyLet&&!directional&&!transfer&&localType==='inferredInt',constPairAlias:isConst,localType:isConst&&directional?'constInt':directional&&localType==='inferredTrap'?'directionalInferred':localType,writable:readOnlyLet&&localType==='string',taskWritable:readOnlyLet&&localType==='int',lexicalLet:readOnlyLet&&!directional&&localType==='int',bindingTransfer:transfer});
+        statements.push({kind:'local',name,init,mutableReceiver:!directional&&(constMut||isVal),immutablePairAlias:!implicitConst&&!constMut&&!readOnlyLet&&!directional&&!transfer&&localType==='inferredInt',constPairAlias:isConst,localType:isConst&&directional?'constInt':directional&&localType==='inferredTrap'?'directionalInferred':localType,writable:readOnlyLet&&['string','bool'].includes(localType),taskWritable:readOnlyLet&&localType==='int',lexicalLet:readOnlyLet&&!directional&&localType==='int',bindingTransfer:transfer});
       } else if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='){
-        const name=this.name();this.expect('=');
-        const init=this.expression();this.expect(';');
-        if(depth===0){
-          statements.push({kind:'local',name,init,localType:'string',writable:true,rebind:true});
-        }else{
-          // Preserve the historical name = value spelling for conditional
-          // updates of an existing mutable int let. Resolve still proves the
-          // target is a writable, unshared int local before lowering.
-          if(depth>1)fail('E_SCALAR_SET_SCOPE: nested scalar assignment unsupported',this.peek());
-          statements.push({kind:'scalarSet',name,init,branchOnly:true,legacyAssignment:true});
-        }
+        fail('E_EXPLICIT_SET_REQUIRED: use set name <- value',this.peek(),'E_EXPLICIT_SET_REQUIRED');
       } else if(this.startsDoIf()||['if','ifnot','unless'].includes(this.peek().value)) {
         const prefixed=this.eat('do');
         const head=this.tokens[this.i++].value;
@@ -2151,7 +2140,9 @@ class Parser {
         this.i++;this.expect(')');this.expect(';');
         steps.push({kind:'loopStdoutDefer',message:message.literal});
       }else if(this.eat('set')){
-        const name=this.name();if(!this.eat('<-'))this.expect('=');const value=this.expression();this.expect(';');
+        const name=this.name();this.expect('<-');const value=this.expression();this.expect(';');
+        if(value.kind==='variable'&&value.name===name)
+          fail('E_SELF_MOVE: cannot assign a binding to itself',this.peek(),'E_SELF_MOVE');
         steps.push({kind:'set',name,value});
       }else if(this.eat('let')){
         this.eat('mut');this.expect('int');const name=this.name();this.expect('=');const init=this.expression();this.expect(';');
@@ -2977,6 +2968,8 @@ class Parser {
           const name=this.updateName();
           if(declarations.has(name))fail('E_SYNC_TASK_PROFILE: cleanup requires outer mutable int',this.peek());
           const value=this.expression();this.expect(';');
+          if(value.kind==='variable'&&value.name===name)
+            fail('E_SELF_MOVE: cannot assign a binding to itself',this.peek(),'E_SELF_MOVE');
           if(!['int','variable'].includes(value.kind))fail('E_SYNC_TASK_PROFILE: cleanup requires pure int read',this.peek());
           steps.push({kind:'deferInt',name,value});continue;
         }
@@ -2985,6 +2978,8 @@ class Parser {
       }
       if(this.updateAhead()){
         const name=this.updateName();const value=this.expression();this.expect(';');
+        if(value.kind==='variable'&&value.name===name)
+          fail('E_SELF_MOVE: cannot assign a binding to itself',this.peek(),'E_SELF_MOVE');
         if(declarations.has(name)){
           if(!declarations.get(name))fail('E_TASK_LOCAL_WRITE: only a mutable task local may be assigned',this.peek());
           scalarOnly=true;steps.push({kind:'bind',name,init:value,taskRebind:true});
@@ -4587,8 +4582,8 @@ function resolveProgram(parsed, indexLocals) {
           if(!previous||previous.type!=='int'||!previous.literalMutable)
             fail('E_DENOTE_BOUNDARY_UNSUPPORTED: assignment requires writable literal local');
         }else if(expr.rebind){
-          if(!previous||previous.type!=='string'||!previous.writable)
-            fail('E_STRING_REBIND: requires writable typed string local');
+          if(!previous||previous.type!==expr.localType||!previous.writable)
+            fail(expr.localType==='bool'?'E_BOOL_REBIND: requires writable bool local':'E_STRING_REBIND: requires writable typed string local');
         }else if(previous){
           // Root integer let shadowing only; preserve existing task-write,
           // parameter, capability and fixed-binding restrictions.
@@ -4636,8 +4631,8 @@ function resolveProgram(parsed, indexLocals) {
         }
         if(expr.scalarSet&&resolvedType(init,owner)!=='int')
           fail('E_SCALAR_SET: int assignment required');
-        if(expr.bindingTransfer&&resolvedType(init,owner)!=='int')
-          fail('E_OWNERSHIP: transfer source must be intrinsic int');
+        if((expr.bindingTransfer||expr.rebind)&&resolvedType(init,owner)!==type)
+          fail('E_OWNERSHIP: arrow source must match its scalar destination');
         if(expr.taskRebind&&resolvedType(init,owner)!=='int')fail('E_TASK_LOCAL_WRITE: int assignment required');
         const taskMutable=expr.taskWritable===true&&taskWrites(expr.body,expr.name);
         // Host-only source identity; no new fields in the validated guest IR.
@@ -4666,7 +4661,7 @@ function resolveProgram(parsed, indexLocals) {
             indexLocals.set(slot,Object.freeze({name:expr.name,mutable:true,previousSlot:previous.slot}));
         }
         return {kind:expr.ownedSnapshot?(type==='bool'?'ownedBoolLocal':'ownedIntLocal'):taskMutable?'taskMutableLocal':type==='option<bool>'?'optionBoolLocal':type==='trapBoolResult'?'trapBoolLocal':type==='option<int>'?'optionLocal':type==='result<int,int>'?'resultLocal':type==='trapOptionResult'?'trapOptionLocal':type==='trapResult'?'trapLocal':type==='float'?'floatLocal':type==='bool'?'boolLocal':type==='string'?'stringLocal':'local',slot,init,
-          body:resolve(expr.body,owner,depth+1,[...bindings,{name:expr.name,slot,type,writable:expr.writable===true&&type==='string',taskMutable,lexicalLet:expr.lexicalLet===true&&type==='int',literalMutable:expr.literalMutable===true||expr.literalRebind===true,...(expr.mutableReceiver?{mutableReceiver:true}:{})}])};
+          body:resolve(expr.body,owner,depth+1,[...bindings,{name:expr.name,slot,type,writable:expr.writable===true&&['string','bool'].includes(type),taskMutable,lexicalLet:expr.lexicalLet===true&&type==='int',literalMutable:expr.literalMutable===true||expr.literalRebind===true,...(expr.mutableReceiver?{mutableReceiver:true}:{})}])};
       }
       case 'taskScope':{
         if(owner.inlineTask||owner.ownerKind==='method'||owner.returnType==='void'||owner.returnType==='infer')fail('E_SYNC_TASK_PROFILE: unsupported task boundary');
