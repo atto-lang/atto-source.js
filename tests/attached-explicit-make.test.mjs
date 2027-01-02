@@ -8,7 +8,7 @@ for(const [name,a,b] of [
   ['int-bool','val p = Cell(42,true); return p.read();','val p = make Cell(42,true); return p.read();'],
   ['bool-int','val p = Cell(true,42); return p.read();','val p = make Cell(true,42); return p.read();'],
   ['typed','val p: Cell = Cell(42,true); return p.read();','val p: Cell = make Cell(42,true); return p.read();'],
-  ['replacement','let p = Cell(0,false); p = Cell(42,true); return p.read();','let p = Cell(0,false); p = make Cell(42,true); return p.read();'],
+  ['replacement','let p = Cell(0,false); set p <- Cell(42,true); return p.read();','let p = Cell(0,false); set p <- make Cell(42,true); return p.read();'],
   ['contextual identifier','val make = Cell(0,false); val p = Cell(42,true); return p.read();','val make = Cell(0,false); val p = make Cell(42,true); return p.read();']
 ]) test('explicit make: '+name,async()=>{
   const expected=compileAttachedStruct(source(a)),actual=compileAttachedStruct(source(b));
@@ -22,7 +22,7 @@ for(const [name,body,diagnostic] of [
   ['unknown owner','val p = make Missing(42,true); return p.read();','unknown owner'],
   ['new is not make','val p = new Cell(42,true); return p.read();','reference construction'],
   ['copy is not construction','val p = copy! make Cell(42,true); return p.read();','copy operand'],
-  ['fixed replacement','val p = Cell(0,false); p = make Cell(42,true); return p.read();','immutable or unknown binding']
+  ['fixed replacement','val p = Cell(0,false); set p <- make Cell(42,true); return p.read();','immutable or unknown binding']
 ]) test('explicit make rejects: '+name,()=>assert.throws(()=>compileAttachedStruct(source(body)),e=>e.message.includes('E_ATTACHED_STRUCT: '+diagnostic)));
 test('make remains a legal nominal identifier',async()=>{
   const d=decl.replace('struct Cell','struct make');
@@ -76,7 +76,7 @@ for (const kind of ['let','let mut','val','val mut']) {
   for (const explicit of [false,true]) {
     for (const replacement of [false,true]) {
       const form=explicit?'make Cell':'Cell';
-      const body=kind+' p = '+form+'(40); '+(replacement?'p = '+form+'(p.read()+2); ':'')+'return p.read();';
+      const body=kind+' p = '+form+'(40); '+(replacement?'set p <- '+form+'(p.read()+2); ':'')+'return p.read();';
       const source=compositionDecl+'\npub fnc main():int {'+body+'}';
       test('constructor binding composition '+[kind,explicit,replacement].join('/'),async()=>{
         if(replacement&&kind.startsWith('val')) {
@@ -92,6 +92,6 @@ for (const kind of ['let','let mut','val','val mut']) {
   }
 }
 for (const form of ['Cell','make Cell']) {
-  const source=compositionDecl+'\npub fnc main():int {let p=Other(0);p='+form+'(42);return 0;}';
+  const source=compositionDecl+'\npub fnc main():int {let p=Other(0);set p <- '+form+'(42);return 0;}';
   test('constructor replacement nominal rejection '+form,()=>assert.throws(()=>compileAttachedStruct(source),/E_ATTACHED_STRUCT: replacement nominal identity/));
 }

@@ -10,8 +10,8 @@ async function source(name, sha) {
   return new TextDecoder('utf-8',{fatal:true}).decode(bytes);
 }
 test('complete canonical DSP compiled guest, not host-loop substitute',async()=>{
-  const fixture=await source('moving_average_const_set.atto','82383c52ee509a95df805c33d498d3dc2f4b6a7c');
-  const main=await source('complete_main.atto','112a45fd94235f5bb98481e3259ed1320d777981');
+  const fixture=await source('moving_average_const_set.atto','3a4c34e49784e5105dc9f712a5fd7aa3d5153da1');
+  const main=await source('complete_main.atto','74f1425a449d1294df54aa196d19529472a938dc');
   const program=fixture+'\n'+main;
   const esm=compileProgramV2(program);
   assert.equal(esm,compileProgramV2(program));

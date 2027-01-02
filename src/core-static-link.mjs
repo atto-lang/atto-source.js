@@ -18,8 +18,8 @@ export class CoreLinkError extends Error {
 // Each compilation admits one registered core unit. Legacy core and std/core
 // remain input spellings for the numeric unit. The compiler consumes trusted
 // source bytes from its host and emits a guest without runtime imports.
-const CORE_DIRECTIVE=/^import[ \t]+module[ \t]+core[ \t]+from[ \t]+"(?:atto\.core\/numeric(?:\.atto)?|core|std\/core)"[ \t]*;/;
-const CMP_DIRECTIVE=/^import[ \t]+module[ \t]+cmp[ \t]+from[ \t]+"(?:atto\.)?core\/cmp(?:\.atto)?"[ \t]*;/;
+const CORE_DIRECTIVE=/^import[ \t]+module[ \t]+core[ \t]+from[ \t]+(?:core\.numeric|"(?:core\.numeric|atto\.core\/numeric(?:\.atto)?|core|std\/core)")[ \t]*;/;
+const CMP_DIRECTIVE=/^import[ \t]+module[ \t]+cmp[ \t]+from[ \t]+(?:core\.cmp|"(?:core\.cmp|(?:atto\.)?core\/cmp(?:\.atto)?)")[ \t]*;/;
 const DIRECTIVE_COUNT=262144;
 function leadingTrivia(source) {
   let i=0;
@@ -53,7 +53,7 @@ function coreLinkedImport(source) {
   if(compare) return {moduleName:'cmp',end:start+compare[0].length};
   const core=CORE_DIRECTIVE.exec(tail);
   if(core) return {moduleName:'core',end:start+core[0].length};
-  throw new CoreLinkError('expected leading compiler-owned core import (atto.core/numeric or atto.core/cmp);');
+  throw new CoreLinkError('expected leading compiler-owned core import (core.numeric or core.cmp);');
 }
 
 export function coreLinkedModuleName(source) {

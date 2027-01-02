@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {compile_durable_counter_actor_v1,transpile_to_worker} from '../src/transpile-worker.mjs';
 
 const source=`define durable actor Counter as
-    state count: int = 0;
+    state { let int count = 0; }
     receive(ActorMail<int> mail) -> void {
         self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
     }
@@ -76,7 +76,8 @@ test('unsupported durable syntax rejects with no guest and normal worker cannot 
     source.replace('durable actor','actor'),
     source.replace('durable actor','persistent actor'),
     source.replace('= 0;','= 1;'),
-    source.replace('state count','pub state count'),
+    source.replace('state {','pub state {'),
+    source.replace('state { let int count = 0; }','let int count = 0;'),source.replace('state { let int count = 0; }','state count: int = 0;'),
     source.replace('s.count + mail.value','s.count - mail.value'),
     source.replace('mail.value','9'),
     source.replace('ActorMail<int>','ActorMail<bool>'),
@@ -112,4 +113,25 @@ test('durable Counter identifiers obey the reserved-word floor before schema emi
   const caseSensitive=await guest(source.replaceAll('count','While'));
   verify(caseSensitive.m,'While');
   assert.equal(caseSensitive.m.atto_durable_transition_v1(0n,1n,42n),42n);
+});
+
+test('guarded state block has the same Counter ABI and requires an explicit write',()=>{
+  const compile=compile_durable_counter_actor_v1;
+  const canonical=`define durable actor Counter as
+  state {
+    let int count: 0;
+  }
+  receive(ActorMail<int> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.count += mail.value; });
+  }
+end`;
+  const expanded=canonical.replace('+=','<- s.count +');
+  for(const text of [canonical,expanded])assert.equal(compile(text).module_source,compile(source).module_source);
+  for(const bad of [
+    canonical.replace(' using state.write',''),canonical.replace('state.write','state.read'),
+    canonical.replace('): void',') -> void'),canonical.replace('set ', ''),
+    canonical.replace('+=','+ ='),expanded.replace('<-','< -'),
+    canonical.replace('critical-write','critical-read'),canonical.replace('s.count','self.count'),
+    expanded.replace('s.count +','s.balance +'),canonical.replace('+=','= s.count +'),
+  ])assert.throws(()=>compile(bad));
 });

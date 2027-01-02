@@ -182,7 +182,7 @@ test('virtual struct make shares checked overloads and replacement semantics',as
     assert.equal(code,build('make Point'+args));
     assert.equal(await run(code),42n);
   }
-  assert.equal(await run(build('Point::make(0,0); p = Point::make()')),42n);
+  assert.equal(await run(build('Point::make(0,0); set p <- Point::make()')),42n);
   assert.throws(()=>build('Point::new()'),/identity class/);
   assert.throws(()=>build('make Point::make()'),/cannot combine/);
   assert.equal(await run(build('Point :: make (40,2)')),42n);
@@ -207,10 +207,10 @@ test('qualified shape skips even an exact constructor and preserves field order'
     const code=compileAttachedStruct(program('const Abcd x = Abcd::make'+expr+';'));
     assert.equal(await run(code),want);
   }
-  assert.equal(await run(compileAttachedStruct(program('let x = Abcd::make(0); x = Abcd::make{40+2,false};'))),42n);
+  assert.equal(await run(compileAttachedStruct(program('let x = Abcd::make(0); set x <- Abcd::make{40+2,false};'))),42n);
   for(const expr of ['{}','{5}','{5,1}','{true,5}','{5,true,1}','{5,true)','(5,true}','{foo:5,bar:true}'])
     assert.throws(()=>compileAttachedStruct(program('const Abcd x = Abcd::make'+expr+';')),/E_ATTACHED_STRUCT/);
-  assert.throws(()=>compileAttachedStruct(program('const Abcd x = Abcd::make{1,true}; x = Abcd::make(2);')),/immutable/);
+  assert.throws(()=>compileAttachedStruct(program('const Abcd x = Abcd::make{1,true}; set x <- Abcd::make(2);')),/immutable/);
 });
 test('nested qualified shape copies nominal values and checks nested types',async()=>{
   const src=abcd+` define struct Pair { Abcd a; Abcd b; } with {
@@ -218,7 +218,7 @@ test('nested qualified shape copies nominal values and checks nested types',asyn
   } fnc main():int {
     let a = Abcd::make{40,false};
     const Pair p = Pair::make{a,Abcd::make{2,true}};
-    a = Abcd::make(9);
+    set a <- Abcd::make(9);
     return p.a.foo+p.b.foo;
   }`;
   assert.equal(await run(compileAttachedStruct(src)),42n);
@@ -468,4 +468,17 @@ test('zero-width values cannot bypass field or parameter budgets',()=>{
   const guest=body=>'define struct A {} '+body+' fnc main():int{const A a=A::make{};return 42;}';
   assert.throws(()=>compileAttachedStruct(guest('define struct B {'+names.join(';')+';}')),/leaf limit/);
   assert.throws(()=>compileAttachedStruct(guest('define struct B {} with {constructor('+names.join(',')+'){}}')),/formal budget|formal limit/);
+});
+
+test('checked omission expressions see only earlier bound slots',async()=>{
+  const program=(expr,args)=>'define struct A {int n;} with {constructor(x: int, y?: int ??='+expr+
+    ', z?: int ??= y*2){self.n=z;}} fnc main():int{const A a=A::make('+args+');return a.n;}';
+  const compile=(expr,args)=>compileAttachedStruct(program(expr,args),{omissionDefaults:true});
+  assert.equal(await run(compile('x+1','20')),42n);
+  assert.equal(await run(compile('x+1','x:20,z:11')),11n);
+  assert.equal(await run(compile('x+1','y:21,x:9223372036854775807')),42n);
+  await assert.rejects(run(compile('x+1','9223372036854775807')),/E_OVERFLOW/);
+  assert.throws(()=>compile('z+1','1,2,3'),/unknown parameter/);
+  assert.throws(()=>compile('self.n','1,2,3'),/self unavailable/);
+  assert.throws(()=>compile('true','1,2,3'),/default type mismatch/);
 });

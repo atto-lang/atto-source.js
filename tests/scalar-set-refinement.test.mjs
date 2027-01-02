@@ -8,7 +8,7 @@ const divide=(a,b)=>{if(b===0n)throw Object.assign(new RangeError('division by z
 const steps=n=>Array.from({length:n},(_,i)=>({bit:1n<<BigInt(i),delta:BigInt(i%2?-(i+1):i+1)}));
 function source(n){
  return 'pub fnc refine(int mask, int initial): int { let int q = initial;\n'+steps(n).map(({bit,delta})=>
-  'if (mask & '+bit+') != 0 then set q = q '+(delta<0n?'- '+(-delta):'+ '+delta)+'; fi').join('\n')+'\nreturn q; }';
+  'if (mask & '+bit+') != 0 then set q <- q '+(delta<0n?'- '+(-delta):'+ '+delta)+'; fi').join('\n')+'\nreturn q; }';
 }
 // Independent bounded interpreter for only the emitted scalar subset.
 // Unknown nodes are test failures, not inferred or silently accepted.
@@ -75,7 +75,7 @@ test('sixteen sequential joins retain one continuation and reject invalid scope 
 
 
 test('two-arm joins preserve exact arithmetic failure and lazy evaluation',async()=>{
- const text='pub fnc refine(int selector, int initial, int divisor): int { let int q = initial; if (selector / divisor) > 0 then set q = q + 1; else set q = q - 1; fi return q; }';
+ const text='pub fnc refine(int selector, int initial, int divisor): int { let int q = initial; if (selector / divisor) > 0 then set q <- q + 1; else set q <- q - 1; fi return q; }';
  const ir=compileToProgramIRV2(text),f=ir.functions.find(x=>x.name==='refine');
  assert.ok(f);assert.equal(f.body.body.init.kind,'if');
  const js=compileProgramIRV2(JSON.parse(JSON.stringify(ir)));
@@ -93,7 +93,7 @@ test('two-arm joins preserve exact arithmetic failure and lazy evaluation',async
 });
 test('scalar set joins reject noninteger else and nonboolean conditions',()=>{
  for(const text of [
-  'pub fnc f(): int { let int q = 1; if true then set q = 2; else set q = false; fi return q; }',
-  'pub fnc f(): int { let int q = 1; if 1 then set q = 2; fi return q; }'
+  'pub fnc f(): int { let int q = 1; if true then set q <- 2; else set q <- false; fi return q; }',
+  'pub fnc f(): int { let int q = 1; if 1 then set q <- 2; fi return q; }'
  ])assert.throws(()=>compileProgramV2(text),undefined,text);
 });

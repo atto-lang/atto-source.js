@@ -257,3 +257,25 @@ test('only the selected binding is refined and only in the true branch',async()=
     'val SelectPlan<int> q = SelectPlan.new<int>(); p.edit { q.clear(); };'])
     assert.throws(()=>compileLiveSelectV1(mixedPlan+bad+pending+done),/expected available|unresolved|nested|own plan/);
 });
+
+test('a receive is one >> token pair, never two spaced marks',async()=>{
+  const arm=op=>base+inputs+'const Future<int> f = select<int> { case a '+op+' val n -> n; }; '+
+    'writech a,42; const int n = await f; return n; }';
+  await guest(arm('>>'),async main=>assert.equal(await main(),42n));
+  for (const op of ['> >','>\n>','>/* */>']) assert.throws(()=>compileLiveSelectV1(arm(op)),/expected >>/);
+  const edit=op=>mixedPlan+pending+'p.add_any(1,flag '+op+' val ok,ch >> val x -> 42); writech flag,true; '+done;
+  await guest(edit('>>'),async main=>assert.equal(await main(),42n));
+  assert.throws(()=>compileLiveSelectV1(edit('> >')),/expected >>/);
+});
+test('arm blocks accept a caret return and else, and arms accept comma separators',async()=>{
+  const program=(arms,writes)=>base+inputs+'const Future<int> f = select<int> { '+arms+' }; '+writes+
+    ' const int n = await f; return n; }';
+  const partial='when<any>(a >> val x,b >> val y) -> { if selected(x) then ^ x + 1; else ^ 42; fi }';
+  await guest(program(partial,'writech a,41;'),async main=>assert.equal(await main(),42n));
+  await guest(program(partial+',','writech b,7;'),async main=>assert.equal(await main(),42n));
+  await guest(program('case a >> val x -> { ^ x; }, upon b >> val y -> y','writech b,42;'),
+    async main=>assert.equal(await main(),42n));
+  // The else branch proves nothing about the unselected binding.
+  assert.throws(()=>compileLiveSelectV1(program(partial.replace('^ 42','^ x'),'writech a,1;')),/expected available/);
+  assert.throws(()=>compileLiveSelectV1(program('case a >> val x -> x upon b >> val y -> y','writech a,1;')),/between arms/);
+});

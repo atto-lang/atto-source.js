@@ -2058,8 +2058,13 @@ export function lowerNativeMain(source, policy) {
     parameter = name();
     if (parameter === alias) reject();
   }
-  for (const token of [')',':','int','{']) take(token);
-  if (tokens[index].value === 'const')
+  take(')');
+  take(':');
+  const returnsBytes = tokens[index].value === 'Bytes';
+  if (returnsBytes && parameter === undefined) reject();
+  take(returnsBytes ? 'Bytes' : 'int');
+  take('{');
+  if (!returnsBytes && tokens[index].value === 'const')
     return lowerArchiveScope({tokens,position:()=>index,take,name,alias,parameter,pkg,policy});
   for (const token of ['return',alias,'.']) take(token);
   const symbol = name();
@@ -2067,7 +2072,7 @@ export function lowerNativeMain(source, policy) {
   let plan;
   if (parameter !== undefined) {
     take(parameter);
-    plan = Object.freeze({package:pkg, symbol, signature:'bytes->i64'});
+    plan = Object.freeze({package:pkg, symbol, signature:returnsBytes ? 'bytes->bytes' : 'bytes->i64'});
   } else {
     const a = scalar();
     take(',');
@@ -2274,11 +2279,13 @@ export function compileNativeMain(source, policy) {
       const input = snapshotNativeBytes(args[0],1048576);
       return executeNativeScope(policy,plan,input);
     }
-    const bytes = plan.signature === 'bytes->i64';
+    const returnsBytes = plan.signature === 'bytes->bytes';
+    const bytes = returnsBytes || plan.signature === 'bytes->i64';
     if (bytes && args.length !== 1) throw new TypeError('E_NATIVE_BYTES');
     const result = bytes
       ? await policy.invoke(plan.package, plan.symbol, snapshotNativeBytes(args[0]))
       : await policy.invoke(plan.package, plan.symbol, plan.a, plan.b);
+    if (returnsBytes) return snapshotNativeBytes(result,1048576);
     if (typeof result !== 'bigint' || BigInt.asIntN(64,result) !== result)
       throw new RangeError('E_NATIVE_RESULT');
     return result;

@@ -68,7 +68,7 @@ test('direct IR cannot forge Symbol comparison typing or operators',()=>{
 test('artifact wire bridge rebrands canonical Symbols across compiled modules',async()=>{
   const source=[
     'pub fnc ready():Symbol{return #ready;}',
-    'pub fnc uuidProcess():Symbol{return #"550e8400-e29b-41d4-a716-446655440000";}',
+    'pub fnc uuid_process():Symbol{return #"550e8400-e29b-41d4-a716-446655440000";}',
     'pub fnc eq(Symbol a,Symbol b):bool{return a==b;}'
   ].join('\n');
   const first=await load(source,'wire-a');
@@ -89,7 +89,7 @@ test('artifact wire bridge rebrands canonical Symbols across compiled modules',a
   const stableA=bridgeA.decode(stableWire);
   const stableB=bridgeA.decode(stableWire);
   assert.equal(first.eq(stableA,stableB),true);
-  assert.equal(first.eq(stableA,first.uuidProcess()),false);
+  assert.equal(first.eq(stableA,first.uuid_process()),false);
   assert.deepEqual({...bridgeA.encode(stableA)},{
     '$symbol':'stable',name:'550e8400-e29b-41d4-a716-446655440000'
   });

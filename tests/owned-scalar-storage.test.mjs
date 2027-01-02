@@ -66,8 +66,8 @@ test('take retains storage, copy owns new storage, replacement commits only afte
   for(const [tail,fail,expected] of [
     ['const q=take! p; return q.a+q.b;',Infinity,[5,4,3,2,1,0]],
     ['const q=copy! p; return q.a+q.b;',Infinity,[11,10,9,8,7,6,5,4,3,2,1,0]],
-    ['p=Six::make(40); return p.a+p.b;',Infinity,[5,4,3,2,1,0,11,10,9,8,7,6]],
-    ['p=Six::make(40); return p.a+p.b;',8,[7,6,5,4,3,2,1,0]]
+    ['set p <- Six::make(40); return p.a+p.b;',Infinity,[5,4,3,2,1,0,11,10,9,8,7,6]],
+    ['set p <- Six::make(40); return p.a+p.b;',8,[7,6,5,4,3,2,1,0]]
   ]){
     const run=await compile(program(tail)),closed=[];
     let n=0;

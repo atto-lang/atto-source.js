@@ -1,7 +1,6 @@
 import {projectedWrapperPlans,emitProjectedCall} from './projected-wrapper-v1.mjs';
-import {lowerClosedReceiver} from './closed-receiver.mjs';
 import {lowerForwarding} from './callback-forwarding.mjs';
-import {readScalarReceiver,lowerScalarReceivers} from './scalar-receiver.mjs';
+import {attachReceiverMethod,checkScalarReceiver,lowerScalarReceivers,readReceiverBody,readScalarReceiver,scalarReceiverClasses} from './scalar-receiver.mjs';
 import {booleanInstructions} from './text-pattern-v1.mjs';
 import {regexDispatch} from './regex-dispatch-v1.mjs';
 import {specializeLocalCalls} from './local-call-specialization.mjs';
@@ -12,6 +11,7 @@ import {lowerContextualScalar} from './contextual-scalar-v1.mjs';
 import {selectTrapStatusProjection} from './trap-status-projection-v2.mjs';
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
 import {joinModuleNames} from './module-names.mjs';
+import {joinLibraryNames} from './library-names.mjs';
 import {validateNamedStageBody,emitNamedStage} from './closed-named-stage.mjs';
 import {lowerVerifiedQuantitySource} from './verified-quantity-source.mjs';
 import {MEASURE_SOURCE,requestsMeasurePrelude} from './measure-prelude.mjs';
@@ -168,7 +168,12 @@ export function tokenizeScheduledUnwindSource(source) { return tokenize(source,t
 // Explicit metadata lexer entry preserves source locations and ordinary
 // trivia; default compiler tokenization still rejects annotation markers.
 export function tokenizeClosedMetadataProfileSource(source) { return tokenize(source,false,true); }
-function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, allowPipeStdout=false, allowPipeLocals=false, localConstSigil=false, captureOperands=false) {
+// Only the checked dense compiler consumes this additional token.
+export function tokenizeDenseSource(source) {
+  return tokenize(source,false,false,false,false,true,false,true);
+}
+
+function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, allowPipeStdout=false, allowPipeLocals=false, localConstSigil=false, captureOperands=false, dense=false) {
   validateSourceText(source);
   if (new TextEncoder().encode(source).length > MAX_BYTES) fail('oversized or invalid source');
   requireWellFormedCheckedI64Header(source,allowPipeStdout||allowPipeLocals);
@@ -400,12 +405,13 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
       // only local scalar plans may discharge a captureTake token.
       if (missingBangKeywordSeparator(word, source.slice(pos)))
         fail('E_BANG_KEYWORD_WHITESPACE: ASCII whitespace required after '+word+'!',start);
-      if(word==='mut' && source[pos]==='!' && source[pos+1]!=='=' &&
+      if(!dense && word==='mut' && source[pos]==='!' && source[pos+1]!=='=' &&
          !(source.startsWith('!eq',pos)&&!isIdentifierPart(identifierCharAt(source,pos+3)))) advance();
       if (['copy','take','move','borrow','share'].includes(word) && source[pos]==='!' &&
           source[pos+1]!=='=' &&
           !(source.slice(pos+1,pos+3)==='eq' && !isIdentifierPart(identifierCharAt(source,pos+3))))
         {
+          if(dense&&word==='borrow'){advance();emit('borrow','borrow!',start);continue;}
           if(captureOperands&&word==='take'){advance();emit('captureTake','take!',start);continue;}
           else if(scheduledFutureFormals&&word==='take'){advance();word='take!';}
           else if(word==='copy'){advance();word+='!';if(source[pos]==='!'){advance();word+='!';}}
@@ -620,6 +626,15 @@ class Parser {
   peek() {return this.tokens[this.i];}
   eat(s) {if(this.peek().value === s) {this.i++; return true;} return false;}
   expect(s) {if(!this.eat(s)) fail('expected ' + s + ', found ' + this.peek().value,this.peek());}
+  // Task-local updates use the same explicit form as ordinary locals.
+  updateAhead() {
+    const at=k=>this.tokens[this.i+k];
+    return at(0)?.value==='set'&&at(1)?.kind==='id'&&at(2)?.value==='<-';
+  }
+  updateName() {
+    this.expect('set');
+    const name=this.name();this.expect('<-');return name;
+  }
   name() {
     const t = this.peek();
     if (t.kind !== 'id' || !(isIdentifier(t.value)||t.modulePath) || t.value==='ifnot'||t.value==='unless'||t.value==='suspends') fail('identifier expected',t);
@@ -1105,6 +1120,33 @@ class Parser {
     }
     fail('unsupported scalar type (int, bool, Symbol, Option<int>, Result<int,int>)',this.peek());
   }
+  // `(mut self)(int a)`, `(self, int a)` or `(int a)`, after the first parenthesis.
+  receiverParameters() {
+    const mutable=this.peek().value==='mut'&&['self','this'].includes(this.tokens[this.i+1]?.value)&&this.eat('mut');
+    const receiverName=this.peek().value==='this'?'this':'self';
+    const written=this.eat(receiverName),params=[],paramTypes=[];
+    let more=!this.eat(')');
+    if(written&&more){
+      this.expect(',');
+      if(this.peek().value===')')fail('trailing receiver comma',this.peek());
+    }else if(written&&this.eat('('))more=!this.eat(')');
+    if(more){
+      do {
+        if(params.length>=32)fail('method arity budget',this.peek());
+        const {type,name}=this.typedParameter(()=>this.classIdentifier());
+        if(name==='self'||params.includes(name))fail('duplicate or reserved method parameter '+name,this.peek());
+        params.push(name);paramTypes.push(type);
+      } while(this.eat(','));
+      this.expect(')');
+    }
+    return {params,paramTypes,receiverName,receiver:!written?'implicit':mutable?'write':'read'};
+  }
+  typedReceiverAhead() {
+    if(this.peek().value!=='let')return false;
+    const start=this.i+(this.tokens[this.i+1]?.value==='mut'?2:1),t=this.tokens;
+    return t[start]?.kind==='id'&&/^[A-Z]/.test(t[start].value)&&t[start+1]?.kind==='id'&&
+      t[start+2]?.value==='='&&t[start+3]?.value==='new';
+  }
   nominalMethodSignature() {
     this.eatMethodMarker();
     const wrapped=this.eat('<');
@@ -1190,16 +1232,17 @@ class Parser {
     const at=['pub','private'].includes(this.peek().value)?1:0;
     return this.tokens[this.i+at]?.value==='mtd'&&this.tokens[this.i+at+1]?.value==='(';
   }
-  // `mtd (X self) name(...)`, also written `(self: X)`, `(X)` and `(X _)`.
+  // `mtd (X self) name(...)`, also written `(self: X)`, `(X)` and `(X _)`. With
+  // `mut` in front, as in `(mut self: X)`, the method may change the object.
   // The class may come later in the file, so the caller attaches the method.
   outOfLineMethod() {
     const pub=this.eat('pub');if(!pub)this.eat('private');
     this.expect('mtd');this.expect('(');
-    if(this.peek().value==='mut')
-      fail('mutable out-of-line receiver is not implemented',this.peek(),'E_UNSUPPORTED');
-    const typed=this.eat('self');if(typed)this.expect(':');
+    const mutable=this.eat('mut'),typed=this.eat('self');if(typed)this.expect(':');
     const at=this.peek(),owner=this.classIdentifier();
-    if(!typed&&!this.eat('self'))this.eat('_');
+    let named=typed;
+    if(mutable&&!typed){this.expect('self');named=true;}
+    else if(!typed){named=this.eat('self');if(!named)this.eat('_');}
     this.expect(')');
     const head=this.peek();
     if(['mtd','method','fnc'].includes(head.value)&&this.tokens[this.i+1]?.value!=='(')
@@ -1208,21 +1251,38 @@ class Parser {
     while(open<this.tokens.length&&this.tokens[open].value!=='(')open++;
     if(this.tokens[open+1]?.value==='self')
       fail('the receiver is already declared before the method name',this.tokens[open+1]);
-    return {owner,at,method:this.methodDefinition(pub)};
+    if(this.writtenClasses().has(owner)){
+      const {methodName:name,params,paramTypes,returnType}=this.nominalMethodSignature();
+      const receiver=mutable?'write':named?'read':'implicit';
+      return {owner,at,method:{name,pub,params,paramTypes,returnType,receiver,...readReceiverBody(this,fail,returnType)}};
+    }
+    const method=this.methodDefinition(pub);
+    if(mutable)method.mutableReceiver=true;
+    return {owner,at,method};
+  }
+  writtenClasses() {
+    return this.writtenClassNames??=scalarReceiverClasses(this.tokens);
   }
   attachOutOfLineMethods(classes,attached) {
     const byName=new Map(classes.map(cls=>[cls.name,cls]));
     for(const {owner,at,method} of attached){
       const cls=byName.get(owner);
       if(!cls)fail('unknown class '+owner+' for an out-of-line method',at,'E_UNBOUND');
-      if(cls.scalarReceiver)
-        fail('out-of-line method on a class with mutable private state is not implemented',at,'E_UNSUPPORTED');
+      if(cls.scalarReceiver){attachReceiverMethod(cls,method,at,fail);continue;}
+      // Only a private class can have its fields lowered, so this one is pub or has a pub field.
+      if(method.mutableReceiver&&cls.finalInt)
+        fail('a mut receiver on a class whose field is visible outside this file is not implemented',at,'E_UNSUPPORTED');
       if(method.name===cls.finalInt)fail('E_FINAL_FIELD: conflicting member name',at);
       if(cls.methods.length>=256)fail('method count limit',at);
       const slot=method.name+'/'+method.params.length;
       if(cls.methods.some(m=>m.name+'/'+m.params.length===slot))
         fail('duplicate method name/arity '+owner+'.'+slot,at);
       cls.methods.push(method);
+    }
+    for(const cls of classes){
+      if(cls.scalarReceiver)checkScalarReceiver(cls,fail);
+      else if(this.literalReceivers?.has(cls.name)&&!cls.methods.length)
+        fail('E_CLASS_FIELD_UNSUPPORTED: no receiver methods');
     }
   }
   classDeclaration(pub, writtenPrivate=false) {
@@ -1239,7 +1299,7 @@ class Parser {
       }while(this.eat(','));
     }
     this.expect('as');
-    if(!pub&&this.peek().value==='private'&&this.tokens[this.i+1]?.value==='let')
+    if(!pub&&(this.peek().value==='private'&&this.tokens[this.i+1]?.value==='let'||this.writtenClasses().has(name)))
       return {...readScalarReceiver(this,name,fail),implementsNames};
     // One private final scalar, initialized once by an identity constructor.
     // Other constructors require a general definite-initialization analysis.
@@ -1252,7 +1312,6 @@ class Parser {
       this.expect('=');
       const initial=this.integer(this.eat('-'));
       this.expect(';');
-      if(this.peek().value==='end')fail('E_CLASS_FIELD_UNSUPPORTED: no receiver methods');
       (this.literalReceivers??=new Map()).set(name,initial);
     }
     // Closed classes only. A literal default is overwritten by the
@@ -1576,7 +1635,7 @@ class Parser {
         this.expect('=');this.expect('0');this.expect(';');this.expect(index);this.expect('<');
         const count=Number(this.integer());
         if(!Number.isSafeInteger(count)||count<1||count>16)fail('receiver loop budget');
-        this.expect(';');this.expect(index);this.expect('=');this.expect(index);this.expect('+');
+        this.expect(';');this.expect('set');this.expect(index);this.expect('<-');this.expect(index);this.expect('+');
         this.expect('1');this.expect(')');this.expect('{');
         const explicit=this.eat('self');
         if(explicit)this.expect('.');
@@ -1731,23 +1790,31 @@ class Parser {
           fail('E_GUARD: every failure path must explicitly return from the function',this.peek());
         statements.push({kind:'branch',condition:{kind:'not',inner:condition},
           yes:failure,no:[]});
-      } else if(this.peek().value==='set'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='='){
-        if(depth>1)fail('E_SCALAR_SET_SCOPE: nested scalar assignment unsupported',this.peek());
-        this.expect('set');const name=this.name();this.expect('=');
-        const init=this.expression();this.expect(';');
-        statements.push({kind:'scalarSet',name,init,branchOnly:depth!==0});
+      } else if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='||
+          this.peek().value==='set'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='='){
+        fail('E_EXPLICIT_SET_REQUIRED: use set name <- value',this.peek(),'E_EXPLICIT_SET_REQUIRED');
       } else if(this.peek().value==='set'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='<-'){
         if(depth>1)fail('E_SCALAR_SET_SCOPE: nested scalar assignment unsupported',this.peek());
         this.expect('set');const name=this.name();this.expect('<-');
         const init=this.expression();this.expect(';');
+        if(init.kind==='variable'&&init.name===name)
+          fail('E_SELF_MOVE: cannot assign a binding to itself',this.peek(),'E_SELF_MOVE');
         if(depth===1){
-          // An int is a plain value, so in a branch the arrow assigns like
-          // `set name = value`. Resolve checks that the target is a writable int let.
+          // Resolve proves the branch target is a writable int let.
           statements.push({kind:'scalarSet',name,init,branchOnly:true});
           continue;
         }
-        if(!['int','variable'].includes(init.kind)||init.kind==='variable'&&init.name===name)
-          fail('E_OWNERSHIP: scalar transfer requires a distinct int source or literal',this.peek());
+        // The target's own declaration says what the arrow updates.
+        const declared=statements.findLast(st=>st.kind==='local'&&st.name===name&&!st.rebind&&!st.transferSet);
+        if(declared&&(declared.literalName||declared.localType==='string'||declared.localType==='bool')){
+          const localType=declared.localType==='bool'?'bool':'string';
+          statements.push({kind:'local',name,init,localType,writable:true,rebind:true});
+          continue;
+        }
+        if(!['int','variable'].includes(init.kind)){
+          statements.push({kind:'scalarSet',name,init,branchOnly:false});
+          continue;
+        }
         statements.push({kind:'local',name,init,localType:'int',lexicalLet:true,bindingTransfer:true,transferSet:true});
       } else if(this.peek().value==='@'||(this.peek().value==='int'&&this.tokens[this.i+1]?.value==='@')){
         // Declaration-only const sugar in the existing root scalar profile.
@@ -1765,15 +1832,15 @@ class Parser {
         const typed=prefixTyped||suffixTyped;
         const localType=typed?'int':'inferredInt';
         statements.push({kind:'local',name,init,mutableReceiver:constMut&&!typed,immutablePairAlias:!typed&&!constMut,constPairAlias:!constMut,localType,writable:false,taskWritable:false,lexicalLet:false,bindingTransfer:false});
-      } else if(this.peek().value==='let'&&this.tokens[this.i+1]?.kind==='id'&&/^[A-Z]/.test(this.tokens[this.i+1].value)&&this.tokens[this.i+4]?.value==='new'&&
-                this.tokens[this.i+2]?.kind==='id'&&this.tokens[this.i+3]?.value==='='){
+      } else if(this.typedReceiverAhead()){
         if(depth!==0)fail('LOCAL_BRANCH_SCOPE_UNSUPPORTED',this.peek());
-        this.i++;
+        this.expect('let');
+        const mutableReceiver=this.eat('mut');
         const type=this.classIdentifier(),name=this.name();
         this.expect('=');
         const init=this.expression();this.expect(';');
         if(init.kind!=='newClass'||init.name!==type)fail('E_RECEIVER_TYPE: expected fresh '+type);
-        statements.push({kind:'local',name,init,mutableReceiver:false,localType:'receiver'});
+        statements.push({kind:'local',name,init,mutableReceiver,localType:'receiver'});
       } else if(['val','let'].includes(this.peek().value)&&this.tokens[this.i+1]?.kind==='id'&&
                 this.tokens[this.i+2]?.value==='='&&(this.tokens[this.i+3]?.value==='new'||
                   (this.tokens[this.i+3]?.kind==='id'&&this.tokens[this.i+4]?.value==='::'&&
@@ -1789,6 +1856,7 @@ class Parser {
       } else if(this.peek().value==='val'||this.peek().value==='const'||
                  (this.peek().value==='int'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='=')||
                  (this.peek().value==='let'&&((this.tokens[this.i+1]?.value==='mut'&&this.tokens[this.i+2]?.value==='int')||['int','bool','string'].includes(this.tokens[this.i+1]?.value)||this.literalDenotations.has(this.tokens[this.i+1]?.value)||this.scalarDenotations.has(this.tokens[this.i+1]?.value)||
+                   (this.tokens[this.i+1]?.kind==='id'&&['=','<-'].includes(this.tokens[this.i+2]?.value))||
                    (this.tokens[this.i+1]?.kind==='id'&&[':', 'as'].includes(this.tokens[this.i+2]?.value)&&this.tokens[this.i+3]?.value==='int')))) {
         // Only the bounded root scalar profile. Never reinterpret a failed
         // declaration as an expression or widen task/actor ownership.
@@ -1887,8 +1955,14 @@ class Parser {
         }
         if(this.peek().value===';')fail('E_MISSING_INITIALIZER: explicit initializer required',this.peek());
         const transfer=this.eat('<-');
-        if(transfer&&(!readOnlyLet||localType!=='int'))
-          fail('E_OWNERSHIP: only explicit typed int let transfer is admitted',this.peek());
+        if(transfer&&(!readOnlyLet||!['int','bool','string','inferredTrap'].includes(localType)))
+          fail('E_OWNERSHIP: scalar arrows require a let declaration',this.peek());
+        if(readOnlyLet&&localType==='inferredTrap'){
+          const rhs=this.tokens[this.i+(transfer?0:1)];
+          const source=rhs?.kind==='id'?statements.findLast(st=>st.kind==='local'&&st.name===rhs.value):null;
+          localType=['true','false'].includes(rhs?.value)?'bool':rhs?.kind==='localString'?'string':
+            ['string','bool'].includes(source?.localType)&&this.tokens[this.i+(transfer?1:2)]?.value===';'?source.localType:'int';
+        }
         const directional=!transfer&&this.takeDirection('<');
         if(!directional&&!transfer)this.expect('=');
         let init;
@@ -1900,8 +1974,6 @@ class Parser {
           else {localType='inferredInt';init=this.bareRootExpression();}
         }else init=this.bareRootExpression();
         this.expect(';');
-        if(transfer&&!['int','variable'].includes(init.kind))
-          fail('E_OWNERSHIP: scalar transfer requires int literal or named source',this.peek());
         if(isConst&&directional&&localType!=='int')fail('only directional const int is admitted here',this.peek());
         // Keep the historic directional constexpr profile separate. Ordinary
         // locals are fixed, eagerly initialized runtime values; the validated
@@ -1910,19 +1982,11 @@ class Parser {
           if(localType==='inferredTrap')localType='inferredInt';
           else if(!['int','bool','string'].includes(localType))fail('ordinary const requires bounded int, bool or string in this profile',this.peek());
         }
-        statements.push({kind:'local',name,init,mutableReceiver:!directional&&(constMut||isVal),immutablePairAlias:!implicitConst&&!constMut&&!readOnlyLet&&!directional&&!transfer&&localType==='inferredInt',constPairAlias:isConst,localType:isConst&&directional?'constInt':directional&&localType==='inferredTrap'?'directionalInferred':localType,writable:readOnlyLet&&localType==='string',taskWritable:readOnlyLet&&localType==='int',lexicalLet:readOnlyLet&&!directional&&localType==='int',bindingTransfer:transfer});
+        // `val mut x = new X()` is `val x = new X()`, with a warning.
+        if(isVal&&init.kind==='newClass'&&!directional&&localType==='inferredInt')localType='receiver';
+        statements.push({kind:'local',name,init,mutableReceiver:!directional&&(constMut||isVal),immutablePairAlias:!implicitConst&&!constMut&&!readOnlyLet&&!directional&&!transfer&&localType==='inferredInt',constPairAlias:isConst,localType:isConst&&directional?'constInt':directional&&localType==='inferredTrap'?'directionalInferred':localType,writable:readOnlyLet&&['string','bool'].includes(localType),taskWritable:readOnlyLet&&localType==='int',lexicalLet:readOnlyLet&&!directional&&localType==='int',bindingTransfer:transfer});
       } else if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='){
-        const name=this.name();this.expect('=');
-        const init=this.expression();this.expect(';');
-        if(depth===0){
-          statements.push({kind:'local',name,init,localType:'string',writable:true,rebind:true});
-        }else{
-          // Preserve the historical name = value spelling for conditional
-          // updates of an existing mutable int let. Resolve still proves the
-          // target is a writable, unshared int local before lowering.
-          if(depth>1)fail('E_SCALAR_SET_SCOPE: nested scalar assignment unsupported',this.peek());
-          statements.push({kind:'scalarSet',name,init,branchOnly:true,legacyAssignment:true});
-        }
+        fail('E_EXPLICIT_SET_REQUIRED: use set name <- value',this.peek(),'E_EXPLICIT_SET_REQUIRED');
       } else if(this.startsDoIf()||['if','ifnot','unless'].includes(this.peek().value)) {
         const prefixed=this.eat('do');
         const head=this.tokens[this.i++].value;
@@ -2083,7 +2147,9 @@ class Parser {
         this.i++;this.expect(')');this.expect(';');
         steps.push({kind:'loopStdoutDefer',message:message.literal});
       }else if(this.eat('set')){
-        const name=this.name();if(!this.eat('<-'))this.expect('=');const value=this.expression();this.expect(';');
+        const name=this.name();this.expect('<-');const value=this.expression();this.expect(';');
+        if(value.kind==='variable'&&value.name===name)
+          fail('E_SELF_MOVE: cannot assign a binding to itself',this.peek(),'E_SELF_MOVE');
         steps.push({kind:'set',name,value});
       }else if(this.eat('let')){
         this.eat('mut');this.expect('int');const name=this.name();this.expect('=');const init=this.expression();this.expect(';');
@@ -2440,8 +2506,7 @@ class Parser {
       // Mutable scalar methods are erased before IR construction. Validate
       // their public signatures while the original parameter names exist.
       if(cls.scalarReceiver)for(const [name,m] of cls.scalarReceiver.methods)
-        slots.set(name+'/'+m.arity,{pub:true,returnType:m.target?'unaryInt':'int',
-          params:m.arity?[m.param]:[],paramTypes:m.arity?['int']:[]});
+        slots.set(name+'/'+m.params.length,m);
       for(const name of cls.implementsNames){
         const contract=contracts.get(name);
         if(!contract)fail('E_IMPL_UNRESOLVED: unknown local interface or trait '+name);
@@ -2906,18 +2971,22 @@ class Parser {
         declarations.set(name,mutable);scalarOnly||=mutable;steps.push({kind:'bind',name,init});continue;
       }
       if(this.eat('defer')){
-        if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='){
-          const name=this.name();this.expect('=');
+        if(this.updateAhead()){
+          const name=this.updateName();
           if(declarations.has(name))fail('E_SYNC_TASK_PROFILE: cleanup requires outer mutable int',this.peek());
           const value=this.expression();this.expect(';');
+          if(value.kind==='variable'&&value.name===name)
+            fail('E_SELF_MOVE: cannot assign a binding to itself',this.peek(),'E_SELF_MOVE');
           if(!['int','variable'].includes(value.kind))fail('E_SYNC_TASK_PROFILE: cleanup requires pure int read',this.peek());
           steps.push({kind:'deferInt',name,value});continue;
         }
         if(!['stdio . out . write (','process . stdout . write (','stdio . stdout . write ('].includes(this.tokens.slice(this.i,this.i+6).map(t=>t.value).join(' ')))fail('E_SYNC_TASK_PROFILE: stdout defer required',this.peek());
         this.i+=6;const t=this.peek();if(t.kind!=='localString')fail('E_SYNC_TASK_PROFILE: literal defer required',t);this.i++;this.expect(')');this.expect(';');steps.push({kind:'defer',message:t.literal});continue;
       }
-      if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='){
-        const name=this.name();this.expect('=');const value=this.expression();this.expect(';');
+      if(this.updateAhead()){
+        const name=this.updateName();const value=this.expression();this.expect(';');
+        if(value.kind==='variable'&&value.name===name)
+          fail('E_SELF_MOVE: cannot assign a binding to itself',this.peek(),'E_SELF_MOVE');
         if(declarations.has(name)){
           if(!declarations.get(name))fail('E_TASK_LOCAL_WRITE: only a mutable task local may be assigned',this.peek());
           scalarOnly=true;steps.push({kind:'bind',name,init:value,taskRebind:true});
@@ -3077,7 +3146,7 @@ class Parser {
     if(this.peek().value==='await')
       fail('E_SUSPEND: await requires a susp/suspends callable',this.peek());
     if(this.eat('!')||this.eat('¬')||this.eat('not'))return {kind:'not',inner:this.expression(30)};
-    if(this.peek().value==='self'&&this.tokens[this.i+1]?.value==='.'){
+    if(this.peek().value===(this.fieldReceiver??'self')&&this.tokens[this.i+1]?.value==='.'){
       this.i+=2;
       if(this.tokens[this.i+1]?.value==='('){
         const name=this.callableName();this.expect('(');
@@ -4520,8 +4589,8 @@ function resolveProgram(parsed, indexLocals) {
           if(!previous||previous.type!=='int'||!previous.literalMutable)
             fail('E_DENOTE_BOUNDARY_UNSUPPORTED: assignment requires writable literal local');
         }else if(expr.rebind){
-          if(!previous||previous.type!=='string'||!previous.writable)
-            fail('E_STRING_REBIND: requires writable typed string local');
+          if(!previous||previous.type!==expr.localType||!previous.writable)
+            fail(expr.localType==='bool'?'E_BOOL_REBIND: requires writable bool local':'E_STRING_REBIND: requires writable typed string local');
         }else if(previous){
           // Root integer let shadowing only; preserve existing task-write,
           // parameter, capability and fixed-binding restrictions.
@@ -4569,8 +4638,8 @@ function resolveProgram(parsed, indexLocals) {
         }
         if(expr.scalarSet&&resolvedType(init,owner)!=='int')
           fail('E_SCALAR_SET: int assignment required');
-        if(expr.bindingTransfer&&resolvedType(init,owner)!=='int')
-          fail('E_OWNERSHIP: transfer source must be intrinsic int');
+        if((expr.bindingTransfer||expr.rebind)&&resolvedType(init,owner)!==type)
+          fail('E_OWNERSHIP: arrow source must match its scalar destination');
         if(expr.taskRebind&&resolvedType(init,owner)!=='int')fail('E_TASK_LOCAL_WRITE: int assignment required');
         const taskMutable=expr.taskWritable===true&&taskWrites(expr.body,expr.name);
         // Host-only source identity; no new fields in the validated guest IR.
@@ -4588,16 +4657,18 @@ function resolveProgram(parsed, indexLocals) {
         if(indexLocals && type==='int' && owner.kind==='fnc' && !owner.inlineTask &&
            expr.lexicalLet===true && !taskMutable && !expr.writable && !expr.rebind &&
            !expr.taskRebind && !expr.literalRebind && !expr.literalName && !expr.literalMutable &&
-           !expr.bindingTransfer && !expr.transferSet && expr.localType==='int' &&
+           (!expr.bindingTransfer||expr.transferSet) && expr.localType==='int' &&
            /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(expr.name)){
-          if(!previous && !expr.scalarSet)
+          // `set a <- b` copies an int, so it is the same kind of update.
+          const update=expr.scalarSet||expr.transferSet;
+          if(!previous && !update)
             indexLocals.set(slot,Object.freeze({name:expr.name,mutable:true}));
-          else if(expr.scalarSet && previous && indexLocals.get(previous.slot)?.mutable===true &&
+          else if(update && previous && indexLocals.get(previous.slot)?.mutable===true &&
                   indexLocals.get(previous.slot)?.name===expr.name)
             indexLocals.set(slot,Object.freeze({name:expr.name,mutable:true,previousSlot:previous.slot}));
         }
         return {kind:expr.ownedSnapshot?(type==='bool'?'ownedBoolLocal':'ownedIntLocal'):taskMutable?'taskMutableLocal':type==='option<bool>'?'optionBoolLocal':type==='trapBoolResult'?'trapBoolLocal':type==='option<int>'?'optionLocal':type==='result<int,int>'?'resultLocal':type==='trapOptionResult'?'trapOptionLocal':type==='trapResult'?'trapLocal':type==='float'?'floatLocal':type==='bool'?'boolLocal':type==='string'?'stringLocal':'local',slot,init,
-          body:resolve(expr.body,owner,depth+1,[...bindings,{name:expr.name,slot,type,writable:expr.writable===true&&type==='string',taskMutable,lexicalLet:expr.lexicalLet===true&&type==='int',literalMutable:expr.literalMutable===true||expr.literalRebind===true}])};
+          body:resolve(expr.body,owner,depth+1,[...bindings,{name:expr.name,slot,type,writable:expr.writable===true&&['string','bool'].includes(type),taskMutable,lexicalLet:expr.lexicalLet===true&&type==='int',literalMutable:expr.literalMutable===true||expr.literalRebind===true,...(expr.mutableReceiver?{mutableReceiver:true}:{})}])};
       }
       case 'taskScope':{
         if(owner.inlineTask||owner.ownerKind==='method'||owner.returnType==='void'||owner.returnType==='infer')fail('E_SYNC_TASK_PROFILE: unsupported task boundary');
@@ -4688,6 +4759,9 @@ function resolveProgram(parsed, indexLocals) {
         }
         const method=cls.methods[methodIndex];
         if(!method.pub)fail('private method call '+cls.name+'.'+expr.name);
+        if(method.mutableReceiver&&expr.receiver.kind!=='newClass'&&
+           bindings.findLast(b=>b.name===expr.receiver.name)?.mutableReceiver!==true)
+          fail('E_RECEIVER_CAPTURE: write requires mutable receiver for '+cls.name+'.'+expr.name);
         const bound=bindArguments(method.params,expr.args,cls.name+'.'+expr.name,
           owner,depth,bindings);
         const base={classIndex,methodIndex,receiver,args:bound.args};
@@ -5036,7 +5110,8 @@ function resolveProgram(parsed, indexLocals) {
   }));
   const resolvedClasses=classes.map((cls,classIndex)=>({
     ...cls,
-    methods:cls.methods.map(method=>({
+    // Calls have checked the receiver, so the IR does not keep its mode.
+    methods:cls.methods.map(({mutableReceiver,...method})=>({
       ...method,
       body:method.body===null?null:resolve(method.body,{
         ...method,module:null,ownerKind:'method',classIndex
@@ -5864,8 +5939,7 @@ function admitUnusedRefinementsBeforeCheckedUnwrap(tokens){
 }
 
 export function compileToProgramIRV2(source, options) {
-  const rawTokens=joinModuleNames(tokenize(source,false,false,options?.stdout===true,true,true,true),fail);
-  const sourceTokens=lowerClosedReceiver(new Parser(rawTokens),fail);
+  const sourceTokens=joinLibraryNames(joinModuleNames(tokenize(source,false,false,options?.stdout===true,true,true,true),fail));
   const transfers=new Set(sourceTokens.filter(t=>t.kind==='captureTake'));
   checkSession(sourceTokens,fail);
   const forwarded=lowerForwarding(sourceTokens,fail,name=>GENERATOR_RESERVED.has(name)||isProtectedPreludeIdentity(name));

@@ -168,6 +168,20 @@ class Reader{
     demand(value.type===(option(type)?type.slice(0,-1):type),'default type mismatch');
     return val(type,value.code);
   }
+  omissionDefault(type,prior){
+    if(option(type))return this.literalDefault(type);
+    const params=new Map(prior.map((p,i)=>[p.name,val(p.type,'_p'+i)]));
+    const start=this.i;
+    const expr=this.expr({self:null,params,defaultExpression:true});
+    demand(expr.type===type,'default type mismatch');
+    if(this.i===start+1&&!params.has(this.t[start]))return val(type,expr.code);
+    // Keep the checked expression in one helper. Calls pass already evaluated
+    // earlier slots, never guest names, caller source or the receiver.
+    const helper='_default'+this.code.length;
+    const args=prior.map((_,i)=>'_p'+i);
+    this.code.push('function '+helper+'('+args.join(',')+'){return '+expr.code+';}');
+    return {type,helper};
+  }
   formals(){
     this.need('(');
     const f=[];
@@ -188,7 +202,7 @@ class Reader{
       }
       if(omittable){
         demand(this.omission&&(scalar(type)||option(type)),'scalar omission profile required');
-        if(this.eat('??='))fallback=this.literalDefault(type);
+        if(this.eat('??='))fallback=this.omissionDefault(type,f);
         else { demand(option(type),'omission default required');fallback=val(type,'null'); }
       }
       f.push({type,name,fallback,none});
@@ -292,6 +306,32 @@ class Reader{
       if(target.formals.some(p=>p.observesOmission))actual.push(String(omitted));
       return target.id+'('+prefix.concat(actual).join(',')+')';
     };
+    if(args.some((a,i)=>a===target.formals[i].fallback&&a.helper)){
+      // Stage supplied expressions once, in lexical order. Then bind slots
+      // left to right, keeping explicit None distinct from omission.
+      const supplied=args.source??args.filter((a,i)=>a!==target.formals[i].fallback);
+      const names=supplied.map((_,i)=>'_input'+i);
+      const bindings=[],slots=[];
+      let omitted=0;
+      for(const [i,p] of target.formals.entries()){
+        const arg=args[i];
+        let code;
+        if(arg===p.fallback){
+          omitted|=1<<i;
+          code=arg.helper?arg.helper+'('+slots.join(',')+')':arg.code;
+        }else{
+          const input=names[supplied.indexOf(arg)];
+          demand(input!==undefined,'unbound argument');
+          code=p.none?'('+input+'??('+p.none.code+'))':input;
+        }
+        const slot='_slot'+i;
+        bindings.push('const '+slot+'='+code+';');
+        slots.push(slot);
+      }
+      if(target.formals.some(p=>p.observesOmission))slots.push(String(omitted));
+      const body=bindings.join('')+'return '+target.id+'('+prefix.concat(slots).join(',')+');';
+      return '(('+names.join(',')+')=>{'+body+'})('+supplied.map(a=>a.code).join(',')+')';
+    }
     if(!args.source)return invoke(args.map(a=>a.code));
     // Stage supplied expressions before permuting slots or applying defaults.
     const names=args.source.map((_,i)=>'_named'+i);
@@ -578,7 +618,7 @@ class Reader{
     if(this.eat('true'))return val('bool','true');if(this.eat('false'))return val('bool','false');
     if(/^[0-9]+$/.test(this.peek()??'')){const n=this.peek();this.i++;demand(n.length<=19&&BigInt(n)<=MAX,'integer range');return val('int',BigInt(n).toString()+'n')}
     if(env){
-      if(this.eat('self')){demand(env.self,'self unavailable during constructor delegation');this.need('.');const path=this.path(),i=env.self.leaves.findIndex(l=>l.path===path);demand(i>=0,'unknown self leaf');demand(env.initialized===undefined||(env.initialized&(1<<i))!==0,'constructor read before initialization');return val(env.self.leaves[i].type,'_self['+i+']')}
+      if(this.eat('self')){demand(!env.defaultExpression,'self unavailable in default');demand(env.self,'self unavailable during constructor delegation');demand(this.peek()==='.'||env.initialized===undefined,'constructor self escape');this.need('.');const path=this.path(),i=env.self.leaves.findIndex(l=>l.path===path);demand(i>=0,'unknown self leaf');demand(env.initialized===undefined||(env.initialized&(1<<i))!==0,'constructor read before initialization');return val(env.self.leaves[i].type,'_self['+i+']')}
       const n=this.name();demand(env.params.has(n),'unknown parameter');const param=env.params.get(n);
       if(this.omission&&this.eat('is')){
         this.need('omitted');demand(param.bit,'required parameter has no omission provenance');
@@ -794,10 +834,18 @@ class Reader{
     }
     return {type,code};
   }
+  // `set name <- value`, whose arrow may be one token or two. `name = value` is an error.
+  updateAhead(){
+    if(this.t[this.i+1]==='=')fail('E_ASSIGN_NEEDS_ARROW: write `set '+this.peek()+' <- value` to give a variable a new value');
+    if(this.peek()==='set'&&this.t[this.i+2]==='=')fail('E_ASSIGN_NEEDS_ARROW: write `set '+this.t[this.i+1]+' <- value` to give a variable a new value');
+    return this.peek()==='set'&&(this.t[this.i+2]==='<-'||this.t[this.i+2]==='<'&&this.t[this.i+3]==='-');
+  }
   reassign(){
+    this.need('set');
     const name=this.name(),target=this.values.get(name);
     demand(target?.rebind,'immutable or unknown binding');
-    this.need('=');const rhs=this.bindingValue(target.type);
+    if(!this.eat('<-')){this.need('<');this.need('-');}
+    const rhs=this.bindingValue(target.type);
     demand(rhs.type===target.type,'replacement nominal identity');this.need(';');
     // JS evaluates the complete RHS before publishing the replacement.
     // Never mutate the existing row or install another binding's array.
@@ -815,7 +863,7 @@ class Reader{
   finish(){
     this.declarations();
     demand(this.owners.size,'owner required');this.eat('pub');this.need('fnc');this.need('main');this.need('(');this.need(')');demand(this.eat('->')||this.eat(':'),'main result');this.need('int');this.need('{');const statements=[];
-    while(this.peek()!=='return'){demand(statements.length<128,'statement limit');statements.push((this.peek()==='let'||this.peek()==='val'||this.peek()==='const')?this.bind():this.array&&this.peek()===this.array.name?this.mutateArray():this.t[this.i+1]==='='?this.reassign():this.invoke())}
+    while(this.peek()!=='return'){demand(statements.length<128,'statement limit');statements.push((this.peek()==='let'||this.peek()==='val'||this.peek()==='const')?this.bind():this.array&&this.peek()===this.array.name?this.mutateArray():this.updateAhead()?this.reassign():this.invoke())}
     this.need('return');const e=this.expr(null);demand(e.type==='int','main result type');this.need(';');this.need('}');demand(this.i===this.t.length,'trailing source');
     return ['// Checked attached struct ESM v1; flattened private scalar values.',
       'function _checked(v){if(v<-(1n<<63n)||v>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW");return v;}',

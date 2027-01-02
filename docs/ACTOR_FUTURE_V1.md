@@ -16,7 +16,7 @@ frames in one instance. Source in `atto-source.rs`:
 
 ```atto
 pub susp fnc main(): int {
-  val reply: ActorFuture<int> = actor_future_int(7, 41);
+  state { val reply: ActorFuture<int> = actor_future_int(7, 41); }
   return await reply;
 }
 ```

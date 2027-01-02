@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {compile, compileToIR, CompileError} from '../src/compiler.mjs';
 
 const bad = [
-  'define actor Meter as let int counter = 0; end',
+  'define actor Meter as state { let int counter = 0; } end',
   'pub fnc main(): int { this.handle_state(critical-write |s| -> { s.counter += 1; }); return 42; }',
   'pub fnc main(): int { this.handle_state(critical-read |s| -> { s.counter; }); return 42; }',
   'pub fnc main(): int { return this.state.counter; }',

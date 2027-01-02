@@ -7,17 +7,17 @@ import {compileProgramV2,compileToProgramIRV2,compileProgramIRV2} from '../src/p
 const source=`pub fnc main(int n,int m,int stop,int skip,int end): int {
   let int i=0; let int j=0; let int total=0; let int trace=0;
   while i<n do
-    set j=0;
+    set j <- 0;
     while j<m do
-      set j=j+1;
-      set trace=trace+1;
+      set j <- j+1;
+      set trace <- trace+1;
       if j eq skip then continue; fi
       if j eq end then break; fi
       if i+j eq stop then return 100000+100*total+trace; fi
-      set total=total+i+j;
+      set total <- total+i+j;
     done
-    set trace=trace+10;
-    set i=i+1;
+    set trace <- trace+10;
+    set i <- i+1;
   done
   return 100*total+trace;
 }`;

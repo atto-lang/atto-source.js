@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {compile_durable_bounded_receive_v2 as compile} from '../src/durable-bounded-receive-v2.mjs';
-const source='define durable actor Ledger as state count: int = 0; state name: string = ""; receive(ActorMail<string> mail) -> void { self.count = self.count + 1; self.name = mail.value; } end';
+const source='define durable actor Ledger as state { let int count = 0; let string name = ""; } receive(ActorMail<string> mail) -> void { self.count = self.count + 1; self.name = mail.value; } end';
 const c=compile(source);
 const m=await import('data:text/javascript;base64,'+Buffer.from(c.module_source).toString('base64'));
 test('compiled restricted receive updates both fields without mutating input',()=>{
