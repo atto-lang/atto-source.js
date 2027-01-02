@@ -6,11 +6,11 @@ export function compile_durable_counter_image(source) {
   const deny = () => { throw new Error('E_COUNTER_IMAGE'); };
   if (typeof source !== 'string' || source.length > 4096 ||
       /[^\x20-\x7e\t\r\n]/.test(source)) deny();
-  const match = /^\s*(define\s+durable\s+actor\s+Counter\s+as\s+state\s+count\s*:\s*int\s*=\s*0\s*;)\s*(state\s+limit\s*:\s*int\s*=\s*1000\s*;)?\s*(receive\b[^{}]*\{[^{}]*(?:\{[^{}]*\}[^{}]*)?\})\s*end\s*$/.exec(source);
+  const match = /^\s*(define\s+durable\s+actor\s+Counter\s+as\s+state\s*\{\s*let\s+int\s+count\s*=\s*0\s*;)\s*(let\s+int\s+limit\s*=\s*1000\s*;)?\s*\}\s*(receive\b[^{}]*\{[^{}]*(?:\{[^{}]*\}[^{}]*)?\})\s*end\s*$/.exec(source);
   if (!match || /\/|#|["'\x60]/.test(source)) deny();
   const [,prefix,extra='',receive] = match;
-  const transition = compile_durable_counter_actor_v1(prefix+' '+receive+' end');
-  const codec = compile_durable_scalar_codec_v1(prefix+' '+extra+' end');
+  const transition = compile_durable_counter_actor_v1(prefix+' } '+receive+' end');
+  const codec = compile_durable_scalar_codec_v1(prefix+' '+extra+' } end');
   const fields = extra ? ['count','limit'] : ['count'];
   // No verbatim source injected. Keep the old single-field descriptor private.
   const body = transition.module_source.replace('export function atto_durable_state_v1','function atto_durable_state_v1');

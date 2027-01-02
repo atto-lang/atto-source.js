@@ -9,7 +9,7 @@ import {transpile_to_worker, TranspileError} from '../src/transpile-worker.mjs';
 // LLVM, Java, .NET, Forge or authentic supervisor CONTROL runtime parity.
 const baseline = `
 define actor Counter as
-  let int total = 0;
+  state { let int total = 0; }
   receive(ActorMail<int> mail): void {
     self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
     stdio.println(self.handle_state(critical-read |s| -> s.total));
@@ -109,7 +109,7 @@ test('typed ingress rejects hidden Unicode, invalid surrogates and raw source co
 // inbox, no JS eval, no dynamic callbacks, and no outbound app send sites.
 const boolActor = String.raw`
 define actor Flag receives bool sends never as
-  let bool enabled = false;
+  state { let bool enabled = false; }
   susp receive(ActorMail<bool> mail): void {
     self.handle_state(critical-write |s| -> { s.enabled = mail.value; });
     stdio.println(self.handle_state(critical-read |s| -> s.enabled));
@@ -175,7 +175,7 @@ test('canonical cross-compiler bool/never .atto fixture generates and executes J
   assert.equal(createHash('sha1')
     .update('blob '+Buffer.byteLength(exactSource,'utf8')+String.fromCharCode(0))
     .update(exactSource,'utf8').digest('hex'),
-    '2634cf6fdb1d8bb74ded3eb9d6d0339a8d73300b',
+    '2d0ae900039faa5b5ea8213653ed00c080c6d886',
     'exact canonical positive fixture bytes');
   const actor=await instantiate(exactSource);
   assert.deepEqual(await actor.on_message(),{value:'0',stdout:'',actors:1});
@@ -191,7 +191,7 @@ test('checked-i64 panic terminates only the failed generated actor, with one ter
   const gitBlob=createHash('sha1')
     .update('blob '+Buffer.byteLength(guestSource,'utf8')+String.fromCharCode(0))
     .update(guestSource,'utf8').digest('hex');
-  assert.equal(gitBlob,'5f8fa3610e2545c7940fb61f853aa0ae06ca38b1');
+  assert.equal(gitBlob,'8b55a501d1eae803ebba4a1f16137b5c3f205aed');
   const failed = await instantiate(guestSource);
   const sibling = await instantiate(guestSource);
   await failed.on_message();
@@ -252,17 +252,17 @@ test('canonical bool actor negatives use exact shared fixture blobs and compiler
   const cases = [
   [
     "02-receives-handler-mismatch.atto",
-    "fe76f70ef141b7bba74254ecaf7708f881144f32",
+    "8aae3d3d41f22409d6a2e5a38a0e9f7ff4350dd0",
     "E_ACTOR_RECEIVES"
   ],
   [
     "03-sends-void-invalid.atto",
-    "0f1637268858eeac654cccc7f0c925e4f9c88572",
+    "5d731f78d5f89b85a13109bd3f897aed63dbc1e6",
     "E_ACTOR_SEND_CONTRACT"
   ],
   [
     "04-duplicate-sends-clause.atto",
-    "df6aa49bd474e95d7df5092cea4ff41236c286a6",
+    "09de86f9f5e64ab03b219b93756783afc25df38e",
     "E_ACTOR_CONTRACT"
   ]
 ];
@@ -293,4 +293,11 @@ test('boolean never-outbound receiver admits exactly two of 256 byte values', as
   }
   assert.equal(admitted, 2);
   assert.equal(rejected, 254);
+});
+
+test('an actor field outside a state block is refused', () => {
+  for (const source of [
+    'define actor Counter as let int total = 0; receive(ActorMail<int> mail): void { self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; }); return; } end pub fnc main(): int { val c = spawn Counter(); return 0; }',
+    'define actor Gate as let bool open = false; receive(ActorMail<bool> mail): void { return; } end pub fnc main(): int { val g = spawn Gate(); return 0; }',
+  ]) reject(source, 'E_ACTOR_FIELD');
 });

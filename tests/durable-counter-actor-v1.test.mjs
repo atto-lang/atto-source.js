@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {compile_durable_counter_actor_v1,transpile_to_worker} from '../src/transpile-worker.mjs';
 
 const source=`define durable actor Counter as
-    state count: int = 0;
+    state { let int count = 0; }
     receive(ActorMail<int> mail) -> void {
         self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
     }
@@ -76,7 +76,8 @@ test('unsupported durable syntax rejects with no guest and normal worker cannot 
     source.replace('durable actor','actor'),
     source.replace('durable actor','persistent actor'),
     source.replace('= 0;','= 1;'),
-    source.replace('state count','pub state count'),
+    source.replace('state {','pub state {'),
+    source.replace('state { let int count = 0; }','let int count = 0;'),source.replace('state { let int count = 0; }','state count: int = 0;'),
     source.replace('s.count + mail.value','s.count - mail.value'),
     source.replace('mail.value','9'),
     source.replace('ActorMail<int>','ActorMail<bool>'),

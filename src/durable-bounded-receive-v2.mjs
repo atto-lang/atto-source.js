@@ -3,7 +3,7 @@ import {compile_durable_bounded_codec_v2} from './durable-bounded-codec-v2.mjs';
 // actor scheduler, mailbox authority or side effects. The broker must bind
 // the compiled artifact and schema to a trusted, exclusive turn permit.
 const tokens=/[A-Za-z_][A-Za-z_0-9]*|[0-9]+|""|->|[<>{}():;=+.]/gy;
-const canonical='define durable actor Ledger as state count : int = 0 ; state name : string = "" ; receive ( ActorMail < string > mail ) -> void { self . count = self . count + 1 ; self . name = mail . value ; } end'.split(' ');
+const canonical='define durable actor Ledger as state { let int count = 0 ; let string name = "" ; } receive ( ActorMail < string > mail ) -> void { self . count = self . count + 1 ; self . name = mail . value ; } end'.split(' ');
 const reject=()=>{throw new Error('E_DURABLE_BOUNDED_RECEIVE_V2');};
 export function compile_durable_bounded_receive_v2(source){
  if(typeof source!=='string'||source.length>16384)reject();
