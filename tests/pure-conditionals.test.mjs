@@ -56,7 +56,7 @@ test('branch scope, type, separators and 128-arm ceiling',()=>{
   assert.throws(()=>compile(chain(127)),{code:'E_VALUE_ARM'});
 });
 test('reject mutation and nested task wrappers before emission',()=>{
-  const stmt='fnc change():int{let int n = 1; set n = 3; return n;}';
+  const stmt='fnc change():int{let int n = 1; set n <- 3; return n;}';
   for(const [defs,value] of [[stmt,'true ? 0 : change()'],['','true ? 0 : sync task<int> { return 3; }']]){
     assert.throws(()=>compileProgramV2(defs+'pub fnc main():int{return '+value+';}'),{code:'E_IF_EFFECT'});
   }

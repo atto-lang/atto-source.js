@@ -5,6 +5,6 @@ pub fnc main(): int {
     let int d = 3;
     a ^^= b;
     c ^^= a;
-    set d = d ^^ c;
+    set d <- d ^^ c;
     return d;
 }

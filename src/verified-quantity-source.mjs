@@ -405,7 +405,7 @@ export function lowerVerifiedQuantitySource(tokens,report,strict=false){
       else if(updatePair('-','='))op='-';
       else if(updatePair('*','='))op='*';
     }
-    if(!op)expect('=');
+    if(!op&&!(explicit&&take('<-')))expect('=');
     let value=inc?make(scalar(),int(1n),1n):expr(0,0);
     if(op)value=checkedBinary(prior,value,op);
     if(wrapped)expect(')');

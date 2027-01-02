@@ -234,13 +234,13 @@ test('body sidecar refuses unproven argument ordering metadata atomically',async
 
 test('checked scalar mutable local versions retain source binding identity',()=>{
   const fixtures=[
-    ['fnc main(): int { let int x = 10; set x = x + x; return x; }',
+    ['fnc main(): int { let int x = 10; set x <- x + x; return x; }',
      [['x',true]], [['x','write'],['x','read'],['x','read'],['x','write'],['x','read']],
      [['x','x','DERIVED_FROM'],['return','x','COPIED_FROM']]],
-    ['fnc main(): int { let int x = 10; val int y = x; set x = y; return x; }',
+    ['fnc main(): int { let int x = 10; val int y = x; set x <- y; return x; }',
      [['x',true],['y',false]], [['x','write'],['x','read'],['y','write'],['y','read'],['x','write'],['x','read']],
      [['y','x','COPIED_FROM'],['x','y','COPIED_FROM'],['return','x','COPIED_FROM']]],
-    ['fnc main(): int { let int x = 10; set x = x + 1; set x = x + x; return x; }',
+    ['fnc main(): int { let int x = 10; set x <- x + 1; set x <- x + x; return x; }',
      [['x',true]], [['x','write'],['x','read'],['x','write'],['x','read'],['x','read'],['x','write'],['x','read']],
      [['x','x','DERIVED_FROM'],['x','x','DERIVED_FROM'],['return','x','COPIED_FROM']]]
   ];

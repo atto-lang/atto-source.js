@@ -621,6 +621,16 @@ class Parser {
   peek() {return this.tokens[this.i];}
   eat(s) {if(this.peek().value === s) {this.i++; return true;} return false;}
   expect(s) {if(!this.eat(s)) fail('expected ' + s + ', found ' + this.peek().value,this.peek());}
+  // `name = value`, or `set name <- value`.
+  updateAhead() {
+    const at=k=>this.tokens[this.i+k];
+    return at(0)?.kind==='id'&&(at(1)?.value==='='||at(0).value==='set'&&at(1)?.kind==='id'&&at(2)?.value==='<-');
+  }
+  updateName() {
+    const set=this.tokens[this.i+1]?.value!=='=';
+    if(set)this.expect('set');
+    const name=this.name();this.expect(set?'<-':'=');return name;
+  }
   name() {
     const t = this.peek();
     if (t.kind !== 'id' || !(isIdentifier(t.value)||t.modulePath) || t.value==='ifnot'||t.value==='unless'||t.value==='suspends') fail('identifier expected',t);
@@ -1784,8 +1794,18 @@ class Parser {
           statements.push({kind:'scalarSet',name,init,branchOnly:true});
           continue;
         }
-        if(!['int','variable'].includes(init.kind)||init.kind==='variable'&&init.name===name)
+        if(init.kind==='variable'&&init.name===name)
           fail('E_OWNERSHIP: scalar transfer requires a distinct int source or literal',this.peek());
+        // The target's own declaration says what the arrow updates.
+        const declared=statements.findLast(st=>st.kind==='local'&&st.name===name&&!st.rebind&&!st.transferSet);
+        if(declared&&(declared.literalName||declared.localType==='string')){
+          statements.push({kind:'local',name,init,localType:'string',writable:true,rebind:true});
+          continue;
+        }
+        if(!['int','variable'].includes(init.kind)){
+          statements.push({kind:'scalarSet',name,init,branchOnly:false});
+          continue;
+        }
         statements.push({kind:'local',name,init,localType:'int',lexicalLet:true,bindingTransfer:true,transferSet:true});
       } else if(this.peek().value==='@'||(this.peek().value==='int'&&this.tokens[this.i+1]?.value==='@')){
         // Declaration-only const sugar in the existing root scalar profile.
@@ -2945,8 +2965,8 @@ class Parser {
         declarations.set(name,mutable);scalarOnly||=mutable;steps.push({kind:'bind',name,init});continue;
       }
       if(this.eat('defer')){
-        if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='){
-          const name=this.name();this.expect('=');
+        if(this.updateAhead()){
+          const name=this.updateName();
           if(declarations.has(name))fail('E_SYNC_TASK_PROFILE: cleanup requires outer mutable int',this.peek());
           const value=this.expression();this.expect(';');
           if(!['int','variable'].includes(value.kind))fail('E_SYNC_TASK_PROFILE: cleanup requires pure int read',this.peek());
@@ -2955,8 +2975,8 @@ class Parser {
         if(!['stdio . out . write (','process . stdout . write (','stdio . stdout . write ('].includes(this.tokens.slice(this.i,this.i+6).map(t=>t.value).join(' ')))fail('E_SYNC_TASK_PROFILE: stdout defer required',this.peek());
         this.i+=6;const t=this.peek();if(t.kind!=='localString')fail('E_SYNC_TASK_PROFILE: literal defer required',t);this.i++;this.expect(')');this.expect(';');steps.push({kind:'defer',message:t.literal});continue;
       }
-      if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='){
-        const name=this.name();this.expect('=');const value=this.expression();this.expect(';');
+      if(this.updateAhead()){
+        const name=this.updateName();const value=this.expression();this.expect(';');
         if(declarations.has(name)){
           if(!declarations.get(name))fail('E_TASK_LOCAL_WRITE: only a mutable task local may be assigned',this.peek());
           scalarOnly=true;steps.push({kind:'bind',name,init:value,taskRebind:true});
@@ -4627,11 +4647,13 @@ function resolveProgram(parsed, indexLocals) {
         if(indexLocals && type==='int' && owner.kind==='fnc' && !owner.inlineTask &&
            expr.lexicalLet===true && !taskMutable && !expr.writable && !expr.rebind &&
            !expr.taskRebind && !expr.literalRebind && !expr.literalName && !expr.literalMutable &&
-           !expr.bindingTransfer && !expr.transferSet && expr.localType==='int' &&
+           (!expr.bindingTransfer||expr.transferSet) && expr.localType==='int' &&
            /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(expr.name)){
-          if(!previous && !expr.scalarSet)
+          // `set a <- b` copies an int, so it is the same kind of update.
+          const update=expr.scalarSet||expr.transferSet;
+          if(!previous && !update)
             indexLocals.set(slot,Object.freeze({name:expr.name,mutable:true}));
-          else if(expr.scalarSet && previous && indexLocals.get(previous.slot)?.mutable===true &&
+          else if(update && previous && indexLocals.get(previous.slot)?.mutable===true &&
                   indexLocals.get(previous.slot)?.name===expr.name)
             indexLocals.set(slot,Object.freeze({name:expr.name,mutable:true,previousSlot:previous.slot}));
         }

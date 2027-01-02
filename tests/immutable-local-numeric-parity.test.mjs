@@ -41,7 +41,7 @@ test('locals reject self-reference, shadowing, reassignment, type mismatch and u
     'pub fnc main(): int { val int x = true; return 42; }',
     'pub fnc main(): int { val int x = 1; val int x = 2; return x; }',
     'pub fnc main(int x): int { val int x = 1; return x; }',
-    'pub fnc main(): int { val int x = 1; x = 2; return x; }',
+    'pub fnc main(): int { val int x = 1; set x <- 2; return x; }',
     'pub fnc main(): int { if true then val int x = 1; return x; else return 42; fi }'
   ]) for(const compile of [compileAttoScalarV1,compileProgramV2]) assert.throws(()=>compile(source),source);
 });

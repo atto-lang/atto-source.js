@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/vrtl-dsp-canonical/moving_average.atto)" = "82383c52ee509a95df805c33d498d3dc2f4b6a7c"
+          test "$(git hash-object tests/vrtl-dsp-canonical/moving_average.atto)" = "3a4c34e49784e5105dc9f712a5fd7aa3d5153da1"
           node --version
       - name: Execute actual generated ESM and independent oracle
         run: node --test tests/vrtl-dsp-canonical.test.mjs

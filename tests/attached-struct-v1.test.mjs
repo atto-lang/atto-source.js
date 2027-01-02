@@ -218,7 +218,7 @@ test('nested qualified shape copies nominal values and checks nested types',asyn
   } fnc main():int {
     let a = Abcd::make{40,false};
     const Pair p = Pair::make{a,Abcd::make{2,true}};
-    a = Abcd::make(9);
+    set a <- Abcd::make(9);
     return p.a.foo+p.b.foo;
   }`;
   assert.equal(await run(compileAttachedStruct(src)),42n);

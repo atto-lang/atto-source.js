@@ -794,10 +794,17 @@ class Reader{
     }
     return {type,code};
   }
+  // `name = value`, or `set name <- value` whose arrow may be one token or two.
+  updateAhead(){
+    if(this.t[this.i+1]==='=')return true;
+    return this.peek()==='set'&&(this.t[this.i+2]==='<-'||this.t[this.i+2]==='<'&&this.t[this.i+3]==='-');
+  }
   reassign(){
+    const set=this.t[this.i+1]!=='=';if(set)this.need('set');
     const name=this.name(),target=this.values.get(name);
     demand(target?.rebind,'immutable or unknown binding');
-    this.need('=');const rhs=this.bindingValue(target.type);
+    if(!set)this.need('=');else if(!this.eat('<-')){this.need('<');this.need('-');}
+    const rhs=this.bindingValue(target.type);
     demand(rhs.type===target.type,'replacement nominal identity');this.need(';');
     // JS evaluates the complete RHS before publishing the replacement.
     // Never mutate the existing row or install another binding's array.
@@ -815,7 +822,7 @@ class Reader{
   finish(){
     this.declarations();
     demand(this.owners.size,'owner required');this.eat('pub');this.need('fnc');this.need('main');this.need('(');this.need(')');demand(this.eat('->')||this.eat(':'),'main result');this.need('int');this.need('{');const statements=[];
-    while(this.peek()!=='return'){demand(statements.length<128,'statement limit');statements.push((this.peek()==='let'||this.peek()==='val'||this.peek()==='const')?this.bind():this.array&&this.peek()===this.array.name?this.mutateArray():this.t[this.i+1]==='='?this.reassign():this.invoke())}
+    while(this.peek()!=='return'){demand(statements.length<128,'statement limit');statements.push((this.peek()==='let'||this.peek()==='val'||this.peek()==='const')?this.bind():this.array&&this.peek()===this.array.name?this.mutateArray():this.updateAhead()?this.reassign():this.invoke())}
     this.need('return');const e=this.expr(null);demand(e.type==='int','main result type');this.need(';');this.need('}');demand(this.i===this.t.length,'trailing source');
     return ['// Checked attached struct ESM v1; flattened private scalar values.',
       'function _checked(v){if(v<-(1n<<63n)||v>(1n<<63n)-1n)throw new RangeError("E_OVERFLOW");return v;}',
