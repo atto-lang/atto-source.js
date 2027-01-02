@@ -26,6 +26,11 @@ const signatures = {
   u32_endian: {
     u32_low8: [1, 'int'], u32_lane1: [1, 'int'], u32_lane2: [1, 'int'],
     u32_lane3: [1, 'int'], u32_pack_le: [4, 'int'], u32_pack_be: [4, 'int']
+  },
+  size_math: {size_add_fits: [3, 'bool'], size_mul_fits: [3, 'bool'], clamp_int: [3, 'int']},
+  aligned: {
+    valid_alignment: [1, 'bool'], padding_for: [2, 'int'], align_up: [2, 'int'],
+    backing_bytes: [2, 'int'], payload_offset: [4, 'int'], pages_for: [2, 'int']
   }
 };
 
@@ -200,6 +205,67 @@ test('pinned u32 byte lanes execute via qualified CLI imports', async () => {
   console.log(`SHARED_CORE_GUEST_PASS u32_endian checks=${checks}`);
 });
 
+test('pinned size arithmetic executes via qualified CLI imports', async () => {
+  const guest = await linkedGuest('size_math');
+  const add = guest.guest_size_add_fits;
+  const multiply = guest.guest_size_mul_fits;
+  const clamp = guest.guest_clamp_int;
+  const edges = [-TOP - 1n, -1n, 0n, 1n, 2n, 7n, 8n, 9n, 3037000499n, 3037000500n,
+    1317624576693539401n, TOP / 2n, TOP / 2n + 1n, TOP - 1n, TOP];
+  let checks = 0;
+  const check = (a, b, limit) => {
+    const valid = a >= 0n && b >= 0n && limit >= 0n;
+    assert.equal(add(a, b, limit), valid && a + b <= limit);
+    assert.equal(multiply(a, b, limit), valid && a * b <= limit);
+    checks += 2;
+  };
+  for (const a of sequence(-1, 9)) for (const b of sequence(-1, 9)) {
+    for (const limit of sequence(-1, 82)) check(a, b, limit);
+  }
+  for (const a of edges) for (const b of edges) for (const limit of edges) check(a, b, limit);
+  for (const value of edges) for (const low of edges) for (const high of edges) {
+    if (low > high) continue;
+    assert.equal(clamp(value, low, high), value < low ? low : value > high ? high : value);
+    checks++;
+  }
+  assert.equal(checks, 28878);
+  console.log(`SHARED_CORE_GUEST_PASS size_math checks=${checks}`);
+});
+
+test('pinned aligned allocation policy executes via qualified CLI imports', async () => {
+  const guest = await linkedGuest('aligned');
+  const max = 2147483647n;
+  const alignments = [...Array.from({length: 17}, (_, bit) => 1n << BigInt(bit)),
+    -TOP - 1n, -1n, 0n, 3n, 6n, 65535n, 65537n, 131072n, TOP];
+  const addresses = [...sequence(-1, 32), -TOP - 1n, max - 1n, max, max + 1n, TOP];
+  const sizes = [-1n, 0n, 1n, 7n, 65535n, 65536n, max, TOP];
+  let checks = 0;
+  for (const alignment of alignments) {
+    const valid = alignment > 0n && alignment <= 65536n && (alignment & (alignment - 1n)) === 0n;
+    assert.equal(guest.guest_valid_alignment(alignment), valid);
+    checks++;
+    for (const address of addresses) {
+      const inRange = address >= 0n && address <= max && valid;
+      const pad = inRange ? (alignment - address % alignment) % alignment : -1n;
+      assert.equal(guest.guest_padding_for(address, alignment), pad);
+      assert.equal(guest.guest_align_up(address, alignment),
+        pad >= 0n && address + pad <= max ? address + pad : -1n);
+      assert.equal(guest.guest_backing_bytes(address, alignment),
+        address >= 0n && valid && address + alignment - 1n <= max ? address + alignment - 1n : -1n);
+      assert.equal(guest.guest_pages_for(address, alignment),
+        inRange ? (address + alignment - 1n) / alignment : -1n);
+      checks += 4;
+      for (const backing of sizes) for (const payload of sizes) {
+        assert.equal(guest.guest_payload_offset(address, backing, payload, alignment),
+          pad >= 0n && backing >= 0n && payload >= 0n && pad + payload <= backing ? pad : -1n);
+        checks++;
+      }
+    }
+  }
+  assert.equal(checks, 68978);
+  console.log(`SHARED_CORE_GUEST_PASS aligned checks=${checks}`);
+});
+
 test('shared imports keep closed namespace and source admission', async () => {
   const name = 'capacity_plan';
   const source = await readFile(`stdlib/core/${name}.atto`, 'utf8');
@@ -220,7 +286,9 @@ const fixtureHashes = {
   arena_plan: 'a535473bb280e31c7532f77b765fb57071b8d14af974d10f6c365908aa304743',
   capacity_plan: 'a9e4094c4f733a433f3a9bf7aa9b2ed550c7a2535ffdfbc608539fa42f8f89e2',
   html_text_width_v1: 'afced9870057ffe0595df0f0e1d99a341b2416eb34bb03eda919f407017d1112',
-  u32_endian: '66ad5ea753f5d70bae8705b3f2c00097a43ef47c52b0f43d837e74b9d2dfcb7b'
+  u32_endian: '66ad5ea753f5d70bae8705b3f2c00097a43ef47c52b0f43d837e74b9d2dfcb7b',
+  size_math: '06762b52697ccdd2ab80a834d2714fe2afac8d156c15a8f653dbdd8189b78dad',
+  aligned: '8e61196488e527c4afb125da3d1fc2b01326ae56c942394bc89e8bede3471441'
 };
 for (const [name, fixtureHash] of Object.entries(fixtureHashes)) {
   test(`unmodified common-source ${name} counted-loop fixture executes`, async () => {

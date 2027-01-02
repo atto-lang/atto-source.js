@@ -208,3 +208,52 @@ test('counted loop rejects binder escape, unsupported updates and forged boolean
     const copy=JSON.parse(JSON.stringify(ir));mutate(copy);assert.throws(()=>compileProgramIRV2(copy));
   }
 });
+
+test('module scalar loops preserve typed bool and int return paths', async () => {
+  const module=await guest(`define module planning as
+    fnc fits(int n, int limit): bool {
+      let mut int used=0;
+      for (let int i=0; i<n; set i <- i+1) do
+        if used>=limit do return false; fi
+        set used <- used+1;
+      done
+      return n>=0 && limit>=0;
+    }
+    pub fnc allowed(int n,int limit): bool { return fits(n,limit); }
+    pub fnc sum(int n): int {
+      let int i=0; let int total=0;
+      while i<n do set total <- total+i; set i <- i+1; done
+      return total;
+    }
+  end
+  pub fnc main(): bool { return planning.allowed(3,3); }`);
+  assert.equal(module.main(),true);
+  assert.equal(Object.hasOwn(module.planning,'fits'),false);
+  for(let n=-1n;n<=12n;n++){
+    assert.equal(module.planning.sum(n),n<0n?0n:n*(n-1n)/2n);
+    for(let limit=-1n;limit<=12n;limit++)
+      assert.equal(module.planning.allowed(n,limit),n>=0n&&limit>=0n&&n<=limit);
+  }
+});
+
+test('module bool loops reject invalid return types and malformed loop state',()=>{
+  const wrap=body=>'define module planning as pub fnc fits(int n): bool { '+body+' } end';
+  for(const body of [
+    'let int i=0; while i<n do return 1; done return true;',
+    'let int i=0; while i<n do set i <- i+1; done return 1;',
+    'let int i=0; while i<n do val bool b=true; set b <- false; done return true;',
+    'let int i=0; while i<n do defer stdio.out.write("x"); break; done return true;'
+  ])assert.throws(()=>compileProgramV2(wrap(body)),body);
+  const ir=compileToProgramIRV2(wrap('let int i=0; while i<n do if i==1 do return false; fi set i <- i+1; done return true;'));
+  function find(x,kind){
+    if(x?.kind===kind)return x;
+    if(x&&typeof x==='object')for(const child of Object.values(x)){const result=find(child,kind);if(result)return result;}
+  }
+  for(const mutate of [
+    x=>{find(x,'return').value={kind:'int',value:'1'};},
+    x=>{find(x,'ordinaryLoop').body={kind:'int',value:'1'};},
+    x=>{find(x,'set').value={kind:'bool',value:true};}
+  ]){
+    const copy=JSON.parse(JSON.stringify(ir));mutate(copy);assert.throws(()=>compileProgramIRV2(copy));
+  }
+});

@@ -36,9 +36,10 @@ The CLI reuses bounded UTF-8 decoding, no-final-symlink source opening, and no-c
 
 The `--core-linked` CLI also accepts one leading module import for each of
 `atto.core/cmp`, `atto.core/arena_plan`, `atto.core/capacity_plan`,
-`atto.core/html_text_width_v1`, and `atto.core/u32_endian`. Use the unit name as
-the local binding. The `.atto` suffix and `core/<unit>` or `core.<unit>` aliases
-resolve the same source. These five units use the checked-in common-source lock
+`atto.core/html_text_width_v1`, `atto.core/u32_endian`, `atto.core/size_math`,
+and `atto.core/aligned`. Use the unit name as the local binding. The `.atto`
+suffix and `core/<unit>` or `core.<unit>` aliases resolve the same source.
+These seven units use the checked-in common-source lock
 at `bfb40d8f4447bff8c635a0e767f08365ca557e4e` and are SHA-256 checked by the
 CLI before compilation. An explicit `--core-source` override is rejected for
 these bundled modules. The numeric compatibility unit still requires explicit
@@ -51,22 +52,26 @@ pub fnc main(): int {
 }
 ```
 
-The vendored flat files (`arena_plan`, `capacity_plan`, `u32_endian`) are
+The vendored flat files (`arena_plan`, `capacity_plan`, `u32_endian`, `size_math`) are
 placed in a module envelope during linking. Their source bytes and bodies are
-identical to the common pin. The existing module-form comparison and HTML
+identical to the common pin. The module-form comparison, alignment and HTML
 width sources need no envelope. All use the same static source parser,
 checked IR, module visibility validation, and emitted ESM as the numeric
 compatibility path. The linker currently admits one dependency-free unit.
 
 The guest tests invoke actual linked guest functions on Node across bounded
-and signed-i64 boundary vectors. The four unmodified common-source guest
+and signed-i64 boundary vectors. The six unmodified common-source guest
 fixtures are pinned by SHA-256 and run through the CLI using the shared
 fixture contract of appending the guest to its source unit. They exercise
 canonical `for (let int i = start; condition; set i <- update) do ... done`
 syntax with lexical scalar integer binders and immutable boolean locals.
 The existing ordinary-loop IR preserves scope, nearest-loop exits and cleanup
 ordering, and rejects unsupported update targets and non-scalar loop state.
-`arena_plan` and `capacity_plan` provide scalar allocation-policy calculations. The local
+`arena_plan`, `capacity_plan`, `size_math` and `aligned` provide scalar
+allocation-policy calculations. `size_math` exercises checked bool-returning
+loops within a core module. `aligned` uses the canonical named
+`Integer.div_trunc` operation, implemented through the checked signed-i64
+quotient IR. The local
 heap-backed `Vec<T>` and the arena accounting compatibility sources keep their
 existing interfaces. HTML width and the byte-lane operations are numeric
 primitives for future hosted adapters. Any physical allocation or I/O requires

@@ -280,6 +280,18 @@
       "output": "stdlib/core/u32_endian.atto",
       "source_sha256": "68c318400ae3d94689ae81d0fd6bf0e29f54990def2ddd859732a2fd9825090c",
       "output_sha256": "68c318400ae3d94689ae81d0fd6bf0e29f54990def2ddd859732a2fd9825090c"
+    },
+    {
+      "source": "stdlib/core/size_math.atto",
+      "output": "stdlib/core/size_math.atto",
+      "source_sha256": "d180c7c46fa169a2954f49654730fcbfb62044a594e543e4ec33052391e606e5",
+      "output_sha256": "d180c7c46fa169a2954f49654730fcbfb62044a594e543e4ec33052391e606e5"
+    },
+    {
+      "source": "stdlib/core/aligned.atto",
+      "output": "stdlib/core/aligned.atto",
+      "source_sha256": "9b3dad9a2901079e897d0c875524baa99c42d50e6c4a2565eccdbe7e3bd4e67b",
+      "output_sha256": "9b3dad9a2901079e897d0c875524baa99c42d50e6c4a2565eccdbe7e3bd4e67b"
     }
   ]
 }

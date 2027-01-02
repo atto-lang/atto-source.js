@@ -3330,8 +3330,8 @@ class Parser {
     // Named integer operations retain their semantics; raw % remains reserved.
     // The binary ops below are internal IR names, never source syntax.
     if(qualifier==='Integer'){
-      const ops={rem:'%',mod:'mod',bit_xor:'^'};
-      if(!Object.hasOwn(ops,symbol))fail('Integer.'+symbol+' is unsupported; use Integer.rem, Integer.mod or Integer.bit_xor',token);
+      const ops={div_trunc:'/',rem:'%',mod:'mod',bit_xor:'^'};
+      if(!Object.hasOwn(ops,symbol))fail('Integer.'+symbol+' is unsupported; use Integer.div_trunc, Integer.rem, Integer.mod or Integer.bit_xor',token);
       if(args.length!==2)fail('Integer.'+symbol+' requires two arguments',token);
       if(args.some(a=>a.name!==null))fail('Integer.'+symbol+' takes positional arguments',token);
       return {kind:'binary',op:ops[symbol],left:args[0].expr,right:args[1].expr};
@@ -4207,7 +4207,8 @@ function resolveProgram(parsed, indexLocals) {
   let nodeCount=0,nextCaptureSlot=0;
   function resolvedType(expr,owner) {
     switch(expr.kind){
-      case 'ordinaryLoop':case 'closedNamedStage':case 'closedRecur':case 'int':case 'neg':case 'binary':case 'capture':case 'match':return 'int';
+      case 'ordinaryLoop':return owner.returnType??'int';
+      case 'closedNamedStage':case 'closedRecur':case 'int':case 'neg':case 'binary':case 'capture':case 'match':return 'int';
       case 'float':case 'floatNeg':case 'floatBin':case 'floatCapture':return 'float';
       case 'trap':return expr.operandType==='bool'||expr.operandType==='trapBoolResult'?'trapBoolResult':(expr.operandType==='trapOptionResult'||expr.operandType==='option<int>'&&expr.mode!=='normalize')?'trapOptionResult':'trapResult';
       case 'errorCapture':return 'error';
@@ -4397,8 +4398,8 @@ function resolveProgram(parsed, indexLocals) {
         return {kind:'closedNamedStage',input,body};
       }
       case 'ordinaryLoop':{
-        if(owner.kind!=='fnc'||owner.module!==null||owner.ownerKind==='method'||owner.inlineTask||(owner.returnType??'int')!=='int')
-          fail('E_ORDINARY_LOOP_PROFILE: root int fnc required');
+        if(owner.kind!=='fnc'||owner.ownerKind==='method'||owner.inlineTask||!['int','bool'].includes(owner.returnType??'int'))
+          fail('E_ORDINARY_LOOP_PROFILE: scalar int or bool fnc required');
         const written=new Set();
         const find=(steps,outer=new Set())=>{const local=new Set(outer);for(const st of steps){if(st.kind==='set'&&!local.has(st.name))written.add(st.name);else if(['bind','boolBind','mutableBind'].includes(st.kind))local.add(st.name);else if(st.kind==='branch'){find(st.yes,local);find(st.no,local);}else if(st.kind==='loop')find(st.steps,local);}};
         find(expr.steps);

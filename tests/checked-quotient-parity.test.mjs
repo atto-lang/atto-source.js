@@ -39,3 +39,17 @@ test('division does not admit noninteger operands',()=>{
   assert.throws(()=>compileProgramV2(scalar('true / 1')));
   assert.throws(()=>compileProgramV2(scalar('1 / false')));
 });
+
+test('explicit Integer.div_trunc has checked signed quotient semantics',async()=>{
+  for(const compile of [compileAttoScalarV1,compileProgramV2]){
+    for(const [expr,expected] of [
+      ['Integer.div_trunc(-7,3)',-2n],['Integer.div_trunc(7,-3)',-2n],
+      ['Integer.div_trunc(-7,-3)',2n],['Integer.div_trunc(5,2)',2n],
+      ['Integer.div_trunc(-9223372036854775808,1)',-9223372036854775808n]
+    ])assert.equal(await run(scalar(expr),compile),expected,expr);
+  }
+  await assert.rejects(run(scalar('Integer.div_trunc(7,0)'),compileProgramV2),/ORES_I64_DIVISION_BY_ZERO/);
+  await assert.rejects(run(scalar('Integer.div_trunc(-9223372036854775808,-1)'),compileProgramV2),/ORES_I64_OVERFLOW/);
+  for(const expression of ['Integer.div_trunc(true,1)','Integer.div_trunc(1,false)','Integer.div_trunc(1)','Integer.div_trunc(a:1,b:2)'])
+    assert.throws(()=>compileProgramV2(scalar(expression)),expression);
+});
