@@ -23,6 +23,80 @@ test('compiled signal, views, computed and effect propagate on each invocation',
   assert.deepEqual(await run(source.replace('count.update(|n| -> n + 1);','')), [40n,40n]);
 });
 
+const helpers = `pure fnc twice(int n): int { return n * 2; }
+pure fnc compose(int n) -> int { return twice(n + 1) - 2; }
+`;
+const withHelpers = helpers + source.replace('reader.get() * 2', 'compose(reader.get())');
+
+test('closed integer helpers preserve demand, cutoff and checked intermediate operations', async () => {
+  assert.deepEqual(await run(withHelpers), [42n, 42n]);
+  assert.deepEqual(await run(withHelpers.replace('compose(reader.get())', 'twice(compose(reader.get()))')), [84n, 84n]);
+  const equal = withHelpers.replace('count.update(|n| -> n + 1);', 'result.set(9); writer.set(20);');
+  assert.deepEqual(await run(equal), [9n, 9n]);
+  // The final mathematical result fits, but twice(n + 1) overflows before subtraction.
+  await assert.rejects(run(withHelpers.replace('writer.set(20);', 'writer.set(4611686018427387903);')),
+    {name:'RangeError', message:'E_REACTIVE_OVERFLOW'});
+  assert.doesNotMatch(compile(withHelpers), /twice|compose/);
+  for (const entry of [compileUntrusted, compileToIR]) assert.throws(() => entry(withHelpers), CompileError);
+});
+
+test('both conditional arms are checked but only the active helper executes', async () => {
+  const guest = helpers + `pub fnc main(): int {
+    const active = Signal<bool>(true);
+    const input = Signal<int>(21);
+    const selected = Computed<int>(|| -> {
+      if active.get() then return compose(input.get()); fi
+      return twice(9223372036854775807);
+    });
+    return selected.get();
+  }`;
+  assert.deepEqual(await run(guest), [42n, 42n]);
+  await assert.rejects(run(guest.replace('(true)', '(false)')), /E_REACTIVE_OVERFLOW/);
+  assert.throws(() => compile(guest.replace('twice(922', 'unknown(922')), /earlier pure integer helper/);
+});
+
+test('a pure annotation grants no access to effects, captures or recursive calls', () => {
+  for (const body of [
+    'count.get()', 'writer.set(n)', 'send(n)', 'spawn(n)', 'clock()', 'random()',
+    'foreign(n)', 'twice(n)', 'compose(n)', 'n; writer.set(n)', 'await n', 'true',
+  ]) {
+    assert.throws(() => compile(withHelpers.replace('n * 2', body)), CompileError, body);
+  }
+  for (const [from, to] of [
+    ['pure fnc twice', 'fnc twice'], ['fnc compose', 'fnc twice'], ['fnc twice', 'fnc eq'],
+    ['int n', 'bool n'], ['-> int', '-> bool'], ['twice(n + 1)', 'twice(n, n)'],
+    ['compose(reader.get())', 'compose(writer.get())'], ['compose(reader.get())', 'compose(true)'],
+    ['const reader', 'const twice'], ['writer.set(20)', 'writer.set(twice(20))'],
+    ['|n| -> n + 1', '|n| -> twice(n)'], ['return result.get()', 'return twice(result.get())'],
+  ]) {
+    const bad = withHelpers.replace(from, to);
+    assert.notEqual(bad, withHelpers);
+    assert.throws(() => compile(bad), CompileError, to);
+  }
+});
+
+test('bound transitive work, including repeated calls to the same helper', async () => {
+  function chain(depth, fanout) {
+    let declarations = 'pure fnc h0(int x): int { return x; }\n';
+    for (let i = 1; i <= depth; i++) {
+      const call = 'h' + (i - 1) + '(x)';
+      declarations += 'pure fnc h' + i + '(int x): int { return ' + call +
+        (fanout ? ' + ' + call : '') + '; }\n';
+    }
+    return declarations + source.replace('reader.get() * 2', 'h' + depth + '(reader.get())');
+  }
+  assert.deepEqual(await run(chain(15, false)), [21n, 21n]);
+  assert.throws(() => compile(chain(16, false)), /pure helper count limit/);
+  assert.deepEqual(await run(chain(8, true)), [5376n, 5376n]);
+  assert.throws(() => compile(chain(9, true)), /computed work limit/);
+  const twice = chain(8, true).replace('h8(reader.get())', 'h8(reader.get()) + h8(reader.get())');
+  assert.throws(() => compile(twice), /computed work limit/);
+  // This call costs 1,533 units. Each additional "+ 0" costs two.
+  const padded = n => chain(8, true).replace('h8(reader.get())', 'h8(reader.get())' + ' + 0'.repeat(n));
+  assert.deepEqual(await run(padded(257)), [5376n, 5376n]);
+  assert.throws(() => compile(padded(258)), /computed work limit/);
+});
+
 test('signal code cannot enter the untrusted or scalar IR path', () => {
   for (const entry of [compileUntrusted, compileToIR]) assert.throws(() => entry(source));
   const plain = 'pub fnc main():int { return 4; }';
