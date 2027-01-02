@@ -262,18 +262,38 @@ class Compiler {
     this.expectType(from, typeOf(e), 'bool');
     return e;
   }
+  // A `do if` on one line, which opens its body with `then`.
+  prefixed() {
+    return this.is('do') && this.nextIs(1, 'if') && this.token.line === this.tokens[this.at + 1].line;
+  }
+  // Opens the body of an `if`. True for `do`, false for the older `then`.
+  opener(prefixed) {
+    if (prefixed) this.need('then');
+    else if (this.eat('do')) return true;
+    else if (!this.eat('then')) this.fail('SYNTAX', 'expected do or then');
+    return false;
+  }
+  // The optional `do` of `else do`, which belongs to `if ... do` only.
+  elseDo(marked) {
+    if (!this.is('do') || this.prefixed()) return;
+    if (!marked) this.fail('SYNTAX', 'else do needs if ... do');
+    if (this.token.line !== this.tokens[this.at - 1].line) this.fail('SYNTAX', 'do after else belongs on the same line');
+    this.at++;
+  }
   block() {
     this.enter();
     let e;
     if (this.eat('return') || this.eat('^')) { e = this.expr(); this.need(';'); }
-    else if (this.eat('if')) {
-      const c = this.condition();
-      this.need('then');
+    else if (this.is('if') || this.prefixed()) {
+      const prefixed = this.eat('do');
+      this.at++;
+      const c = this.condition(), marked = this.opener(prefixed);
       let saved = this.assume(c, true);
       const a = this.block();
       this.restore(saved);
       const hasElse = this.eat('else');
-      if (!hasElse) this.need('fi');
+      if (hasElse) this.elseDo(marked);
+      else this.need('fi');
       saved = this.assume(c, false);
       const from = this.at, b = this.block();
       this.restore(saved);
@@ -757,10 +777,10 @@ class Compiler {
     const leaves = () => this.is('break') || this.is('continue');
     if (leaves()) return this.exit(true);
     if (this.is('if') || this.is('do') && this.nextIs(1, 'if')) {
-      this.eat('do');
+      const prefixed = this.eat('do');
       this.at++;
       const from = this.at, c = this.condition(), close = this.eat('{') ? '}' : 'fi';
-      if (close === 'fi') this.need('then');
+      if (close === 'fi') this.opener(prefixed);
       if (!leaves()) this.fail('UNSUPPORTED', 'a statement if can only break or continue in this profile');
       const exit = this.exit(this.decide(from, c) !== 0n);
       this.need(close);
