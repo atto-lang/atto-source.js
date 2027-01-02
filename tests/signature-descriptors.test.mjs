@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {compileProgramV2 as compile,compileToProgramIRV2} from '../src/program-v2.mjs';
 import {validateProgramIRV2} from '../src/program-ir-v2.mjs';
 
-const base='fnc sub(int a,int b):int{return a-b;} fnc positive(int x):bool{return x>0;} fnc trap_target():int{return 1/0;} ';
+const base='fnc sub(int a,int b):int{return a-b;} fnc positive(int x):bool{return x>0;} fnc trap_target():int{return Integer.div_trunc(1, 0);} ';
 const source=body=>base+'pub fnc describe():string{'+body+'}';
 async function check(program,expected){
   const esm=compile(program);
@@ -26,7 +26,7 @@ test('reject invalid metadata, unresolved targets and intrinsic references',()=>
   for(const b of ['return sub::signature;','return sub::signature();','return sub::signature !;',
      'return sub ::signature!;','return sub:: signature!;','return sub::signature ::call!;',
      'return sub::signature 1;','return sub::signature::ref;','return missing::signature!;',
-     'const f=sub::partial true,$;return f::signature!;','const x=1/0;return sub::signature!;',
+     'const f=sub::partial true,$;return f::signature!;','const x=Integer.div_trunc(1, 0);return sub::signature!;',
      'return "arbitrary";'])assert.throws(()=>compile(source(b)),b);
   assert.throws(()=>compile('fnc sub():int{return 1;}'+source('return sub::signature!;')));
 });

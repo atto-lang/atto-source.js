@@ -21,7 +21,7 @@ test('closed state capacity, initialization and independent loop slots',async()=
 });
 test('closed loop i64 bounds and skipped arithmetic',async()=>{
   assert.equal((await guest(loop('true','-9223372036854775808'))).main(),-9223372036854775808n);
-  assert.equal((await guest('loop (val a:int=42) { if true { break a; } recur(a/0); }')).main(),42n);
+  assert.equal((await guest('loop (val a:int=42) { if true { break a; } recur(Integer.div_trunc(a, 0)); }')).main(),42n);
   for(const body of [loop('false','9223372036854775807'),loop('true','9223372036854775807+1')]){
     const g=await guest(body);assert.throws(()=>g.main(),/ORES_I64_OVERFLOW/);
   }

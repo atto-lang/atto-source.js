@@ -11,7 +11,7 @@ test('terminal else recur has identical checked IR and emitted guest',async()=>{
  assert.equal((await import('data:text/javascript,'+encodeURIComponent(esm))).main(),42n);
 });
 test('earlier guard wins before terminal else and avoids untaken arithmetic',async()=>{
- const src=wrap('loop (val i=0) { if true { break 42; } if i/0 eq 0 { break 1; } else { recur(i/0); } }');
+ const src=wrap('loop (val i=0) { if true { break 42; } if Integer.div_trunc(i, 0) eq 0 { break 1; } else { recur(Integer.div_trunc(i, 0)); } }');
  assert.equal((await import('data:text/javascript,'+encodeURIComponent(compileProgramV2(src)))).main(),42n);
 });
 test('reject missing, non-tail and mismatched terminal else backedges',()=>{

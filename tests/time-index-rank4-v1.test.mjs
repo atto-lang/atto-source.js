@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {compileProgramV2,compileToProgramIRV2,compileProgramIRV2} from '../src/program-v2.mjs';
 const parts=['kernels.atto','main-suffix.atto'].map(p=>readFileSync(new URL('./fixtures/time-index-rank4-v1/'+p,import.meta.url)));
-const pins=['ac647b29a84f60d2214ee0a51124b74013bb5f96','771d38c64ac3d959065bcb5b353d516371c51940'];
+const pins=['7768d5abc080dbe0ba563c7ef5deac3e249b8113','771d38c64ac3d959065bcb5b353d516371c51940'];
 test('actual bounded temporal rank portable guest and exhaustive active-prefix differential',async()=>{
  for(let i=0;i<2;i++)assert.equal(createHash('sha1').update('blob '+parts[i].length+'\0').update(parts[i]).digest('hex'),pins[i]);
  const src=Buffer.concat(parts).toString('utf8'),code=compileProgramIRV2(compileToProgramIRV2(src));assert.equal(code,compileProgramV2(src));

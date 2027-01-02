@@ -4,8 +4,8 @@ import {compileAttoScalarV1,compileProgramV2,compileToProgramIRV2,compileProgram
 import {cases,points,errorOrder} from './checked-add-order-oracle.mjs';
 const source=`pub fnc sum_left(int a,int b,int c): int { return (a+b)+c; }
 pub fnc sum_right(int a,int b,int c): int { return a+(b+c); }
-pub fnc error_left(int a,int b,int c): int { return (a+b)+(1/c); }
-pub fnc error_right(int a,int b,int c): int { return (1/c)+(a+b); }
+pub fnc error_left(int a,int b,int c): int { return (a+b)+Integer.div_trunc(1, c); }
+pub fnc error_right(int a,int b,int c): int { return Integer.div_trunc(1, c)+(a+b); }
 `;
 function assertOutcome(fn,args,expected,label){
   if(expected[0]==='value')assert.equal(fn(...args),expected[1],label);

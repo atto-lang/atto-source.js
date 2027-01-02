@@ -80,16 +80,33 @@ test('stored named context slots map by schema while evaluating in source order'
 test('named context failure precedes ordinary argument and preserves lexical order',async()=>{
   const prefix='let zero = 0; let maximum = 9223372036854775807; let one = 1; ';
   const cases=[
-    ['return Scale::(offset=maximum + one,factor=1 / zero).apply(7);','integer_overflow'],
-    ['return Scale::(factor=1 / zero,offset=maximum + one).apply(7);','division_by_zero'],
-    ['const x = Scale::(offset=maximum + one,factor=1 / zero); return x.apply(7);','integer_overflow'],
-    ['const x = Scale::(factor=1 / zero,offset=maximum + one); return x.apply(7);','division_by_zero'],
-    ['return Scale::(offset=maximum + one,factor=5).apply(1 / zero);','integer_overflow']
+    ['return Scale::(offset=maximum + one,factor=Integer.div_trunc(1, zero)).apply(7);','integer_overflow'],
+    ['return Scale::(factor=Integer.div_trunc(1, zero),offset=maximum + one).apply(7);','division_by_zero'],
+    ['const x = Scale::(offset=maximum + one,factor=Integer.div_trunc(1, zero)); return x.apply(7);','integer_overflow'],
+    ['const x = Scale::(factor=Integer.div_trunc(1, zero),offset=maximum + one); return x.apply(7);','division_by_zero'],
+    ['return Scale::(offset=maximum + one,factor=5).apply(Integer.div_trunc(1, zero));','integer_overflow']
   ];
   for(const [body,code] of cases){
     const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(multi(prefix+body))));
     assert.throws(()=>mod.main(),error=>error.code===code,body);
   }
+});
+
+test('whole-number division is named in context, arguments, bodies and main',async()=>{
+  const run=async body=>(await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(multi(body))))).main();
+  const plain=await run('return Scale::(offset=3,factor=5).apply(4);');
+  for(const body of [
+    'return Scale::(offset=Integer.div_trunc(7, 2),factor=5).apply(4);',
+    'return Scale::(offset=3,factor=Integer.div_trunc(Integer.div_trunc(21, 2), 2)).apply(Integer.div_trunc(9, 2));',
+    'return Integer.div_trunc(Scale::(offset=3,factor=5).apply(4) * 2, 2);',
+    'let n = Integer.div_trunc(7, 2); return Scale::(offset=n,factor=5).apply(4);'])assert.equal(await run(body),plain,body);
+  for(const [body,error] of [['return Scale::(offset=7 / 2,factor=5).apply(4);',/E_INT_DIVISION/],
+    ['return Scale::(offset=3,factor=5).apply(9 / 2);',/E_INT_DIVISION/],
+    ['return Scale::(offset=Integer.rem(7, 2),factor=5).apply(4);',/E_CONTEXT_PROFILE|scalar operand/],
+    ['return Scale::(offset=(3, 4),factor=5).apply(4);',/scalar operand/],
+    ['return Scale::(offset=Integer.div_trunc((7, 2), 2),factor=5).apply(4);',/scalar operand/],
+    ['return Scale::(offset=Integer.div_trunc(7),factor=5).apply(4);',/requires two arguments/]])
+    assert.throws(()=>compileProgramV2(multi(body)),error,body);
 });
 
 test('scalar profile excludes contextual construction member names',()=>{
@@ -100,7 +117,7 @@ test('scalar profile excludes contextual construction member names',()=>{
 });
 
 test('context and invocation traps preserve source evaluation order',async()=>{
-  const overflow='(9223372036854775807 + 1)', zero='(1 / 0)';
+  const overflow='(9223372036854775807 + 1)', zero='Integer.div_trunc(1, 0)';
   const cases=[
     [multi('return Scale::(offset='+zero+',factor='+overflow+').apply(7);'),'division_by_zero'],
     [multi('return Scale::(offset='+overflow+',factor='+zero+').apply(7);'),'integer_overflow'],

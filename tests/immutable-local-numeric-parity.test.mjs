@@ -5,12 +5,12 @@ import {compileAttoScalarV1,compileProgramV2,compileToProgramIRV2,compileProgram
 
 const fixtures=[
   {
-    "source": "// Candidate guest source: integer truncation and dividend-signed remainder.\n// Target main return 42. Not yet compiler/AOT executed.\npub fnc divide(int lhs, int rhs): int {\n  return lhs / rhs;\n}\npub fnc remainder(int lhs, int rhs): int {\n  return Integer.rem(lhs, rhs);\n}\npub fnc main(): int {\n  val int a = -7;\n  val int b = 3;\n  return divide(a, b) * -21 + (remainder(a, b) + 1);\n}\n",
-    "blob": "d7b61afd0fe074395b092aa4abaa08de4961602e"
+    "source": "// Candidate guest source: integer truncation and dividend-signed remainder.\n// Target main return 42. Not yet compiler/AOT executed.\npub fnc divide(int lhs, int rhs): int {\n  return Integer.div_trunc(lhs, rhs);\n}\npub fnc remainder(int lhs, int rhs): int {\n  return Integer.rem(lhs, rhs);\n}\npub fnc main(): int {\n  val int a = -7;\n  val int b = 3;\n  return divide(a, b) * -21 + (remainder(a, b) + 1);\n}\n",
+    "blob": "9d6acf0390f6f3197ce2387b1fafbc22be376fd1"
   },
   {
-    "source": "// Candidate guest source: MIN / -1 must be checked overflow, never MIN.\npub fnc checked(int divisor): int {\n  val int minimum = -9223372036854775808;\n  return minimum / divisor;\n}\npub fnc main(): int {\n  return checked(-1);\n}\n",
-    "blob": "aff2c8170924a3866c8e4f8ec095560148f8b9b5"
+    "source": "// Candidate guest source: MIN / -1 must be checked overflow, never MIN.\npub fnc checked(int divisor): int {\n  val int minimum = -9223372036854775808;\n  return Integer.div_trunc(minimum, divisor);\n}\npub fnc main(): int {\n  return checked(-1);\n}\n",
+    "blob": "f49ef2b094b2f607c959bda3d08fb94f1b43c0f3"
   }
 ];
 let serial=0;
@@ -32,7 +32,7 @@ test('exact shared quotient and MIN overflow source blobs',async()=>{
 test('immutable typed locals evaluate once and in order',async()=>{
   for(const compile of [compileAttoScalarV1,compileProgramV2]){
     assert.equal(await execute('pub fnc main(): int { val int x = 20; val int y = x + 2; return x + y; }',compile),42n);
-    await assert.rejects(execute('pub fnc main(): int { val int x = 7 / 0; return 42; }',compile),/ORES_I64_DIVISION_BY_ZERO/);
+    await assert.rejects(execute('pub fnc main(): int { val int x = Integer.div_trunc(7, 0); return 42; }',compile),/ORES_I64_DIVISION_BY_ZERO/);
   }
 });
 test('locals reject self-reference, shadowing, reassignment, type mismatch and unsupported branch scope',()=>{

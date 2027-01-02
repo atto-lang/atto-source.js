@@ -153,7 +153,9 @@ export function lowerForwarding(tokens, fail, forbidden) {
       if(group.length) error();
       need('int'); const arg=name(); need(')',':','int','{','return');
       while(peek()!==';') {
-        if(!take(arg)&&!take('+')&&!take('-')&&!take('*')&&!take('/')&&!take('(')&&!take(')')) number();
+        // Argument count and placement are checked with the whole program.
+        if(take('Integer')) { need('.','div_trunc','('); continue; }
+        if(!take(arg)&&!take(',')&&!take('+')&&!take('-')&&!take('*')&&!take('/')&&!take('(')&&!take(')')) number();
       }
       need(';','}');
       leaves.set(n,symbol); result.push(...tokens.slice(start,pos));

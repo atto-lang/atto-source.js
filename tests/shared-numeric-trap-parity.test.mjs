@@ -7,8 +7,8 @@ import {compileProgramV2,compileToProgramIRV2,compileProgramIRV2} from '../src/p
 const fixtures=[
   {
     "id": "checked-i64-quotient",
-    "blob": "d7b61afd0fe074395b092aa4abaa08de4961602e",
-    "source": "// Candidate guest source: integer truncation and dividend-signed remainder.\n// Target main return 42. Not yet compiler/AOT executed.\npub fnc divide(int lhs, int rhs): int {\n  return lhs / rhs;\n}\npub fnc remainder(int lhs, int rhs): int {\n  return Integer.rem(lhs, rhs);\n}\npub fnc main(): int {\n  val int a = -7;\n  val int b = 3;\n  return divide(a, b) * -21 + (remainder(a, b) + 1);\n}\n",
+    "blob": "9d6acf0390f6f3197ce2387b1fafbc22be376fd1",
+    "source": "// Candidate guest source: integer truncation and dividend-signed remainder.\n// Target main return 42. Not yet compiler/AOT executed.\npub fnc divide(int lhs, int rhs): int {\n  return Integer.div_trunc(lhs, rhs);\n}\npub fnc remainder(int lhs, int rhs): int {\n  return Integer.rem(lhs, rhs);\n}\npub fnc main(): int {\n  val int a = -7;\n  val int b = 3;\n  return divide(a, b) * -21 + (remainder(a, b) + 1);\n}\n",
     "expected": {
       "kind": "value",
       "value": "42"
@@ -16,8 +16,8 @@ const fixtures=[
   },
   {
     "id": "reject-i64-zero-divisor",
-    "blob": "6736c0fb356074a753406efe8277aaed724892a3",
-    "source": "// Candidate guest source: must fail with division_by_zero (not host exception).\n// Backend may issue a statically proved diagnostic or a typed guest runtime fault.\npub fnc checked(int divisor): int {\n  return 7 / divisor;\n}\npub fnc main(): int {\n  return checked(0);\n}\n",
+    "blob": "f34fe86899d1062ad36cb2483c746f478b13987f",
+    "source": "// Candidate guest source: must fail with division_by_zero (not host exception).\n// Backend may issue a statically proved diagnostic or a typed guest runtime fault.\npub fnc checked(int divisor): int {\n  return Integer.div_trunc(7, divisor);\n}\npub fnc main(): int {\n  return checked(0);\n}\n",
     "expected": {
       "kind": "error",
       "code": "division_by_zero"
@@ -25,8 +25,8 @@ const fixtures=[
   },
   {
     "id": "reject-i64-min-overflow",
-    "blob": "aff2c8170924a3866c8e4f8ec095560148f8b9b5",
-    "source": "// Candidate guest source: MIN / -1 must be checked overflow, never MIN.\npub fnc checked(int divisor): int {\n  val int minimum = -9223372036854775808;\n  return minimum / divisor;\n}\npub fnc main(): int {\n  return checked(-1);\n}\n",
+    "blob": "f49ef2b094b2f607c959bda3d08fb94f1b43c0f3",
+    "source": "// Candidate guest source: MIN / -1 must be checked overflow, never MIN.\npub fnc checked(int divisor): int {\n  val int minimum = -9223372036854775808;\n  return Integer.div_trunc(minimum, divisor);\n}\npub fnc main(): int {\n  return checked(-1);\n}\n",
     "expected": {
       "kind": "error",
       "code": "integer_overflow"
@@ -43,8 +43,8 @@ const fixtures=[
   },
   {
     "id": "trap-division-by-zero",
-    "blob": "5eee4119bb0849be397ce0bc38eac66cb8e7b020",
-    "source": "// Guest candidate: ordinary DivisionByZeroError must become Result.Err.\n// Expects main() = 42. Not executed on any compiler.\npub fnc checked(int divisor): int {\n  return 7 / divisor;\n}\npub fnc main(): int {\n  val result = trap checked(0);\n  return result.is_err() ? 42 : 1;\n}\n",
+    "blob": "a25a3c45b01bbe9dfdb33e454fc9cff40493541b",
+    "source": "// Guest candidate: ordinary DivisionByZeroError must become Result.Err.\n// Expects main() = 42. Not executed on any compiler.\npub fnc checked(int divisor): int {\n  return Integer.div_trunc(7, divisor);\n}\npub fnc main(): int {\n  val result = trap checked(0);\n  return result.is_err() ? 42 : 1;\n}\n",
     "expected": {
       "kind": "value",
       "value": "42"
@@ -124,7 +124,7 @@ for(const f of fixtures)test('shared numeric guest: '+f.id,async()=>{
   }
 });
 test('trap and trap! preserve normal values, existing Err, and nested Result without double wrapping',async()=>{
-  const prefix='fnc checked(int d):int{return 7/d;} pub fnc main():int{';
+  const prefix='fnc checked(int d):int{return Integer.div_trunc(7, d);} pub fnc main():int{';
   for(const [body,expected] of [
     ['val x = trap! Ok(42); return x.unwrap();',42n],
     ['val x = trap Err(7); return x.is_err() ? 42 : 0;',42n],
@@ -136,7 +136,7 @@ test('trap and trap! preserve normal values, existing Err, and nested Result wit
 test('ordinary trap captures checked unwrap but not explicit panic or invalid host argument',async()=>{
   for(const [source,cause] of [
     ['fnc bad():int{val r = trap Err(7); return r.unwrap();}',e=>e===7n],
-    ['fnc bad():int{val r = trap (7 / 0); return r.unwrap();}',e=>e.code==='division_by_zero']
+    ['fnc bad():int{val r = trap (Integer.div_trunc(7, 0)); return r.unwrap();}',e=>e.code==='division_by_zero']
   ]){
     const guestProgram=await guest(source+' pub fnc main():int{val r=trap bad();return r.is_err()?42:0;}');
     assert.equal(guestProgram.main(),42n);

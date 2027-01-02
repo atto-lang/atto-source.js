@@ -24,7 +24,7 @@ test('nested conditional receipts preserve lazy typed join and actual guest',asy
     assert.equal(guest.main(),BigInt(a?(inner?x:y):17));cases++;
   }
   assert.equal(cases,16);
-  const lazy='pub fnc main():int{return true ? 42 : 42/0;}';
+  const lazy='pub fnc main():int{return true ? 42 : Integer.div_trunc(42, 0);}';
   const cfg=JSON.parse(indexCfgV1(lazy,'logical')).functions[0];
   assert.ok(cfg.blocks.some(b=>b.ops.some(o=>o.op==='CheckedDivide')));
   assert.ok(!cfg.blocks[0].ops.some(o=>o.op==='CheckedDivide'));
@@ -47,7 +47,7 @@ test('canonical prefix conditional shares checked lazy ternary semantics',async(
   }
   const nested='pub fnc main():int{return if true then (if false then 1 else 42 fi) else 9 fi;}';
   assert.equal((await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(nested)))).main(),42n);
-  const lazy='pub fnc main():int{return if true then 42 else 42/0 fi;}';
+  const lazy='pub fnc main():int{return if true then 42 else Integer.div_trunc(42, 0) fi;}';
   assert.equal((await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(lazy)))).main(),42n);
   for(const src of [
     'fnc main():int{return if true then 42 else 7;}',

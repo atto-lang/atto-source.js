@@ -53,16 +53,22 @@ export function lowerContextualScalar(tokens,fail,reserved,protectedName,maxToke
   const mainStart=end+10,mainEnd=tokens.length-2;
   if(v(mainEnd)!=='}'||tokens.at(-1).kind!=='eof')deny('closed main required');
   const ops=new Set(['+','-','*','/','(',')','==','!=','<','>','<=','>=','&&','||','!','^']);
+  // The one call these expressions admit. Its comma stays inside its parentheses.
+  const DIV_TRUNC=['Integer','.','div_trunc','('];
+  const divTrunc=(list,i)=>DIV_TRUNC.every((w,j)=>list[i+j]?.value===w);
   const plain=(part,locals)=>{
     if(!part.length)deny('empty scalar expression');
-    let depth=0;
-    return part.map(t=>{
-      if(t.value==='(')depth++;
-      if(t.value===')'&&--depth<0)deny('mismatched scalar delimiter',t);
+    const open=[];let head=0; // open: one flag per parenthesis, true for div_trunc's
+    return part.map((t,i)=>{
+      if(divTrunc(part,i))head=DIV_TRUNC.length;
+      if(t.value==='(')open.push(head===1);
+      if(t.value===')'&&open.pop()===undefined)deny('mismatched scalar delimiter',t);
+      if(head){head--;return t;}
+      if(t.value===','&&open.at(-1))return t;
       if(t.kind==='int'||(t.kind==='id'&&['true','false'].includes(t.value))||t.kind==='sym'&&ops.has(t.value))return t;
       if(id(t)&&locals.has(t.value))return ident(locals.get(t.value),t);
       deny('unsupported scalar operand or unresolved name',t);
-    }).map((t,i,a)=>{if(i===a.length-1&&depth!==0)deny('unclosed scalar expression',t);return t;});
+    }).map((t,i,a)=>{if(i===a.length-1&&open.length)deny('unclosed scalar expression',t);return t;});
   };
   const methodNames=new Map(all.map(p=>[p.name.value,p.name.value]));
   const body=plain(tokens.slice(pe+5,end),methodNames);
@@ -106,9 +112,11 @@ export function lowerContextualScalar(tokens,fail,reserved,protectedName,maxToke
     wrappers.set(key,name);return name;
   };
   const expression=(a,b)=>{
-    const result=[];
+    const result=[],open=[];
     for(let i=a;i<b;){
       const t=tokens[i];const alias=aliases.get(v(i));
+      if(divTrunc(tokens,i)){open.push(true);result.push(...tokens.slice(i,i+DIV_TRUNC.length));i+=DIV_TRUNC.length;continue;}
+      if(t.value===','&&open.at(-1)){result.push(t);i++;continue;}
       if(v(i)===owner||alias){
         let dot=i+1,args,target=fn;
         if(alias)args=alias.map(s=>[ident(s,t)]);
@@ -120,6 +128,7 @@ export function lowerContextualScalar(tokens,fail,reserved,protectedName,maxToke
         result.push(ident(target,t),sym('(',t),...emitArgs([...args,...ordinaryArgs.map(p=>plain(p,locals))],t),sym(')',t));
         i=close+1;
       }else{
+        if(t.value==='(')open.push(false);else if(t.value===')')open.pop();
         if(id(t)&&locals.has(t.value))result.push(ident(locals.get(t.value),t));
         else if(t.kind==='int'||id(t)&&['true','false'].includes(t.value)||t.kind==='sym'&&ops.has(t.value))result.push(t);
         else deny('unsupported contextual main expression',t);

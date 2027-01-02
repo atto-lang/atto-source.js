@@ -6,7 +6,7 @@ import {transpile_to_worker,TranspileError} from '../src/transpile-worker.mjs';
 
 // Canonical AttoLang bang suffixes require ASCII whitespace; this verifies
 // lexical parity without claiming unsupported effects acquire lowering.
-const program=sep=>'pub fnc main():int{val x=trap!'+sep+'(7/0);return x.is_err()?42:0;}';
+const program=sep=>'pub fnc main():int{val x=trap!'+sep+'Integer.div_trunc(7, 0);return x.is_err()?42:0;}';
 const worker=sep=>'pub fnc main():int{return match trap!'+sep+
   'int.parse("42") over on Ok(value) -> value, on Err() -> 0 end;}';
 const emitted=async source=>{

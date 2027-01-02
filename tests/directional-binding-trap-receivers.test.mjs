@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {compileProgramV2,compileToProgramIRV2} from '../src/program-v2.mjs';
-const header='fnc increment(int n):int{return n+1;} fnc divide(int a,int b):int{return a/b;} ';
+const header='fnc increment(int n):int{return n+1;} fnc divide(int a,int b):int{return Integer.div_trunc(a, b);} ';
 const program=body=>header+'pub fnc main():int{'+body+'}';
 const load=async body=>import('data:text/javascript,'+encodeURIComponent(compileProgramV2(program(body))));
 test('directional scalar declaration sinks match ordinary binding IR and execute',async()=>{
@@ -16,7 +16,7 @@ test('directional scalar declaration sinks match ordinary binding IR and execute
 test('trapped call protects callable failure but not upstream failure',async()=>{
   assert.equal((await load('42 |> trap! divide(0) >> val r;return r.is_err() ? 42 : 0;')).main(),42n);
   assert.equal((await load('val r << 42 |> trap! divide(2);return r.unwrap();')).main(),21n);
-  const upstream=await load('(1/0) |> trap! divide(2) >> val r;return r.is_err() ? 42 : 0;');
+  const upstream=await load('Integer.div_trunc(1, 0) |> trap! divide(2) >> val r;return r.is_err() ? 42 : 0;');
   assert.throws(()=>upstream.main(),/DIVISION_BY_ZERO/);
 });
 test('directional binding and trap reject ambiguous or unsupported forms',()=>{

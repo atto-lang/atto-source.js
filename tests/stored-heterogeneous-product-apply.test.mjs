@@ -33,6 +33,6 @@ test('effectful bool initializer is eager and not duplicated by repeated applica
  const ir=compileToProgramIRV2(body),target=ir.functions.findIndex(f=>f.name==='gate');
  const count=x=>!x||typeof x!=='object'?0:Number(x.kind==='call'&&x.target===target)+Object.values(x).reduce((n,v)=>n+count(v),0);
  assert.equal(count(ir.functions.find(f=>f.name==='main')),1);
- const fault='fnc gate():bool{return (1/0)==1;} '+src('const t=Tuple.of(4,gate(),2);return 0;');
+ const fault='fnc gate():bool{return Integer.div_trunc(1, 0)==1;} '+src('const t=Tuple.of(4,gate(),2);return 0;');
  await assert.rejects(()=>execute(fault),/ORES_I64_DIVISION_BY_ZERO/);
 });

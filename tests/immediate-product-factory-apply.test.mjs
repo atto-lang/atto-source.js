@@ -15,7 +15,7 @@ test('immediate factory Tuple/Record apply uses checked static invocation',async
  for(const factory of ['Tuple','Record'])assert.equal(await execute('fnc z():int{return 42;} pub fnc main():int{return z.apply('+factory+'.of());}'),42n);
 });
 test('immediate factory field faults follow source order',async()=>{
- const prelude='fnc a():int{return 1/0;} fnc b():int{return 9223372036854775807+1;} ';
+ const prelude='fnc a():int{return Integer.div_trunc(1, 0);} fnc b():int{return 9223372036854775807+1;} ';
  await assert.rejects(()=>execute(prelude+src('f.apply(Record.of(y:=a(),x:=b()))')),/ORES_I64_DIVISION_BY_ZERO/);
 });
 test('factory apply refuses wrong slots, extra operand and lexical factory shadowing',()=>{

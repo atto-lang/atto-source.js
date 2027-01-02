@@ -32,7 +32,7 @@ test('guard lists: all eight triples agree between both spellings and explicit c
 
 test('guard lists skip a real trapping RHS after first false; positive control reaches trap', async () => {
   const m = await guest(`
-    fnc checked(int divisor): bool { return 42 / divisor eq 42; }
+    fnc checked(int divisor): bool { return Integer.div_trunc(42, divisor) eq 42; }
     pub fnc brace(bool a, bool b, int divisor): int {
       guard a, b, checked(divisor) { return 1; }
       return 42;

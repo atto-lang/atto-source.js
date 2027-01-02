@@ -5,7 +5,7 @@ const opts={stdout:true}, MIN=-(1n<<63n), MAX=(1n<<63n)-1n;
 const edges=[MIN,MIN+1n,-3037000500n,-3037000499n,-2n,-1n,0n,1n,2n,3037000499n,3037000500n,MAX-1n,MAX];
 const source=`
 fnc calculate(int a,int b,int d):int{
- try{stdio.out.write("P");return (a*b)/d;}
+ try{stdio.out.write("P");return Integer.div_trunc(a*b, d);}
  catch(err){if err is type ArithmeticOverflowError{stdio.out.write("C");return 73;}else{throw err;}}
  finally{stdio.out.write("I");}
 }

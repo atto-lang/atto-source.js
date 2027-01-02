@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {compileProgramV2,compileToProgramIRV2,compileProgramIRV2} from '../src/program-v2.mjs';
 const dir=new URL('./fixtures/time-index-segment-range-v1/',import.meta.url);
 const parts=['kernels.atto','main-suffix.atto'].map(p=>readFileSync(new URL(p,dir)));
-const pins=["bc335807a9f8101c10a7f1f283eac12c0dbfc52a","935dda4ea7ecc601a834d95d1e1ba45222416a28"];
+const pins=["2cf9bd77751bd902a2b4fdc4f6358780e78d452b","935dda4ea7ecc601a834d95d1e1ba45222416a28"];
 test('compiled canonical 60-case segment range and independent differential',async()=>{
  for(let i=0;i<2;i++)assert.equal(createHash('sha1').update('blob '+parts[i].length+'\0').update(parts[i]).digest('hex'),pins[i]);
  const src=Buffer.concat(parts).toString('utf8'),code=compileProgramIRV2(compileToProgramIRV2(src));

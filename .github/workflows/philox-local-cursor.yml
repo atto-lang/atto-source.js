@@ -26,8 +26,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/fixtures/philox-local-cursor.atto)" = 5c835283e10273bd4dcd2161cd00fd188d50f594
-          test "$(git hash-object tests/fixtures/philox-local-cursor-unrolled.atto)" = a9cfdce39ba64b558943fe2656183845ca96815f
+          test "$(git hash-object tests/fixtures/philox-local-cursor.atto)" = 2b3b68036ff93f85cdb72b19ac5c5a4787671c32
+          test "$(git hash-object tests/fixtures/philox-local-cursor-unrolled.atto)" = bba830f22456c98cd23fbaa964264ef4e8d0ee6c
           node --test tests/philox-local-cursor.test.mjs | tee "$RUNNER_TEMP/receipt"
           grep -Fx '# PHILOX_EXPLICIT_CURSOR_GUEST_PASS words=23 sequences=3' "$RUNNER_TEMP/receipt"
           grep -Fx '# PHILOX_CLOSED_LOOP_HELPER_REJECTED' "$RUNNER_TEMP/receipt"

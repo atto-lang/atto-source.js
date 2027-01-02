@@ -6,8 +6,8 @@ const source=`pub fnc factored(int a,int b,int c): int { return a*(b+c); }
 pub fnc expanded(int a,int b,int c): int { return a*b+a*c; }
 pub fnc unused_sum(int a,int b,int c): int { val int x=b+c; return a; }
 pub fnc unused_product(int a,int b,int c): int { val int x=a*b; return c; }
-pub fnc left_error(int a,int b,int c): int { return (a*b)+(1/c); }
-pub fnc right_error(int a,int b,int c): int { return (1/c)+(a*b); }
+pub fnc left_error(int a,int b,int c): int { return (a*b)+Integer.div_trunc(1, c); }
+pub fnc right_error(int a,int b,int c): int { return Integer.div_trunc(1, c)+(a*b); }
 `;
 const fit=x=>x>=lo&&x<=hi;
 const checked=x=>fit(x)?['ok',x]:['OVERFLOW'];

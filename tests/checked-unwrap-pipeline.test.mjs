@@ -93,7 +93,7 @@ test('explicit throws rows validate transitively and trap only its own operand',
  assert.equal((await load(source)).main(),42n);
  assert.throws(()=>compileProgramV2(source.replace('choose(Option<int> x):int throws(Error)','choose(Option<int> x):int throws()')),/E_EFFECT/);
  assert.throws(()=>compileProgramV2('fnc raw(Option<int> x):int{return x.unwrap();} pub fnc main():int throws(){return raw(None);}'),/E_EFFECT/);
- assert.throws(()=>compileProgramV2('pub fnc main():int throws(){return 1/0;}'),/E_EFFECT/);
+ assert.throws(()=>compileProgramV2('pub fnc main():int throws(){return Integer.div_trunc(1, 0);}'),/E_EFFECT/);
  assert.throws(()=>compileProgramV2('pub fnc main():int throws(Unknown){return 42;}'),/error:/);
  const ir=compileToProgramIRV2(source);
  ir.functions[1].throws=[];
