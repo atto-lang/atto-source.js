@@ -1,0 +1,30 @@
+// Guest for stdlib/core/aligned.atto. Append this file to the unit, compile, and call
+// main(): 42 is success, any other value names the failing check.
+
+pub fnc main(): int {
+  // Exactly the powers of two up to 65536.
+  let int valid = 0;
+  for (let int i = -3; i <= 65540; set i <- i + 1) do
+    if aligned.valid_alignment(i) do set valid <- valid + 1; fi
+  done
+  if valid != 17 || aligned.valid_alignment(131072) || !aligned.valid_alignment(65536) do return 2; fi
+  // Against the remainder, for small values.
+  for (let int align = 1; align <= 64; set align <- align * 2) do
+    for (let int at = 0; at <= 200; set at <- at + 1) do
+      val int pad = aligned.padding_for(at, align);
+      if pad < 0 || pad >= align || Integer.rem(at + pad, align) != 0 || aligned.align_up(at, align) != at + pad do return 3; fi
+      val int pages = aligned.pages_for(at, align);
+      if pages * align < at || (pages - 1) * align >= at && at != 0 do return 4; fi
+      val int backing = aligned.backing_bytes(10, align);
+      if backing != 9 + align || aligned.payload_offset(at, backing, 10, align) != pad do return 5; fi
+    done
+  done
+  if aligned.pages_for(0, 4096) != 0 || aligned.pages_for(1, 4096) != 1 || aligned.pages_for(4096, 4096) != 1 || aligned.pages_for(4097, 4096) != 2 || aligned.pages_for(2147483647, 1) != 2147483647 do return 6; fi
+  // Refused values.
+  if aligned.padding_for(-1, 8) != -1 || aligned.padding_for(8, 3) != -1 || aligned.padding_for(2147483648, 8) != -1 || aligned.padding_for(8, 0) != -1 do return 7; fi
+  if aligned.align_up(2147483647, 8) != -1 || aligned.align_up(2147483640, 8) != 2147483640 || aligned.align_up(2147483647, 1) != 2147483647 do return 8; fi
+  if aligned.backing_bytes(-1, 8) != -1 || aligned.backing_bytes(2147483647, 2) != -1 || aligned.backing_bytes(2147483646, 2) != 2147483647 || aligned.backing_bytes(5, 6) != -1 do return 9; fi
+  if aligned.payload_offset(1, 16, 10, 8) != -1 || aligned.payload_offset(1, 17, 10, 8) != 7 || aligned.payload_offset(0, 9, 10, 8) != -1 || aligned.payload_offset(0, -1, 0, 8) != -1 || aligned.payload_offset(-1, 16, 1, 8) != -1 do return 10; fi
+  if aligned.pages_for(-1, 8) != -1 || aligned.pages_for(2147483648, 8) != -1 || aligned.pages_for(1, 12) != -1 do return 11; fi
+  return 42;
+}

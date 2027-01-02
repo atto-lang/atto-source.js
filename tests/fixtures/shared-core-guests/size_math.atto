@@ -1,0 +1,25 @@
+// Guest for stdlib/core/size_math.atto. Append this file to the unit, compile, and call
+// main(): 42 is success, any other value names the failing check.
+
+pub fnc main(): int {
+  for (let int a = -1; a <= 9; set a <- a + 1) do
+    for (let int b = -1; b <= 9; set b <- b + 1) do
+      for (let int limit = -1; limit <= 82; set limit <- limit + 1) do
+        val bool valid = a >= 0 && b >= 0 && limit >= 0;
+        if size_add_fits(a, b, limit) != (valid && a + b <= limit) do return 2; fi
+        if size_mul_fits(a, b, limit) != (valid && a * b <= limit) do return 3; fi
+      done
+    done
+  done
+  val int top = 9223372036854775807;
+  if size_add_fits(top, 1, top) || !size_add_fits(top, 0, top) || !size_add_fits(1, top - 1, top) || size_add_fits(top, top, top) do return 4; fi
+  // 3037000499 is the largest whole number whose square is an int.
+  if !size_mul_fits(3037000499, 3037000499, top) || size_mul_fits(3037000500, 3037000500, top) do return 5; fi
+  if !size_mul_fits(3037000499, 3037000499, 9223372030926249001) || size_mul_fits(3037000499, 3037000499, 9223372030926249000) do return 6; fi
+  if !size_mul_fits(top, 1, top) || !size_mul_fits(1, top, top) || size_mul_fits(2, top, top) || size_mul_fits(top, 2, top) || size_mul_fits(top, top, top) do return 7; fi
+  if !size_mul_fits(0, top, 0) || !size_mul_fits(top, 0, 0) || size_mul_fits(1, 1, 0) do return 8; fi
+  // 7 * 1317624576693539401 is exactly the largest int.
+  if !size_mul_fits(7, 1317624576693539401, top) || size_mul_fits(7, 1317624576693539401, top - 1) || size_mul_fits(7, 1317624576693539402, top) do return 9; fi
+  if clamp_int(5, 1, 9) != 5 || clamp_int(0, 1, 9) != 1 || clamp_int(10, 1, 9) != 9 || clamp_int((-9223372036854775807 - 1), -1, top) != -1 || clamp_int(1, 1, 1) != 1 do return 10; fi
+  return 42;
+}

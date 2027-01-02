@@ -125,3 +125,135 @@ test('canonical explicit mutation inside ordinary loop uses the same checked slo
    assert.throws(()=>compileProgramV2(source(body)),body);
  }
 });
+
+// The shared-library guests use the canonical counted loop spelling. Check
+// nearest-loop control transfer, binder scope and increment behavior directly.
+test('counted nested loops preserve scope, continue, break and return', async () => {
+  const src=`pub fnc main(int n,int m,int skip,int end,int stop): int {
+    let int total=0;
+    let int iterations=0;
+    for (let int i=0; i<n; set i <- i+1) do
+      for (let mut int j=0; j<m; set j <- j+1) do
+        set iterations <- iterations+1;
+        if iterations>1000 do return -1; fi
+        val bool selected=j!=skip;
+        if !selected do continue; fi
+        if j==end do break; fi
+        if i+j==stop do return 1000+total; fi
+        set total <- total+i*10+j;
+      done
+      set total <- total+100;
+    done
+    return total;
+  }`;
+  const module=await guest(src);
+  let cases=0;
+  for(let n=0n;n<=4n;n++)for(let m=0n;m<=4n;m++){
+    for(let skip=-1n;skip<=4n;skip++)for(let end=-1n;end<=4n;end++)for(let stop=-1n;stop<=8n;stop++){
+      let expected=0n,early=null;
+      outer:for(let i=0n;i<n;i++){
+        for(let j=0n;j<m;j++){
+          if(j===skip)continue;
+          if(j===end)break;
+          if(i+j===stop){early=1000n+expected;break outer;}
+          expected+=i*10n+j;
+        }
+        expected+=100n;
+      }
+      assert.equal(module.main(n,m,skip,end,stop),early??expected);
+      cases++;
+    }
+  }
+  assert.equal(cases,9000);
+  console.log('COUNTED_LOOP_DIFFERENTIAL cases='+cases);
+});
+
+test('counted loop increments only after a reached fallthrough or continue', async () => {
+  const max='9223372036854775807';
+  const zero=await guest(source(`for (let int i=${max}; i<${max}; set i <- i+1) do return 1; done return 42;`));
+  const exit=await guest(source(`for (let int i=${max}; i<=${max}; set i <- i+1) do break; done return 42;`));
+  const early=await guest(source(`for (let int i=${max}; i<=${max}; set i <- i+1) do return 42; done return 0;`));
+  const reached=await guest(source(`for (let int i=${max}; i<=${max}; set i <- i+1) do continue; done return 42;`));
+  assert.equal(zero.main(0n),42n);
+  assert.equal(exit.main(0n),42n);
+  assert.equal(early.main(0n),42n);
+  assert.throws(()=>reached.main(0n),/overflow/i);
+  const reuse=await guest(source('let int total=0; for (let int i=0; i<3; set i <- i+1) do set total <- total+i; done for (let int i=0; i<2; set i <- i+1) do set total <- total+i; done let int i=38; return total+i;'));
+  assert.equal(reuse.main(0n),42n);
+});
+
+test('counted loop rejects binder escape, unsupported updates and forged boolean slots',()=>{
+  for(const body of [
+    'for (let int i=0; i<n; set i <- i+1) do break; done return i;',
+    'let int i=0; for (let int i=0; i<n; set i <- i+1) do break; done return i;',
+    'for (let int i=i; i<n; set i <- i+1) do break; done return 0;',
+    'for (let int i=0; i<n; set n <- n+1) do break; done return 0;',
+    'for (let int i=0; i; set i <- i+1) do break; done return 0;',
+    'for (let int i=0; i<n; set i <- false) do break; done return 0;',
+    'for (let int i=0; i<n; set i <- i+1) do val bool b=1; break; done return 0;',
+    'for (let int i=0; i<n; set i <- i+1) do val bool b=true; set b <- false; break; done return 0;',
+    'for (let int i=0; i<n; set i <- i+1) do val bool b=true; break; done if b do return 1; fi return 0;'
+  ])assert.throws(()=>compileProgramV2(source(body)),body);
+  const ir=compileToProgramIRV2(source('for (let int i=0; i<n; set i <- i+1) do val bool b=i==n; if b do break; fi done return 42;'));
+  function find(x,kind){
+    if(x?.kind===kind)return x;
+    if(x&&typeof x==='object')for(const value of Object.values(x)){const match=find(value,kind);if(match)return match;}
+  }
+  for(const mutate of [
+    x=>{find(x,'boolBind').init={kind:'int',value:'1'};},
+    x=>{find(x,'boolBind').kind='bind';},
+    x=>{find(x,'boolCapture').kind='capture';},
+    x=>{find(x,'ordinaryLoop').body={kind:'boolCapture',slot:find(x,'boolBind').slot};}
+  ]){
+    const copy=JSON.parse(JSON.stringify(ir));mutate(copy);assert.throws(()=>compileProgramIRV2(copy));
+  }
+});
+
+test('module scalar loops preserve typed bool and int return paths', async () => {
+  const module=await guest(`define module planning as
+    fnc fits(int n, int limit): bool {
+      let mut int used=0;
+      for (let int i=0; i<n; set i <- i+1) do
+        if used>=limit do return false; fi
+        set used <- used+1;
+      done
+      return n>=0 && limit>=0;
+    }
+    pub fnc allowed(int n,int limit): bool { return fits(n,limit); }
+    pub fnc sum(int n): int {
+      let int i=0; let int total=0;
+      while i<n do set total <- total+i; set i <- i+1; done
+      return total;
+    }
+  end
+  pub fnc main(): bool { return planning.allowed(3,3); }`);
+  assert.equal(module.main(),true);
+  assert.equal(Object.hasOwn(module.planning,'fits'),false);
+  for(let n=-1n;n<=12n;n++){
+    assert.equal(module.planning.sum(n),n<0n?0n:n*(n-1n)/2n);
+    for(let limit=-1n;limit<=12n;limit++)
+      assert.equal(module.planning.allowed(n,limit),n>=0n&&limit>=0n&&n<=limit);
+  }
+});
+
+test('module bool loops reject invalid return types and malformed loop state',()=>{
+  const wrap=body=>'define module planning as pub fnc fits(int n): bool { '+body+' } end';
+  for(const body of [
+    'let int i=0; while i<n do return 1; done return true;',
+    'let int i=0; while i<n do set i <- i+1; done return 1;',
+    'let int i=0; while i<n do val bool b=true; set b <- false; done return true;',
+    'let int i=0; while i<n do defer stdio.out.write("x"); break; done return true;'
+  ])assert.throws(()=>compileProgramV2(wrap(body)),body);
+  const ir=compileToProgramIRV2(wrap('let int i=0; while i<n do if i==1 do return false; fi set i <- i+1; done return true;'));
+  function find(x,kind){
+    if(x?.kind===kind)return x;
+    if(x&&typeof x==='object')for(const child of Object.values(x)){const result=find(child,kind);if(result)return result;}
+  }
+  for(const mutate of [
+    x=>{find(x,'return').value={kind:'int',value:'1'};},
+    x=>{find(x,'ordinaryLoop').body={kind:'int',value:'1'};},
+    x=>{find(x,'set').value={kind:'bool',value:true};}
+  ]){
+    const copy=JSON.parse(JSON.stringify(ir));mutate(copy);assert.throws(()=>compileProgramIRV2(copy));
+  }
+});

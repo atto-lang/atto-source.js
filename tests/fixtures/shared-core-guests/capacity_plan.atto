@@ -1,0 +1,34 @@
+// Guest for stdlib/core/capacity_plan.atto. Append this file to the unit, compile, and call
+// main(): 42 is success, any other value names the failing check.
+
+fnc expected(int existing, int required, int limit): int {
+  if existing < 0 || required < 0 || limit < existing || limit < required do return -1; fi
+  if required <= existing do return existing; fi
+  let int wanted = 2 * existing;
+  if existing == 0 do set wanted <- 8; fi
+  if wanted > limit do
+    // An empty buffer takes the whole small limit; a full one takes only what it needs.
+    if existing == 0 && limit < 8 do return limit; fi
+    return required;
+  fi
+  if wanted < required do return required; fi
+  return wanted;
+}
+
+pub fnc main(): int {
+  for (let int existing = -1; existing <= 12; set existing <- existing + 1) do
+    for (let int required = -1; required <= 20; set required <- required + 1) do
+      for (let int limit = -1; limit <= 24; set limit <- limit + 1) do
+        if next_capacity(existing, required, limit) != expected(existing, required, limit) do return 2; fi
+        val bool fits = existing >= 0 && required >= 0 && limit >= 0 && existing + required <= limit;
+        if reservation_fits(existing, required, limit) != fits do return 3; fi
+      done
+    done
+  done
+  val int top = 9223372036854775807;
+  if next_capacity(4611686018427387904, 4611686018427387905, top) != 4611686018427387905 do return 4; fi
+  if next_capacity(4611686018427387903, 4611686018427387904, top) != 9223372036854775806 do return 5; fi
+  if next_capacity(1, top, top) != top || next_capacity(top, top, top) != top do return 6; fi
+  if reservation_fits(top, 1, top) || !reservation_fits(top, 0, top) || reservation_fits(1, top, top) do return 7; fi
+  return 42;
+}

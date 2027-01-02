@@ -1649,7 +1649,11 @@ class Parser {
       if(qualifier&&bindingTokens[1]?.kind==='id'&&bindingTokens[2]?.value===':'&&
           ['int','i64','i32','float','bool','string','Symbol'].includes(bindingTokens[3]?.value)&&bindingTokens[4]?.value===';')
         fail('E_MISSING_INITIALIZER: explicit initializer required',bindingTokens[4]);
-      if(this.eat('while')){
+      if(this.eat('for')){
+        if(depth!==0)fail('E_ORDINARY_LOOP_PROFILE: root loop required',this.peek());
+        const loop=this.ordinaryCountedLoop(0);
+        statements.push({kind:'ordinaryLoop',condition:loop.condition,steps:loop.steps});
+      } else if(this.eat('while')){
         if(depth!==0)fail('E_ORDINARY_LOOP_PROFILE: root loop required',this.peek());
         const condition=this.expression();
         const braced=this.eat('{');
@@ -2114,15 +2118,47 @@ class Parser {
     for(let i=arms.length-1;i>=0;i--)fallback={kind:'if',condition:arms[i].condition,yes:arms[i].value,no:fallback};
     return {kind:'local',name:slot,localType:'int',init:subject,body:fallback};
   }
-  // Separate checked scalar statement profile; no task, borrow, cleanup or
-  // arbitrary effect statements are admitted inside a loop.
+  // Lower a counted loop into the existing lexical scalar loop IR. An outer
+  // one-iteration scope confines the initializer and binder. The inner loop
+  // runs the increment before each predicate check except the first. That
+  // preserves the increment on continue, after any per-iteration cleanups,
+  // and skips the increment on break, return or a failed predicate.
+  ordinaryCountedLoop(depth){
+    if(depth+2>16)fail('E_ORDINARY_LOOP_PROFILE: counted loop depth',this.peek());
+    const first='@for-first:'+this.i;
+    this.expect('(');this.expect('let');this.eat('mut');this.expect('int');
+    const name=this.name();this.expect('=');const init=this.expression();this.expect(';');
+    const condition=this.expression();this.expect(';');
+    this.expect('set');this.expect(name);this.expect('<-');
+    const update=this.expression();this.expect(')');
+    const braced=this.eat('{');if(!braced)this.expect('do');
+    const body=this.ordinaryLoopSteps([braced?'}':'done'],depth+2);
+    this.expect(braced?'}':'done');
+    const literal=value=>({kind:'int',value});
+    const always={kind:'bool',value:true};
+    return {kind:'loop',condition:always,steps:[
+      {kind:'mutableBind',name,init},
+      {kind:'mutableBind',name:first,init:literal('1')},
+      {kind:'loop',condition:{kind:'bool',value:true},steps:[
+        {kind:'branch',condition:{kind:'compare',op:'==',left:{kind:'variable',name:first},right:literal('1')},
+          yes:[{kind:'set',name:first,value:literal('0')}],no:[{kind:'set',name,value:update}]},
+        {kind:'branch',condition:{kind:'not',inner:condition},yes:[{kind:'break'}],no:[]},
+        ...body
+      ]},
+      {kind:'break'}
+    ]};
+  }
+  // Separate checked scalar statement profile; only explicitly admitted
+  // scalar operations and capability-checked literal cleanup enter a loop.
   ordinaryLoopSteps(ends,depth=0){
     if(depth>16)fail('E_ORDINARY_LOOP_PROFILE: branch depth',this.peek());
     const steps=[];let defers=0;
     while(!ends.includes(this.peek().value)){
       if(this.peek().kind==='eof'||steps.length>=128||++this.statementNodes>MAX_TOKENS)
         fail('E_ORDINARY_LOOP_PROFILE: loop statement budget or delimiter',this.peek());
-      if(this.eat('while')){
+      if(this.eat('for')){
+        steps.push(this.ordinaryCountedLoop(depth));
+      }else if(this.eat('while')){
         const condition=this.expression(),braced=this.eat('{');
         if(!braced)this.expect('do');
         const body=this.ordinaryLoopSteps([braced?'}':'done'],depth+1);
@@ -2148,8 +2184,10 @@ class Parser {
         this.eat('mut');this.expect('int');const name=this.name();this.expect('=');const init=this.expression();this.expect(';');
         steps.push({kind:'mutableBind',name,init});
       }else if(this.eat('const')||this.eat('val')){
-        this.eat('int');const name=this.name();this.expect('=');const init=this.expression();this.expect(';');
-        steps.push({kind:'bind',name,init});
+        const kind=this.eat('bool')?'boolBind':'bind';
+        if(kind==='bind')this.eat('int');
+        const name=this.name();this.expect('=');const init=this.expression();this.expect(';');
+        steps.push({kind,name,init});
       }else if(this.eat('return')||this.eat('^')){
         const value=this.expression();this.expect(';');steps.push({kind:'return',value});
         if(!ends.includes(this.peek().value))fail('unreachable statement after loop return',this.peek());
@@ -2244,6 +2282,20 @@ class Parser {
           result={kind:'local',name,localType:'int',lexicalLet:true,scalarSet:true,
             init:{kind:'if',condition:stmt.condition,yes:init,no:stmt.no.length?stmt.no[0].init:{kind:'variable',name}},
             body:result};
+          continue;
+        }
+        // A branch with multiple scalar assignments joins all written slots
+        // in lexical order. Reuse the checked ordinary-loop state machinery
+        // for one iteration, so the predicate executes once, selected writes
+        // see earlier writes in the same arm, and untouched slots retain
+        // their values. The synthetic exit is outside both arms.
+        if(stmt.kind==='branch'&&result!==null&&stmt.yes.length+stmt.no.length>0&&
+           [...stmt.yes,...stmt.no].every(st=>st.kind==='scalarSet'&&!st.legacyAssignment)){
+          const steps=items=>items.map(st=>({kind:'set',name:st.name,value:st.init}));
+          result={kind:'ordinaryLoop',condition:{kind:'bool',value:true},steps:[
+            {kind:'branch',condition:stmt.condition,yes:steps(stmt.yes),no:steps(stmt.no)},
+            {kind:'break'}
+          ],body:result};
           continue;
         }
         const yes=this.lowerStatements(stmt.yes,result);
@@ -3287,8 +3339,8 @@ class Parser {
     // Named integer operations retain their semantics; raw % remains reserved.
     // The binary ops below are internal IR names, never source syntax.
     if(qualifier==='Integer'){
-      const ops={rem:'%',mod:'mod',bit_xor:'^'};
-      if(!Object.hasOwn(ops,symbol))fail('Integer.'+symbol+' is unsupported; use Integer.rem, Integer.mod or Integer.bit_xor',token);
+      const ops={div_trunc:'/',rem:'%',mod:'mod',bit_xor:'^'};
+      if(!Object.hasOwn(ops,symbol))fail('Integer.'+symbol+' is unsupported; use Integer.div_trunc, Integer.rem, Integer.mod or Integer.bit_xor',token);
       if(args.length!==2)fail('Integer.'+symbol+' requires two arguments',token);
       if(args.some(a=>a.name!==null))fail('Integer.'+symbol+' takes positional arguments',token);
       return {kind:'binary',op:ops[symbol],left:args[0].expr,right:args[1].expr};
@@ -4164,7 +4216,8 @@ function resolveProgram(parsed, indexLocals) {
   let nodeCount=0,nextCaptureSlot=0;
   function resolvedType(expr,owner) {
     switch(expr.kind){
-      case 'ordinaryLoop':case 'closedNamedStage':case 'closedRecur':case 'int':case 'neg':case 'binary':case 'capture':case 'match':return 'int';
+      case 'ordinaryLoop':return owner.returnType??'int';
+      case 'closedNamedStage':case 'closedRecur':case 'int':case 'neg':case 'binary':case 'capture':case 'match':return 'int';
       case 'float':case 'floatNeg':case 'floatBin':case 'floatCapture':return 'float';
       case 'trap':return expr.operandType==='bool'||expr.operandType==='trapBoolResult'?'trapBoolResult':(expr.operandType==='trapOptionResult'||expr.operandType==='option<int>'&&expr.mode!=='normalize')?'trapOptionResult':'trapResult';
       case 'errorCapture':return 'error';
@@ -4354,10 +4407,10 @@ function resolveProgram(parsed, indexLocals) {
         return {kind:'closedNamedStage',input,body};
       }
       case 'ordinaryLoop':{
-        if(owner.kind!=='fnc'||owner.module!==null||owner.ownerKind==='method'||owner.inlineTask||(owner.returnType??'int')!=='int')
-          fail('E_ORDINARY_LOOP_PROFILE: root int fnc required');
+        if(owner.kind!=='fnc'||owner.ownerKind==='method'||owner.inlineTask||!['int','bool'].includes(owner.returnType??'int'))
+          fail('E_ORDINARY_LOOP_PROFILE: scalar int or bool fnc required');
         const written=new Set();
-        const find=(steps,outer=new Set())=>{const local=new Set(outer);for(const st of steps){if(st.kind==='set'&&!local.has(st.name))written.add(st.name);else if(st.kind==='bind'||st.kind==='mutableBind')local.add(st.name);else if(st.kind==='branch'){find(st.yes,local);find(st.no,local);}else if(st.kind==='loop')find(st.steps,local);}};
+        const find=(steps,outer=new Set())=>{const local=new Set(outer);for(const st of steps){if(st.kind==='set'&&!local.has(st.name))written.add(st.name);else if(['bind','boolBind','mutableBind'].includes(st.kind))local.add(st.name);else if(st.kind==='branch'){find(st.yes,local);find(st.no,local);}else if(st.kind==='loop')find(st.steps,local);}};
         find(expr.steps);
         if(written.size>64)fail('loop state budget');
         const scope=[...bindings],states=[],writable=new Set();
@@ -4389,8 +4442,9 @@ function resolveProgram(parsed, indexLocals) {
               if(!target||!(writable.has(target.slot)||target.loopMutable===true))fail('E_ORDINARY_LOOP_PROFILE: assignment outside loop state');
               return {kind:'set',slot:target.slot,value:operand(st.value,sc,d)};
             }
-            if(!['bind','mutableBind'].includes(st.kind)||owner.params.includes(st.name)||sc.some(b=>b.name===st.name))fail('E_ORDINARY_LOOP_PROFILE: duplicate local');
-            const init=operand(st.init,sc,d),id=slot();sc.push({name:st.name,type:'int',slot:id,loopMutable:st.kind==='mutableBind'});
+            if(!['bind','boolBind','mutableBind'].includes(st.kind)||owner.params.includes(st.name)||sc.some(b=>b.name===st.name))fail('E_ORDINARY_LOOP_PROFILE: duplicate local');
+            const init=operand(st.init,sc,d),id=slot();
+            sc.push({name:st.name,type:st.kind==='boolBind'?'bool':'int',slot:id,loopMutable:st.kind==='mutableBind'});
             return {kind:st.kind,slot:id,init};
           });
         };
@@ -5271,7 +5325,7 @@ function emitProgram(program, options, wrapperPlans = null) {
           if(st.kind==='loop')return 'while('+e(st.condition,d)+'){'+steps(st.steps,d+1)+'}';
           if(st.kind==='break'||st.kind==='continue')return st.kind+';';
           if(st.kind==='return')return 'return '+e(st.value,d)+';';
-          if(st.kind==='bind'||st.kind==='mutableBind')return (st.kind==='mutableBind'?'let ':'const ')+'_v'+st.slot+'='+e(st.init,d)+';';
+          if(['bind','boolBind','mutableBind'].includes(st.kind))return (st.kind==='mutableBind'?'let ':'const ')+'_v'+st.slot+'='+e(st.init,d)+';';
           if(st.kind==='set')return '_v'+st.slot+'='+e(st.value,d)+';';
           fail('unknown ordinary loop step');
         };

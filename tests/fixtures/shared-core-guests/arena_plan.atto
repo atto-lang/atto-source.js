@@ -1,0 +1,29 @@
+// Guest for stdlib/core/arena_plan.atto. Append this file to the unit, compile, and call
+// main(): 42 is success, any other value names the failing check.
+
+pub fnc main(): int {
+  for (let int a = -1; a <= 5; set a <- a + 1) do
+    for (let int b = -1; b <= 5; set b <- b + 1) do
+      for (let int capacity = -1; capacity <= 5; set capacity <- capacity + 1) do
+        let int reserved = -1;
+        if a >= 0 && b >= 0 && a + b <= capacity do set reserved <- a + b; fi
+        if arena_reservation_end(a, b, capacity) != reserved do return 2; fi
+        let int mark = -1;
+        if a >= 0 && a <= b && b <= capacity do set mark <- a; fi
+        if arena_rewind_target(a, b, capacity, 0) != mark || arena_rewind_target(a, b, capacity, 1) != -1 || arena_rewind_target(a, b, capacity, -1) != -1 do return 3; fi
+        // Only the block that ends at the cursor may be given back.
+        for (let int cursor = -1; cursor <= 6; set cursor <- cursor + 1) do
+          val bool tail = a >= 0 && b > 0 && a + b == cursor && cursor <= capacity;
+          if arena_tail_release_valid(a, b, cursor, capacity, 0) != tail || arena_tail_release_valid(a, b, cursor, capacity, 1) do return 4; fi
+        done
+      done
+    done
+  done
+  val int top = 9223372036854775807;
+  if arena_reservation_end(top, 1, top) != -1 || arena_reservation_end(1, top, top) != -1 || arena_reservation_end(1, top - 1, top) != top do return 5; fi
+  if arena_tail_release_valid(1, top, top, top, 0) || !arena_tail_release_valid(1, top - 1, top, top, 0) do return 6; fi
+  if !arena_can_close(0, 0, 0) || arena_can_close(1, 0, 0) || arena_can_close(0, 1, 0) || arena_can_close(0, 0, 1) do return 7; fi
+  if arena_plan_next_generation(1, 3) != 2 || arena_plan_next_generation(2, 3) != 3 || arena_plan_next_generation(3, 3) != -1 || arena_plan_next_generation(4, 3) != -1 do return 8; fi
+  if arena_plan_next_generation(0, 3) != -1 || arena_plan_next_generation(1, 0) != -1 || arena_plan_next_generation(top, top) != -1 || arena_plan_next_generation(top - 1, top) != top do return 9; fi
+  return 42;
+}

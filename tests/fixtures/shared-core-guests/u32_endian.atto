@@ -1,0 +1,23 @@
+// Guest for stdlib/core/u32_endian.atto. Append this file to the unit, compile, and call
+// main(): 42 is success, any other value names the failing check.
+
+pub fnc main(): int {
+  // 305419896 is 0x12345678.
+  if u32_low8(305419896) != 120 || u32_lane1(305419896) != 86 || u32_lane2(305419896) != 52 || u32_lane3(305419896) != 18 do return 2; fi
+  if u32_pack_le(120, 86, 52, 18) != 305419896 || u32_pack_be(18, 52, 86, 120) != 305419896 do return 3; fi
+  if u32_pack_le(255, 255, 255, 255) != 4294967295 || u32_pack_be(255, 0, 0, 0) != 4278190080 || u32_pack_le(0, 0, 0, 128) != 2147483648 do return 4; fi
+  // Inputs are cut to their low eight bits, and lanes ignore bits above 32.
+  if u32_pack_le(256, 257, 258, 259) != 50462976 || u32_pack_be(-1, -1, -1, -1) != 4294967295 do return 5; fi
+  if u32_low8(-1) != 255 || u32_lane1(-1) != 255 || u32_lane2(-1) != 255 || u32_lane3(-1) != 255 || u32_lane3(4294967296) != 0 do return 6; fi
+  let int value = 1;
+  for (let int step = 0; step < 500; set step <- step + 1) do
+    set value <- (value * 1103515245 + 12345) & 4294967295;
+    val int b0 = u32_low8(value);
+    val int b1 = u32_lane1(value);
+    val int b2 = u32_lane2(value);
+    val int b3 = u32_lane3(value);
+    if b0 + 256 * (b1 + 256 * (b2 + 256 * b3)) != value do return 7; fi
+    if u32_pack_le(b0, b1, b2, b3) != value || u32_pack_be(b3, b2, b1, b0) != value do return 8; fi
+  done
+  return 42;
+}

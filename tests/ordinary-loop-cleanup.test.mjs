@@ -69,3 +69,14 @@ test('loop literal cleanup remains explicitly capability gated and bounded',()=>
   const copy=JSON.parse(JSON.stringify(ir));mutate(find(copy));assert.throws(()=>compileProgramIRV2(copy,opts));
  }
 });
+
+test('counted-loop continue runs cleanup before the next increment and break skips increment',async()=>{
+ const overflow=await load('pub fnc main(): int { defer stdio.out.write("R"); for (let int i=9223372036854775807; i>0; set i <- i+1) do defer stdio.out.write("C"); continue; done return 0; }');
+ const trace=[];
+ assert.throws(()=>overflow.main(s=>{trace.push(s);}),/overflow/i);
+ assert.deepEqual(trace,['C','R']);
+ const exit=await load('pub fnc main(): int { defer stdio.out.write("R"); for (let int i=9223372036854775807; i>0; set i <- i+1) do defer stdio.out.write("B"); break; done return 42; }');
+ trace.length=0;
+ assert.equal(exit.main(s=>{trace.push(s);}),42n);
+ assert.deepEqual(trace,['B','R']);
+});

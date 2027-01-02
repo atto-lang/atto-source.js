@@ -3,9 +3,10 @@
 // The caller supplies both complete source strings; no filesystem/network.
 import {compileToProgramIRV2,compileProgramIRV2} from './program-v2.mjs';
 import {checkFreestandingCore,FreestandingCoreError} from './freestanding-core.mjs';
+import {bundledCoreUnit,coreModuleSource} from './shared-core-units.mjs';
 
 const HEADER=/^import[ \t]+module[ \t]+core[ \t]+from[ \t]+"(core|std\/core)"[ \t]*;[ \t]*(?:\r?\n|$)/;
-const CMP_HEADER=/^import[ \t]+module[ \t]+cmp[ \t]+from[ \t]+"cmp"[ \t]*;[ \t]*(?:\r?\n|$)/;
+const BUNDLED_HEADER=/^import[ \t]+module[ \t]+([a-z][a-z0-9_]*)[ \t]+from[ \t]+"([a-z][a-z0-9_]*)"[ \t]*;[ \t]*(?:\r?\n|$)/;
 const MAX_COMBINED_BYTES=262144;
 
 export function compileToLinkedFreestandingIR({coreSource,appSource,moduleName='core'}) {
@@ -13,11 +14,12 @@ export function compileToLinkedFreestandingIR({coreSource,appSource,moduleName='
     throw new FreestandingCoreError('core and application sources must be strings');
   // One explicit import at the first byte, rather than magically importing
   // a standard library or scanning arbitrary comments for what looks like it.
-  if(moduleName!=='core' && moduleName!=='cmp')
+  if(moduleName!=='core' && !bundledCoreUnit(moduleName))
     throw new FreestandingCoreError('unsupported freestanding core unit');
-  const match=(moduleName==='core'?HEADER:CMP_HEADER).exec(appSource);
-  if(!match)throw new FreestandingCoreError(
-    'application must begin with import module core from "core"; (legacy "std/core" is accepted)');
+  const match=(moduleName==='core'?HEADER:BUNDLED_HEADER).exec(appSource);
+  if(!match || (moduleName!=='core' && (match[1]!==moduleName || match[2]!==moduleName)))throw new FreestandingCoreError(
+    moduleName==='core' ? 'application must begin with import module core from "core"; (legacy "std/core" is accepted)'
+      : 'application must begin with import module '+moduleName+' from "'+moduleName+'";');
   const userSource=appSource.slice(match[0].length);
   if(!userSource.trim())throw new FreestandingCoreError('empty application source');
   // All core source is independently checked before any application symbols
@@ -27,7 +29,8 @@ export function compileToLinkedFreestandingIR({coreSource,appSource,moduleName='
   // The standard program-v2 resolver now sees both sets of actual functions,
   // validates visibility, signature arities and call graph, and refuses host
   // calls or unknown imports. No runtime JS 'import' is introduced.
-  const combined=coreSource+'\n'+userSource;
+  const moduleSource=coreModuleSource(coreSource,moduleName);
+  const combined=moduleSource+'\n'+userSource;
   if(new TextEncoder().encode(combined).length>MAX_COMBINED_BYTES)
     throw new FreestandingCoreError('combined source budget exceeded');
   const ir=compileToProgramIRV2(combined,{freestandingCore:true});
@@ -36,7 +39,7 @@ export function compileToLinkedFreestandingIR({coreSource,appSource,moduleName='
   // Validate the application as well as the supplied core unit.
   if(ir.classes?.length||ir.generators?.length)
     throw new FreestandingCoreError('E_CORE_LAYER: linked application requires pure file functions');
-  const coreIR=compileToProgramIRV2(coreSource,{freestandingCore:true});
+  const coreIR=compileToProgramIRV2(moduleSource,{freestandingCore:true});
   const count=coreIR.functions.length;
   if(ir.functions.length<=count || ir.functions.slice(0,count).some(f=>f.module!==moduleName) ||
      ir.functions.slice(count).some(f=>f.module!==null))

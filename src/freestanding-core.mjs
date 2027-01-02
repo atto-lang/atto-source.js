@@ -2,6 +2,7 @@
 // Importing this module must never load Node, OS, filesystem or Worker adapters.
 import {compileToProgramIRV2,compileProgramIRV2} from './program-v2.mjs';
 import {isProtectedPreludeIdentity} from './automatic-prelude.mjs';
+import {bundledCoreUnit,coreModuleSource} from './shared-core-units.mjs';
 
 export class FreestandingCoreError extends Error {
   constructor(message) {
@@ -11,12 +12,14 @@ export class FreestandingCoreError extends Error {
 }
 
 // Modules that can be compiled alone, without an application around them.
-const STANDALONE_MODULES = ['core', 'cmp', 'perf_policy'];
+const STANDALONE_MODULES = ['core', 'perf_policy'];
 
 export function compileFreestandingCore(source, moduleName = 'core') {
-  if (!STANDALONE_MODULES.includes(moduleName))
+  if (typeof source !== 'string')
+    throw new FreestandingCoreError('core source must be a string');
+  if (!STANDALONE_MODULES.includes(moduleName) && !bundledCoreUnit(moduleName))
     throw new FreestandingCoreError('unsupported freestanding core unit');
-  const ir=compileToProgramIRV2(source,{freestandingCore:true});
+  const ir=compileToProgramIRV2(coreModuleSource(source,moduleName),{freestandingCore:true});
   // Guard the same compiler-owned ADT/collection names as Java and Rust.
   // This does not grant any new allocation, borrowing or generic lowering.
   if (ir.functions.some(f => isProtectedPreludeIdentity(f.name))) {

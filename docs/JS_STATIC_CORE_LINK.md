@@ -32,6 +32,56 @@ npm run test:core-linked
 
 The CLI reuses bounded UTF-8 decoding, no-final-symlink source opening, and no-clobber atomic output publishing. It requires the `--core-source=` argument to be an absolute path and refuses implicit source discovery; `--check` supports the same explicit core source without output.
 
+### Pinned shared scalar modules
+
+The `--core-linked` CLI also accepts one leading module import for each of
+`atto.core/cmp`, `atto.core/arena_plan`, `atto.core/capacity_plan`,
+`atto.core/html_text_width_v1`, `atto.core/u32_endian`, `atto.core/size_math`,
+`atto.core/aligned`, and `atto.core/integer`. Use the unit name as the local
+binding. The `.atto` suffix and `core/<unit>` or `core.<unit>` aliases resolve
+the same source. These eight units use the checked-in common-source lock
+at `bfb40d8f4447bff8c635a0e767f08365ca557e4e` and are SHA-256 checked by the
+CLI before compilation. An explicit `--core-source` override is rejected for
+these bundled modules. The numeric compatibility unit still requires explicit
+trusted source.
+
+```atto
+import module capacity_plan from "atto.core/capacity_plan";
+pub fnc main(): int {
+  return capacity_plan.next_capacity(16, 20, 64);
+}
+```
+
+The vendored flat files (`arena_plan`, `capacity_plan`, `u32_endian`, `size_math`) are
+placed in a module envelope during linking. Their source bytes and bodies are
+identical to the common pin. The module-form comparison, alignment, integer and HTML
+width sources need no envelope. All use the same static source parser,
+checked IR, module visibility validation, and emitted ESM as the numeric
+compatibility path. The linker currently admits one dependency-free unit.
+
+The guest tests invoke actual linked guest functions on Node across bounded
+and signed-i64 boundary vectors. The seven unmodified common-source guest
+fixtures are pinned by SHA-256 and run through the CLI using the shared
+fixture contract of appending the guest to its source unit. They exercise
+canonical `for (let int i = start; condition; set i <- update) do ... done`
+syntax with lexical scalar integer binders and immutable boolean locals.
+The existing ordinary-loop IR preserves scope, nearest-loop exits and cleanup
+ordering, and rejects unsupported update targets and non-scalar loop state.
+`arena_plan`, `capacity_plan`, `size_math` and `aligned` provide scalar
+allocation-policy calculations. `size_math` exercises checked bool-returning
+loops within a core module. `aligned` uses the canonical named
+`Integer.div_trunc` operation, implemented through the checked signed-i64
+quotient IR. `integer` exercises signed quotient rounding, nonnegative GCD
+and LCM, integer roots, exact Option results and overflow-free midpoint
+calculation. Its midpoint uses sequential conditional writes to two mutable
+scalar locals. The branch lowers through the existing checked loop-state IR
+for a single iteration, so the selected arm evaluates once and publishes the
+updated typed state to the continuation. The local
+heap-backed `Vec<T>` and the arena accounting compatibility sources keep their
+existing interfaces. HTML width and the byte-lane operations are numeric
+primitives for future hosted adapters. Any physical allocation or I/O requires
+separate compiler/runtime support.
+
 ### Browser
 
 Serve the repository root using local HTTP(S). Open `tests/core-linked-browser-smoke.html`. The test fetches its own two local source fixtures, calls `compileCoreLinkedProgram(appSource,coreSource)`, imports trusted generated Blob ESM, and evaluates bound operations. It prints `PASS_BROWSER_CORE_LINKED` only if those pass. The browser smoke can also be run via:

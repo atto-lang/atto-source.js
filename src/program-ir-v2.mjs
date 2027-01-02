@@ -584,7 +584,8 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         return {kind:'closedRecur',states,...exits,updates:updates.map(e=>operand(e,'int'))};
       }
       case 'ordinaryLoop': {
-        if(allowScalarWhile||taskDepth||owner>=headers.length||expected!=='int'||headers[owner].module!==null||headers[owner].kind!=='fnc'||(headers[owner].returnType??'int')!=='int')
+        if(allowScalarWhile||taskDepth||owner>=headers.length||headers[owner].kind!=='fnc'||
+           !['int','bool'].includes(expected)||(headers[owner].returnType??'int')!==expected)
           fail('invalid ordinary scalar loop context');
         record(expr,['kind','states','condition','steps','body'],'ordinary scalar loop');
         const scope=[...active],writable=new Set(),sources=new Set();
@@ -645,23 +646,24 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
             }
             if(k.value==='return'){
               record(st,['kind','value'],'ordinary loop return');
-              terminated=true;return {kind:'return',value:operand(st.value,'int',local,d)};
+              terminated=true;return {kind:'return',value:operand(st.value,expected,local,d)};
             }
             if(k.value==='set'){
               record(st,['kind','slot','value'],'ordinary loop assignment');
               if(!localWritable.has(st.slot)||!local.includes(st.slot))fail('assignment outside ordinary loop state');
               return {kind:'set',slot:st.slot,value:operand(st.value,'int',local,d)};
             }
-            if(k.value==='bind'||k.value==='mutableBind'){
+            if(['bind','boolBind','mutableBind'].includes(k.value)){
               record(st,['kind','slot','init'],'ordinary loop binding');
-              const init=operand(st.init,'int',local,d),id=slot(st.slot);local.push(id);
+              const init=operand(st.init,k.value==='boolBind'?'bool':'int',local,d),id=slot(st.slot);local.push(id);
+              if(k.value==='boolBind')boolSlots[owner].add(id);
               if(k.value==='mutableBind')localWritable.add(id);
               return {kind:k.value,slot:id,init};
             }
             fail('invalid ordinary loop step kind');
           });
         };
-        return {kind:'ordinaryLoop',states,condition:operand(expr.condition,'bool',scope,0),steps:steps(expr.steps,scope,0),body:node(expr.body,owner,depth+1,'int',scope)};
+        return {kind:'ordinaryLoop',states,condition:operand(expr.condition,'bool',scope,0),steps:steps(expr.steps,scope,0),body:node(expr.body,owner,depth+1,expected,scope)};
       }
       case 'scalarWhileMany': {
         if(allowScalarWhile!==true||owner>=headers.length)fail('scalar loop requires strict source admission');
