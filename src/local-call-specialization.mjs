@@ -127,6 +127,7 @@ export function specializeLocalCalls(program,fail,remaining,reserved,transfers=n
     }
     if(!descriptor&&(!start||!needsForwarding(start)&&!builtin(start)&&!['local','invokePlan','planArity'].includes(start.kind)))continue;
     if(!descriptor&&!scalar(owner))reject('requires a unique fixed int signature');
+    const fixedInts=new Map();
     const values=new Map(owner.params.map(name=>[name,'int'])),used=new Set(owner.params),plans=new Map(),instances=new Map(),readonly=new Set();
     // Fixed scalar roots keep the same runtime value after transfer.
     // Check later source reads, but leave already checked slots reusable.
@@ -386,7 +387,13 @@ export function specializeLocalCalls(program,fail,remaining,reserved,transfers=n
         signatures.set(node.name,describe(init));
       }else if(alias)aliases.set(node.name,alias);
       else if(init.kind==='newClass'){
-        instances.set(node.name,instance(init));
+        // This profile stores a literal in the specialized receiver. A
+        // shorthand may read a fixed integer local already checked above.
+        const [item]=init.args;
+        if(init.args.length===1&&item.expr.kind==='variable'&&fixedInts.has(item.expr.name)){
+          checkRead(item.expr.name);
+          instances.set(node.name,instance({...init,args:[{...item,expr:fixedInts.get(item.expr.name)}]}));
+        }else instances.set(node.name,instance(init));
         if(!node.mutableReceiver)readonly.add(node.name);
       }
       else{
@@ -401,6 +408,8 @@ export function specializeLocalCalls(program,fail,remaining,reserved,transfers=n
           const localType=node.mutableReceiver&&['bool','float'].includes(init.kind)&&node.localType==='inferredInt'
             ?init.kind:node.localType;
           locals.push({...node,localType,init:expand(init)});
+          if(init.kind==='int'&&!node.writable&&!node.lexicalLet&&!node.bindingTransfer)
+            fixedInts.set(node.name,init);
           values.set(node.name,localType==='inferredInt'?'int':localType);
         }
       }

@@ -826,6 +826,30 @@ class Parser {
   }
   bareRootExpression(grouped=false) {
     const t=this.tokens,i=this.i;
+    // Constructors share the same argument boundary and lexical rules.
+    const prefixNew=t[i].value==='new'&&t[i+1]?.kind==='id';
+    const virtualNew=t[i].kind==='id'&&t[i+1]?.value==='::'&&t[i+2]?.value==='new';
+    if(prefixNew||virtualNew){
+      const first=i+(prefixNew?2:3);
+      if(this.namedItemAt(first)){
+        const head=t[first-1];
+        let start=i;
+        while(start>0&&t[start-1].line===head.line)start--;
+        const indent=t[first].line===head.line?0:t[first].col;
+        if(indent&&indent<=t[start].col)fail('expected indented constructor arguments',t[first]);
+        if(prefixNew)this.expect('new');
+        const name=this.name();
+        if(virtualNew){this.expect('::');this.expect('new');}
+        const layout={indent};
+        const args=this.argumentsAfterOpen('root',false,false,true,layout);
+        if(!layout.commas&&!grouped&&(this.peek().kind==='eof'||this.peek().line>t[this.i-1].line))
+          this.namedEnd=this.i;
+        else if(this.peek().value!==(grouped?')':';'))fail('expected end of constructor call',this.peek());
+        const receiver={kind:'newClass',name,args};
+        (this.freshConstructions??=[]).push(receiver);
+        return receiver;
+      }
+    }
     // Resolve an explicitly bound self invocation before interpreting a
     // same-named member as a file function or a virtual transformation.
     if(t[i].value==='self'&&t[i+1]?.value==='.'&&t[i+2]?.kind==='id'){
@@ -1363,6 +1387,7 @@ class Parser {
       this.expect(';');
       this.expect('constructor');this.expect('(');this.expect('int');
       const param=this.classIdentifier();
+      (this.constructorParams??=new Map()).set(name,param);
       this.expect(')');this.expect('{');this.expect('self');this.expect('.');
       if(this.classIdentifier()!==finalInt)fail('E_FINAL_FIELD: constructor must initialize the declared field');
       this.expect('=');
@@ -1510,7 +1535,7 @@ class Parser {
         body:{kind:'variable',name:param},genericParameter,...(writtenPrivate?{writtenPrivate:true}:{})};
     }
     this.expect('(');
-    const params = [], paramTypes = [];
+    const params = [], paramTypes = [], defaults = new Map();
     if (!this.eat(')')) {
       do {
         if (params.length >= 128) fail('parameter limit',this.peek());
@@ -1522,6 +1547,12 @@ class Parser {
         }else ({type,name:p}=this.typedParameter(()=>this.name(),true));
         if (params.includes(p)) fail('duplicate parameter ' + p);
         params.push(p); paramTypes.push(type);
+        if(this.eat('?')){
+          if(type!=='int'||kind!=='fnc'||moduleName!==null)
+            fail('literal defaults require a file-level fnc and int parameter',start);
+          this.expect('=');
+          defaults.set(p,{kind:'int',value:this.integer(this.eat('-'))});
+        }
       } while(this.eat(','));
       this.expect(')');
     }
@@ -1634,6 +1665,7 @@ class Parser {
     // direct-call-only routine first class. Leave this for runtime/ABI design.
     if (pub && kind === 'routine') fail('public routine cannot be exported');
     const fn={module:moduleName, name, kind, pub, params, body,...(writtenPrivate?{writtenPrivate:true}:{}),...(throws===undefined?{}:{throws})};
+    if(defaults.size)fn.literalDefaults=defaults;
     if((returnType==='float'||paramTypes.includes('float'))&&(kind!=='fnc'||moduleName!==null||throws!==undefined))
       fail('E_FLOAT_CALLABLE_PROFILE: root fnc without explicit throws required',start);
     // Keep the historical integer-only IR exactly stable for old consumers.
@@ -1875,7 +1907,7 @@ class Parser {
         this.i++;
         const type=this.classIdentifier(),name=this.name();
         this.expect('=');
-        const init=this.expression();this.expect(';');
+        const init=this.bareRootExpression();this.endRoot();
         if(init.kind!=='newClass'||init.name!==type)fail('E_RECEIVER_TYPE: expected fresh '+type);
         statements.push({kind:'local',name,init,mutableReceiver:false,localType:'receiver'});
       } else if(['val','let'].includes(this.peek().value)&&this.tokens[this.i+1]?.kind==='id'&&
@@ -1887,7 +1919,7 @@ class Parser {
         if(depth!==0)fail('LOCAL_BRANCH_SCOPE_UNSUPPORTED',this.peek());
         const mutableReceiver=this.tokens[this.i++].value==="val";
         const name=this.name();this.expect('=');
-        const init=this.expression();this.expect(';');
+        const init=this.bareRootExpression();this.endRoot();
         if(init.kind!=='newClass')fail('expected a fresh receiver');
         statements.push({kind:'local',name,init,mutableReceiver,localType:'receiver'});
       } else if(this.peek().value==='val'||this.peek().value==='const'||
@@ -2574,6 +2606,12 @@ class Parser {
     this.checkLiteralCallableBoundaries(functions);
     // Resolve after declarations so a forward reference cannot inject a field value.
     for(const receiver of this.freshConstructions??[]){
+      const param=this.constructorParams?.get(receiver.name);
+      if(param&&receiver.args.length===1&&receiver.args[0].name!==null){
+        const actual=receiver.args[0];
+        if(actual.name!==param)fail('unknown constructor argument '+actual.name);
+        receiver.args[0]={name:null,expr:actual.expr};
+      }
       if(!this.literalReceivers?.has(receiver.name))continue;
       if(receiver.args.length)fail('E_RECEIVER_ARITY: expected nullary construction');
       receiver.args.push({name:null,expr:{kind:'int',value:this.literalReceivers.get(receiver.name)}});
@@ -4254,7 +4292,7 @@ function resolveProgram(parsed, indexLocals) {
       default:fail('cannot infer resolved expression type '+expr.kind);
     }
   }
-  function bindArguments(formals,sourceArgs,label,owner,depth,bindings){
+  function bindArguments(formals,sourceArgs,label,owner,depth,bindings,defaults){
     const byName=new Map(formals.map((name,index)=>[name,index]));
     const paramOrder=[],seen=new Set(),actuals=[];let nextPositional=0,hasNamed=false;
     // Preserve the pun until typed lexical resolution. Scalar-replaced Pair
@@ -4287,6 +4325,14 @@ function resolveProgram(parsed, indexLocals) {
       if(formal>=formals.length)fail('call arity mismatch for '+label);
       if(seen.has(formal))fail('duplicate argument binding for '+formals[formal]);
       seen.add(formal);paramOrder.push(formal);actuals.push({arg,payload});
+    }
+    // Pair keys and positional slots have now been resolved. Only append
+    // missing literals, preserving the evaluation order of all supplied values.
+    if(defaults)for(const [name,expr] of defaults){
+      const formal=byName.get(name);
+      if(seen.has(formal))continue;
+      seen.add(formal);paramOrder.push(formal);hasNamed=true;
+      actuals.push({arg:{expr},payload:null});
     }
     if(seen.size!==formals.length)fail('missing argument for '+label);
     return {
@@ -4987,7 +5033,16 @@ function resolveProgram(parsed, indexLocals) {
         const mod=expr.qualifier===null?owner.module:expr.qualifier;
         if(mod!==null && !modules.includes(mod)) fail('unknown module '+mod);
         const key=(mod===null?'@file/':'@module/'+mod+'/')+expr.name;
-        const target=slots.get(key+'/'+expr.args.length);
+        let target=slots.get(key+'/'+expr.args.length);
+        if(target===undefined&&mod===null&&!owner.params.includes(expr.name)&&
+           !bindings.some(b=>b.name===expr.name)){
+          for(const [index,fn] of functions.entries()){
+            if(fn.module!==null||fn.name!==expr.name||!fn.literalDefaults||
+               fn.params.length<=expr.args.length)continue;
+            if(target!==undefined)fail('ambiguous default arguments for '+key);
+            target=index;
+          }
+        }
         if(target===undefined) {
           if(symbolKinds.has(key)) fail('call arity mismatch for '+key);
           fail('unresolved callable '+key);
@@ -5009,7 +5064,7 @@ function resolveProgram(parsed, indexLocals) {
           // has no runtime type argument, dynamic dispatch, or erased fallback.
         }
         const bound=bindArguments(functions[target].params,expr.args,key,
-          owner,depth,bindings);
+          owner,depth,bindings,functions[target].literalDefaults);
         return bound.hasNamed?{kind:'namedCall',target,args:bound.args,paramOrder:bound.paramOrder}:
           {kind:'call',target,args:bound.args};
       }
@@ -5137,7 +5192,7 @@ function resolveProgram(parsed, indexLocals) {
     }
   }
   const resolved=functions.map(fn=>{
-    const {genericParameter,pureDeclaration,...concrete}=fn;
+    const {genericParameter,pureDeclaration,literalDefaults,...concrete}=fn;
     const body=fn.body===null?null:resolve(fn.body,fn);
     if(pureDeclaration)valueRoots.push(body);
     return {...concrete,body};

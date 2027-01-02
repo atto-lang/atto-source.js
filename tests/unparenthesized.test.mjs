@@ -69,3 +69,14 @@ test('one leading literal or aligned named arguments use the same checked call',
   for(const bad of ['combine\nb=2\na: 4','combine\n  b=2\n   a: 4','combine 4 2'])
     assert.throws(()=>build('return '+bad+'\n'));
 });
+
+test('literal defaults fill only omitted slots after named binding',async()=>{
+  const source=call=>'fnc combine(int a? = 4, int b):int{return a*10+b;} pub fnc main():int{return combine'+call+'\n}';
+  for(const call of [' b=2',' b: 2','(b=2);']){
+    const output=compile(source(call));
+    const guest=await import('data:text/javascript,'+encodeURIComponent(output));
+    assert.equal(guest.main(),42n);
+  }
+  assert.throws(()=>compile(source(' a: 4')),/missing argument/);
+  assert.throws(()=>compile(source(' invalid=2')),/unknown named argument/);
+});
