@@ -2,9 +2,6 @@ name: Checked add grouping and first-error order
 on:
   pull_request:
     paths: ['src/**', 'tests/checked-add-order-*.mjs', 'formal/CheckedI64FirstErrorOrder.smt2', '.github/workflows/checked-add-first-error.yml']
-  push:
-    branches: [main]
-    paths: ['src/**', 'tests/checked-add-order-*.mjs', 'formal/CheckedI64FirstErrorOrder.smt2', '.github/workflows/checked-add-first-error.yml']
   workflow_dispatch:
 permissions:
   contents: read

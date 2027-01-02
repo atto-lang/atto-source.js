@@ -2,8 +2,7 @@ name: JavaScript continuation multi-lease refinement
 on:
   pull_request:
     paths: ['verification/continuation-multi-lease-refinement.mjs', 'src/select-continuation-fence.mjs', '.github/workflows/continuation-multi-lease-refinement.yml', 'tests/select-continuation-fence.test.mjs']
-  push:
-    paths: ['verification/continuation-multi-lease-refinement.mjs', 'src/select-continuation-fence.mjs', '.github/workflows/continuation-multi-lease-refinement.yml', 'tests/select-continuation-fence.test.mjs']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

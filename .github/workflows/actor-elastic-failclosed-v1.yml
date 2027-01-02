@@ -8,15 +8,7 @@ on:
       - 'tests/*actor*.test.mjs'
       - 'tests/pooled-actors.test.mjs'
       - '.github/workflows/actor-elastic-failclosed-v1.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/*actor*.mjs'
-      - 'src/worker-actor-client.mjs'
-      - 'src/pooled-actor-host.mjs'
-      - 'tests/*actor*.test.mjs'
-      - 'tests/pooled-actors.test.mjs'
-      - '.github/workflows/actor-elastic-failclosed-v1.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

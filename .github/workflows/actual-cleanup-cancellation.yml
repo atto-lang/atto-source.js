@@ -5,12 +5,6 @@ on:
       - 'tests/scheduled-cleanup-cancellation-refinement.test.mjs'
       - 'src/**'
       - '.github/workflows/actual-cleanup-cancellation.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'tests/scheduled-cleanup-cancellation-refinement.test.mjs'
-      - 'src/**'
-      - '.github/workflows/actual-cleanup-cancellation.yml'
   workflow_dispatch:
 permissions:
   contents: read

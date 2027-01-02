@@ -2,9 +2,7 @@ name: Virtual timer host (HOST_ONLY)
 on:
   pull_request:
     paths: ['src/virtual-timer-host.mjs', 'tests/virtual-timer-host.test.mjs', '.github/workflows/virtual-timer-host.yml']
-  push:
-    branches: [main]
-    paths: ['src/virtual-timer-host.mjs', 'tests/virtual-timer-host.test.mjs', '.github/workflows/virtual-timer-host.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

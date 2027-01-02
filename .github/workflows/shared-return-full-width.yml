@@ -2,9 +2,7 @@ name: Shared-return full-width host lifetime parity
 on:
   pull_request:
     paths: ['src/**lifetime**','tests/shared-return-lifetime-v1.test.mjs','verification/check-shared-return-full-width.sh','.github/workflows/shared-return-full-width.yml']
-  push:
-    branches: [main]
-    paths: ['src/**lifetime**','tests/shared-return-lifetime-v1.test.mjs','verification/check-shared-return-full-width.sh','.github/workflows/shared-return-full-width.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

@@ -1,7 +1,6 @@
 name: Browser and Node Worker smoke
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
   pull_request:
 permissions:
   contents: read

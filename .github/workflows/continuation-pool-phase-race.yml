@@ -2,9 +2,6 @@ name: Async JS continuation pool phases
 on:
   pull_request:
     paths: ['tests/continuation-pool-phase-race.mjs', '.github/workflows/continuation-pool-phase-race.yml', 'src/select-continuation-fence.mjs', 'src/multi-pool-reservation-ledger-v1.mjs']
-  push:
-    branches: [main]
-    paths: ['tests/continuation-pool-phase-race.mjs', '.github/workflows/continuation-pool-phase-race.yml', 'src/select-continuation-fence.mjs', 'src/multi-pool-reservation-ledger-v1.mjs']
   workflow_dispatch:
 permissions:
   contents: read

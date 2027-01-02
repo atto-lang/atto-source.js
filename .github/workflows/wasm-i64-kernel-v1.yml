@@ -1,19 +1,6 @@
 name: Checked i64 Wasm kernel qualification
 on:
-  push:
-    branches: [main, 'feat/checked-i64-wasm-kernel-v1-20261212', 'feat/hybrid-checked-division-20261212', 'feat/hybrid-checked-mul-mod-20261212']
-    paths:
-      - 'src/program-v2.mjs'
-      - 'src/program-ir-v2.mjs'
-      - 'src/wasm-i64-kernel-v1.mjs'
-      - 'tests/wasm-i64-kernel-v1.test.mjs'
-      - 'tests/wasm-i64-division-v1.test.mjs'
-      - 'tests/wasm-i64-mul-mod-v1.test.mjs'
-      - 'verification/formal/checked-i64-wasm-mul-mod.smt2'
-      - 'tests/fixtures/research-lazy-division-corpus-v1.json'
-      - 'verification/formal/qualified-provider-status-publication.smt2'
-      - 'verification/formal/checked-i64-wasm-overflow.smt2'
-      - '.github/workflows/wasm-i64-kernel-v1.yml'
+  workflow_dispatch:
   pull_request:
     paths:
       - 'src/program-v2.mjs'

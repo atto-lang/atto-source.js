@@ -2,9 +2,7 @@ name: JavaScript bounded growable Array guests
 on:
   pull_request:
     paths: ['src/**','tests/growing-array*','.github/workflows/growing-array-guest-v1.yml']
-  push:
-    branches: [main]
-    paths: ['src/**','tests/growing-array*','.github/workflows/growing-array-guest-v1.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

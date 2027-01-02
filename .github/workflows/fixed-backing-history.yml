@@ -2,9 +2,7 @@ name: Fixed backing history refinement
 on:
   pull_request:
     paths: ['src/multi-pool*','tests/multi-pool-backing*-v1.mjs','.github/workflows/fixed-backing-history.yml']
-  push:
-    branches: [main]
-    paths: ['src/multi-pool*','tests/multi-pool-backing*-v1.mjs','.github/workflows/fixed-backing-history.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

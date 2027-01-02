@@ -2,9 +2,6 @@ name: Counted scalar guest regression gate
 on:
   pull_request:
     paths: ["src/counted-select-ready-compiler.mjs","src/counted-select-i64-*.mjs","src/select-continuation-fence.mjs","tests/counted-*.test.mjs","tests/fixtures/counted-parse-depth-v1.json","tests/fixtures/counted-dynamic-overflow-v1.json","tests/fixtures/counted-generated-overflow-v1.json",".github/workflows/counted-scalar-guest-gate.yml"]
-  push:
-    branches: [main]
-    paths: ["src/counted-select-ready-compiler.mjs","src/counted-select-i64-*.mjs","src/select-continuation-fence.mjs","tests/counted-*.test.mjs","tests/fixtures/counted-parse-depth-v1.json","tests/fixtures/counted-dynamic-overflow-v1.json","tests/fixtures/counted-generated-overflow-v1.json",".github/workflows/counted-scalar-guest-gate.yml"]
   workflow_dispatch:
 permissions:
   contents: read

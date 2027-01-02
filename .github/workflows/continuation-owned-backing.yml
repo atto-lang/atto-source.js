@@ -2,9 +2,7 @@ name: Actual continuation backing retention
 on:
   pull_request:
     paths: ['src/continuation-backing-v1.mjs','tests/continuation-backing-v1.mjs','src/multi-pool-scoped-backing-v1.mjs','src/multi-pool-reservation-ledger-v1.mjs','.github/workflows/continuation-owned-backing.yml']
-  push:
-    branches: [main]
-    paths: ['src/continuation-backing-v1.mjs','tests/continuation-backing-v1.mjs','src/multi-pool-scoped-backing-v1.mjs','src/multi-pool-reservation-ledger-v1.mjs','.github/workflows/continuation-owned-backing.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

@@ -2,9 +2,6 @@ name: Cooperation redispatch host refinement
 on:
   pull_request:
     paths: ['src/batched-cooperation.mjs', 'tests/batched-cooperation-redispatch.test.mjs', '.github/workflows/cooperation-redispatch-host.yml', 'tests/batched-cooperation-host.test.mjs']
-  push:
-    branches: [main]
-    paths: ['src/batched-cooperation.mjs', 'tests/batched-cooperation-redispatch.test.mjs', '.github/workflows/cooperation-redispatch-host.yml', 'tests/batched-cooperation-host.test.mjs']
   workflow_dispatch:
 permissions:
   contents: read

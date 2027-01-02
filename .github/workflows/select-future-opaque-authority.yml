@@ -2,9 +2,7 @@ name: Select Future authority
 on:
   pull_request:
     paths: ['src/selectable*future*.mjs','tests/select*future*.test.mjs','.github/workflows/select-future-opaque-authority.yml']
-  push:
-    branches: [main]
-    paths: ['src/selectable*future*.mjs','tests/select*future*.test.mjs','.github/workflows/select-future-opaque-authority.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

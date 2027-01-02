@@ -6,12 +6,6 @@ on:
       - 'tools/actor-trace-v2/**'
       - 'contracts/actor-trace-v2.json'
       - '.github/workflows/actor-trace-lifecycle-reference.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'tests/actor_trace_typed_lifecycle_model.rs'
-      - 'tools/actor-trace-v2/**'
-      - 'contracts/actor-trace-v2.json'
   workflow_dispatch:
 permissions:
   contents: read

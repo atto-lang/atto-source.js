@@ -4,11 +4,6 @@ on:
     paths:
       - 'tests/actor-execution-effect-reference.test.mjs'
       - '.github/workflows/actor-execution-effect-reference.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'tests/actor-execution-effect-reference.test.mjs'
-      - '.github/workflows/actor-execution-effect-reference.yml'
   workflow_dispatch:
 permissions:
   contents: read

@@ -2,9 +2,6 @@ name: JS compiled cleanup ready backpressure
 on:
   pull_request:
     paths: ['tests/scheduled-unwind-ready-backpressure.test.mjs', '.github/workflows/js-compiled-unwind-ready-backpressure.yml', 'src/**']
-  push:
-    branches: [main]
-    paths: ['tests/scheduled-unwind-ready-backpressure.test.mjs', '.github/workflows/js-compiled-unwind-ready-backpressure.yml', 'src/**']
   workflow_dispatch:
 permissions:
   contents: read
