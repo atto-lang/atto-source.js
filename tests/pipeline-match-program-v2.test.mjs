@@ -71,7 +71,7 @@ test('bounded integer membership executes actual compiled ESM and preserves one 
   assert.equal(guest.miss(),0n);
   const boundary=await load('pub fnc main():int { return -9223372036854775808 |> match over in [-9223372036854775808, 0] -> 42, on _ -> 0 end; }');
   assert.equal(boundary.main(),42n);
-  const lazy=await load('pub fnc main(int x):int { return match x over in [1,2] -> 42, on _ -> 1 / (x - x) end; }');
+  const lazy=await load('pub fnc main(int x):int { return match x over in [1,2] -> 42, on _ -> Integer.div_trunc(1, x - x) end; }');
   assert.equal(lazy.main(2n),42n);
 });
 test('static int type lists use checked scalar exhaustiveness',async()=>{
@@ -154,7 +154,7 @@ test('compile-time bool Pattern collections execute the original subject once',a
   const branch=await load('pub fnc main(bool x):int { return match x over on false -> 30,on true -> 42 end; }');
   assert.equal(branch.main(false),30n);
   assert.equal(branch.main(true),42n);
-  const lazy=await load('pub fnc main(bool x,int n):int { return match x over on true -> 42,on false -> 1 / (n-n) end; }');
+  const lazy=await load('pub fnc main(bool x,int n):int { return match x over on true -> 42,on false -> Integer.div_trunc(1, n-n) end; }');
   assert.equal(lazy.main(true,0n),42n);
 });
 test('bool pattern domain cannot coerce integers or fabricate exhaustiveness',()=>{
@@ -176,7 +176,7 @@ test('owner exact mixed Pattern[] syntax preserves checked guest dispatch',async
   }
   assert.equal((await load(prefix+'pub fnc main():int { return match 5 over in ps when false -> 0, on _ -> 42 end; }')).main(),42n);
   assert.equal((await load(prefix+'pub fnc main():int { return match 7 over in ps when true -> 42 end; }')).main(),42n);
-  assert.equal((await load(prefix+'pub fnc main():int { return match 5 over in ps when false -> 1 / 0, on _ -> 42 end; }')).main(),42n);
+  assert.equal((await load(prefix+'pub fnc main():int { return match 5 over in ps when false -> Integer.div_trunc(1, 0), on _ -> 42 end; }')).main(),42n);
   for(const tail of [
     'pub fnc main():int { return match 5 over in ps when false -> 42 end; }',
     'pub fnc main():int { return match 5 over in ps when false -> true, on _ -> 42 end; }',

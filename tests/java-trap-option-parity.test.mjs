@@ -7,7 +7,7 @@ async function guest(s){
   return import('data:text/javascript;charset=utf-8,'+encodeURIComponent(esm));
 }
 test('trap wraps Option as Ok(payload), including None; nested trap preserves Result',async()=>{
-  for(const [s,want] of [["pub fnc main():int{val x=trap Some(42);return Option.unwrap_or(x.unwrap(),0);}","42"],["pub fnc main():int{val x=trap! None;return x.is_ok()?Option.unwrap_or(x.unwrap(),42):0;}","42"],["pub fnc main():int{val x=trap Some(42);val y=trap x;return Option.unwrap_or(y.unwrap(),0);}","42"],["pub fnc main():int{val x=trap None;val y=trap! x;return y.is_ok()?Option.unwrap_or(y.unwrap(),42):0;}","42"],["pub fnc main():Option<int>{val x=trap Some(42);return x.unwrap();}","Some"],["pub fnc main():Option<int>{val x=trap None;return x.unwrap();}","None"],["fnc payload(int d):Option<int>{return Some(42/d);} pub fnc main():int{val x=trap payload(0);return x.is_err()?42:0;}","42"],["fnc payload(int d):Option<int>{return Some(42/d);} pub fnc main():int{val x=trap! payload(1);return Option.unwrap_or(x.unwrap(),0);}","42"],["pub fnc main():int{val x=trap Ok(42);val y=trap x;return y.unwrap();}","42"],["pub fnc main():int{val x=trap Err(7);return x.is_err()?42:0;}","42"],["pub fnc main():int{val x=trap (7/0);return x.is_err()?42:0;}","42"]]){
+  for(const [s,want] of [["pub fnc main():int{val x=trap Some(42);return Option.unwrap_or(x.unwrap(),0);}","42"],["pub fnc main():int{val x=trap! None;return x.is_ok()?Option.unwrap_or(x.unwrap(),42):0;}","42"],["pub fnc main():int{val x=trap Some(42);val y=trap x;return Option.unwrap_or(y.unwrap(),0);}","42"],["pub fnc main():int{val x=trap None;val y=trap! x;return y.is_ok()?Option.unwrap_or(y.unwrap(),42):0;}","42"],["pub fnc main():Option<int>{val x=trap Some(42);return x.unwrap();}","Some"],["pub fnc main():Option<int>{val x=trap None;return x.unwrap();}","None"],["fnc payload(int d):Option<int>{return Some(Integer.div_trunc(42, d));} pub fnc main():int{val x=trap payload(0);return x.is_err()?42:0;}","42"],["fnc payload(int d):Option<int>{return Some(Integer.div_trunc(42, d));} pub fnc main():int{val x=trap! payload(1);return Option.unwrap_or(x.unwrap(),0);}","42"],["pub fnc main():int{val x=trap Ok(42);val y=trap x;return y.unwrap();}","42"],["pub fnc main():int{val x=trap Err(7);return x.is_err()?42:0;}","42"],["pub fnc main():int{val x=trap (Integer.div_trunc(7, 0));return x.is_err()?42:0;}","42"]]){
     const got=(await guest(s)).main();
     if(want==='Some'||want==='None'){
       assert.equal(got.kind,want,s);assert.equal(got.value,want==='Some'?42n:null);assert.ok(Object.isFrozen(got));
@@ -30,7 +30,7 @@ test('trapOption IR is type- and scope-checked',()=>{
   }
 });
 test('failed unwrap of Result<Option<int>,Error> is an ordinary guest error',async()=>{
-  const source="fnc payload():Option<int>{return Some(7/0);} fnc bad():int{val x=trap payload();return Option.unwrap_or(x.unwrap(),0);}";
+  const source="fnc payload():Option<int>{return Some(Integer.div_trunc(7, 0));} fnc bad():int{val x=trap payload();return Option.unwrap_or(x.unwrap(),0);}";
   const captured=await guest(source+" pub fnc main():int{val x=trap! bad();return x.is_err()?42:0;}");
   assert.equal(captured.main(),42n);
   const uncaught=await guest(source+" pub fnc main():int{return bad();}");

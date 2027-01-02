@@ -19,9 +19,10 @@ test('canonical CFG comes from checked program-v2 IR, not legacy wrap model',()=
   assert.equal(indexCfgV1(chain,'src/μ.atto'),out);
   assert.equal(compileAttoScalarV1(chain),before);
 });
+const operation=(op,a,b)=>op==='div_trunc'?'Integer.div_trunc('+a+', '+b+')':a+' '+op+' '+b;
 test('checked arithmetic opcode identity and unsupported forms',()=>{
-  for(const [operator,op] of [['+','CheckedAdd'],['-','CheckedSubtract'],['*','CheckedMultiply'],['/','CheckedDivide']]){
-    const src='fnc main(): int { return 40 '+operator+' 2; }';
+  for(const [operator,op] of [['+','CheckedAdd'],['-','CheckedSubtract'],['*','CheckedMultiply'],['div_trunc','CheckedDivide']]){
+    const src='fnc main(): int { return '+operation(operator,'40','2')+'; }';
     assert.equal(JSON.parse(indexCfgV1(src,'main.atto')).functions[0].blocks[0].ops[2].op,op);
   }
   for(const source of ['fnc main(): int { return 5 % 2; }','fnc main(): int { return unknown(1); }',
@@ -31,7 +32,7 @@ test('checked arithmetic opcode identity and unsupported forms',()=>{
 });
 
 test('canonical public main CFG matches actual checked ESM guest operations',async()=>{
-  for(const [expr,op] of [['40 + 2','CheckedAdd'],['44 - 2','CheckedSubtract'],['6 * 7','CheckedMultiply'],['84 / 2','CheckedDivide']]){
+  for(const [expr,op] of [['40 + 2','CheckedAdd'],['44 - 2','CheckedSubtract'],['6 * 7','CheckedMultiply'],['Integer.div_trunc(84, 2)','CheckedDivide']]){
     const source='pub fnc main(): int { return '+expr+'; }\n';
     const cfg=JSON.parse(indexCfgV1(source,'scalar.atto'));
     assert.equal(cfg.source_sha256,createHash('sha256').update(source).digest('hex'));
@@ -51,7 +52,7 @@ test('canonical public main CFG matches actual checked ESM guest operations',asy
 test('public checked guest preserves intermediate overflow and divide-by-zero',async()=>{
   for(const [expr,op,diagnostic] of [
     ['(9223372036854775807 + 1) - 1','CheckedAdd',/ORES_I64_OVERFLOW/],
-    ['42 / 0','CheckedDivide',/ORES_I64_DIVISION_BY_ZERO/]
+    ['Integer.div_trunc(42, 0)','CheckedDivide',/ORES_I64_DIVISION_BY_ZERO/]
   ]){
     const source='pub fnc main(): int { return '+expr+'; }\n';
     const cfg=JSON.parse(indexCfgV1(source,'failure.atto'));
@@ -74,10 +75,10 @@ test('checked CFG and generated ESM agree with independent signed-i64 boundary o
   // Spell MIN using valid representable operands. Do not assume that the
   // parser accepts a positive literal of magnitude 2^63.
   const literal=n=>n===min?'(-9223372036854775807 - 1)':String(n);
-  const ops=[['+','CheckedAdd'],['-','CheckedSubtract'],['*','CheckedMultiply'],['/','CheckedDivide']];
+  const ops=[['+','CheckedAdd'],['-','CheckedSubtract'],['*','CheckedMultiply'],['div_trunc','CheckedDivide']];
   const results={success:0,overflow:0,zero:0};
   for(const [operator,opcode] of ops)for(const a of points)for(const b of points){
-    const source='fnc calculate(int lhs, int rhs): int { return lhs '+operator+' rhs; }\n'+
+    const source='fnc calculate(int lhs, int rhs): int { return '+operation(operator,'lhs','rhs')+'; }\n'+
       'pub fnc main(): int { return calculate('+literal(a)+', '+literal(b)+'); }\n';
     const unit='boundary.atto';
     const wire=indexCfgV1(source,unit), cfg=JSON.parse(wire);
@@ -118,7 +119,7 @@ test('checked CFG and generated ESM agree with independent signed-i64 boundary o
     assert.deepEqual(call.args.map(id=>values.get(id)),[a,b]);
     const esm=compileAttoScalarV1(source);
     const ns=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(esm));
-    if(operator==='/'&&b===0n){
+    if(operator==='div_trunc'&&b===0n){
       assert.throws(()=>ns.main(),/ORES_I64_DIVISION_BY_ZERO/);results.zero++;
       continue;
     }
@@ -135,8 +136,8 @@ test('checked CFG and generated ESM agree with independent signed-i64 boundary o
 
 test('CFG operation order and native ESM preserve the first checked error',async()=>{
   for(const [expr,first,second,diagnostic] of [
-    ['(42 / 0) + (9223372036854775807 + 1)','CheckedDivide','CheckedAdd',/ORES_I64_DIVISION_BY_ZERO/],
-    ['(9223372036854775807 + 1) + (42 / 0)','CheckedAdd','CheckedDivide',/ORES_I64_OVERFLOW/]
+    ['Integer.div_trunc(42, 0) + (9223372036854775807 + 1)','CheckedDivide','CheckedAdd',/ORES_I64_DIVISION_BY_ZERO/],
+    ['(9223372036854775807 + 1) + Integer.div_trunc(42, 0)','CheckedAdd','CheckedDivide',/ORES_I64_OVERFLOW/]
   ]){
     const source='pub fnc main(): int { return '+expr+'; }\n';
     const cfg=JSON.parse(indexCfgV1(source,'first-error.atto'));

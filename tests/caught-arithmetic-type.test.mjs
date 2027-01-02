@@ -5,8 +5,8 @@ const MIN=-(1n<<63n),MAX=(1n<<63n)-1n;
 const edges=[MIN,MIN+1n,-3037000500n,-3037000499n,-2n,-1n,0n,1n,2n,3037000499n,3037000500n,MAX-1n,MAX];
 const source=`
 fnc multiply(int a,int b):int{return a*b;}
-pub fnc selective(int a,int b,int d):int{try{return multiply(a,b)/d;}catch(err){if err is type ArithmeticOverflowError {return 73;}else{throw err;}}finally{}}
-pub fnc zero_only(int a,int b,int d):int{try{return multiply(a,b)/d;}catch(err){if err is type DivisionByZeroError {return 99;}else{throw err;}}}
+pub fnc selective(int a,int b,int d):int{try{return Integer.div_trunc(multiply(a,b), d);}catch(err){if err is type ArithmeticOverflowError {return 73;}else{throw err;}}finally{}}
+pub fnc zero_only(int a,int b,int d):int{try{return Integer.div_trunc(multiply(a,b), d);}catch(err){if err is type DivisionByZeroError {return 99;}else{throw err;}}}
 pub fnc ordinary():int{try{throw new Error("ordinary");}catch(err){if err is type ArithmeticOverflowError {return 73;}else{throw err;}}}
 pub fnc terminal():int{try{panic! new Error("terminal");}catch(err){if err is type ArithmeticOverflowError {return 73;}else{throw err;}}}
 `;

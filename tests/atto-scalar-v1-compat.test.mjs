@@ -19,10 +19,10 @@ test('current lexical and scalar boundaries are authoritative',async()=>{
 test('checked arithmetic agrees with independent widened integer oracle at boundaries',async()=>{
  const values=[-(1n<<63n),-(1n<<63n)+1n,-3037000500n,-2n,-1n,0n,1n,2n,3037000500n,(1n<<63n)-2n,(1n<<63n)-1n];
  const min=values[0],max=values.at(-1);
- for(const [op,oracle] of [['+',(a,b)=>a+b],['-',(a,b)=>a-b],['*',(a,b)=>a*b],['/',(a,b)=>a/b],['^^',(a,b)=>a^b]]){
-  const f=(await guest('pub fnc f(int a,int b):int{return a'+op+'b;}')).f;
+ for(const [op,oracle] of [['+',(a,b)=>a+b],['-',(a,b)=>a-b],['*',(a,b)=>a*b],['div_trunc',(a,b)=>a/b],['^^',(a,b)=>a^b]]){
+  const f=(await guest('pub fnc f(int a,int b):int{return '+(op==='div_trunc'?'Integer.div_trunc(a,b)':'a'+op+'b')+';}')).f;
   for(const a of values)for(const b of values){
-   if(op==='/'&&b===0n){assert.throws(()=>f(a,b),/DIVISION_BY_ZERO/);continue;}
+   if(op==='div_trunc'&&b===0n){assert.throws(()=>f(a,b),/DIVISION_BY_ZERO/);continue;}
    const want=oracle(a,b);if(want<min||want>max)assert.throws(()=>f(a,b),/OVERFLOW/);else assert.equal(f(a,b),want);
   }
  }

@@ -75,7 +75,7 @@ test('sixteen sequential joins retain one continuation and reject invalid scope 
 
 
 test('two-arm joins preserve exact arithmetic failure and lazy evaluation',async()=>{
- const text='pub fnc refine(int selector, int initial, int divisor): int { let int q = initial; if (selector / divisor) > 0 then set q <- q + 1; else set q <- q - 1; fi return q; }';
+ const text='pub fnc refine(int selector, int initial, int divisor): int { let int q = initial; if (Integer.div_trunc(selector, divisor)) > 0 then set q <- q + 1; else set q <- q - 1; fi return q; }';
  const ir=compileToProgramIRV2(text),f=ir.functions.find(x=>x.name==='refine');
  assert.ok(f);assert.equal(f.body.body.init.kind,'if');
  const js=compileProgramIRV2(JSON.parse(JSON.stringify(ir)));

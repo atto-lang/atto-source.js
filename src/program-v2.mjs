@@ -66,6 +66,9 @@ export class ProgramCompileError extends Error {
   }
 }
 const fail = (message, loc, code=null) => {throw new ProgramCompileError(message, loc, code);};
+// atto-spec decisions/2026-12-31: this profile does not lower that double yet,
+// and it must not return a truncated integer instead.
+const INT_DIVISION="E_INT_DIVISION: '/' on two integers gives a double, which this compiler does not support here; use Integer.div_trunc(a, b) for whole-number division";
 const sourceLineEnd = ch => ch==='\n'||ch==='\r'||ch==='\u0085'||ch==='\u2028'||ch==='\u2029';
 
 /**
@@ -2862,6 +2865,7 @@ class Parser {
         }else{
           left={kind:compare?'compare':'binary',
             op:op==='eq'?'==':op==='neq'?'!=':op==='^^'?'^':op,left,right};
+          if(op==='/')left.at=token;
         }
       }
       return left;
@@ -3066,7 +3070,10 @@ class Parser {
           break;
         case 'neg':return {kind:'neg',inner:child(e.inner)};
         case 'binary':
-          if(['+','-','*','/'].includes(e.op))return {kind:'binary',op:e.op,left:child(e.left),right:child(e.right)};
+          // A named stage has int operands only.
+          if(e.op==='/')fail(INT_DIVISION,e.at??at);
+          if(['+','-','*','div_trunc'].includes(e.op))
+            return {kind:'binary',op:e.op==='div_trunc'?'/':e.op,left:child(e.left),right:child(e.right)};
           break;
         case 'match':
           if(e.arms.some(a=>a.guardFalse))fail('guarded match in closed named stage unsupported',at,'E_NAMED_STAGE_PROFILE');
@@ -3299,8 +3306,9 @@ class Parser {
     // Named integer operations retain their semantics; raw % remains reserved.
     // The binary ops below are internal IR names, never source syntax.
     if(qualifier==='Integer'){
-      const ops={rem:'%',mod:'mod',bit_xor:'^'};
-      if(!Object.hasOwn(ops,symbol))fail('Integer.'+symbol+' is unsupported; use Integer.rem, Integer.mod or Integer.bit_xor',token);
+      // div_trunc stays distinct from source '/' until operand types are known.
+      const ops={div_trunc:'div_trunc',rem:'%',mod:'mod',bit_xor:'^'};
+      if(!Object.hasOwn(ops,symbol))fail('Integer.'+symbol+' is unsupported; use Integer.div_trunc, Integer.rem, Integer.mod or Integer.bit_xor',token);
       if(args.length!==2)fail('Integer.'+symbol+' requires two arguments',token);
       if(args.some(a=>a.name!==null))fail('Integer.'+symbol+' takes positional arguments',token);
       return {kind:'binary',op:ops[symbol],left:args[0].expr,right:args[1].expr};
@@ -4823,7 +4831,9 @@ function resolveProgram(parsed, indexLocals) {
           if(lt!=='float'||rt!=='float'||!['+','-','*','/'].includes(expr.op))fail('explicit float operands required');
           return {kind:'floatBin',op:expr.op,left,right};
         }
-        return {kind:'binary',op:expr.op,left,right};
+        if(expr.op==='/')fail(INT_DIVISION,expr.at);
+        // The typed IR names the checked truncating quotient '/'.
+        return {kind:'binary',op:expr.op==='div_trunc'?'/':expr.op,left,right};
       }
       case 'compare': {
         const left=resolve(expr.left,owner,depth+1,bindings);
@@ -6053,8 +6063,8 @@ export function checkProgramV2(source) {
   return true;
 }
 
-// The current AttoLang scalar contract admits checked truncating division and
-// named Integer.rem/mod, not raw percent syntax. Other program-v2 forms remain restricted.
+// The current AttoLang scalar contract admits the named checked operations
+// Integer.div_trunc, Integer.rem and Integer.mod, not raw slash or percent syntax. Other program-v2 forms remain restricted.
 // Keep this an explicit profile rather than silently changing legacy .ores
 // syntax or treating a broader JS-only feature as verified Java/LLVM parity.
 export function compileToAttoScalarIRV1(source, options) {

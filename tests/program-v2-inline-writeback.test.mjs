@@ -7,7 +7,7 @@ test('program-v2 inline mutable int writeback and error order',async()=>{
   for(const body of [
     'let int n=0;val int r=sync task<int>{set n <- 2;return 40;};return n+r;',
     'let int n=0;val int r=sync task<int>{set n <- n+1;set n <- n+1;return 40;};return n+r;',
-    'let int n=0;val Result<int,Error> r=trap! sync task<int>{set n <- 42;return 1/0;};guard r.is_err(){return 1;}return n;',
+    'let int n=0;val Result<int,Error> r=trap! sync task<int>{set n <- 42;return Integer.div_trunc(1, 0);};guard r.is_err(){return 1;}return n;',
     'let int n=42;val Result<int,Error> r=trap! sync task<int>{set n <- 9223372036854775807+1;return 1;};guard r.is_err(){return 1;}return n;'
   ]) assert.equal(await run(body),42n,body);
   // A value conditional must be pure, also in the arm that is not taken.

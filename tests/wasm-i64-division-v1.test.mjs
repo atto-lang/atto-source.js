@@ -25,9 +25,9 @@ test('emitted Wasm add/sub/div all operand orders, boundary and deterministic fu
 });
 test('shared Cranelift corpus through actual hybrid ESM and ordinary JS ESM',async()=>{
   const bytes=await readFile(new URL('./fixtures/research-lazy-division-corpus-v1.json',import.meta.url));
-  assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),'327ce5e87e0dfee41702c7595cf422ecccd1ba40');
+  assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),'605b683b1edaa46e2875fc2a53b9e5fd8447f2df');
   const corpus=JSON.parse(bytes);
-  const source='pub fnc kernel_div(int a, int b): int {return a / b;}\n'+
+  const source='pub fnc kernel_div(int a, int b): int {return Integer.div_trunc(a, b);}\n'+
     'pub fnc choose(int flag, int a, int b): int {if flag eq 0 then return 42; fi return kernel_div(a,b);}';
   const options={wasmKernels:['kernel_div']};
   const plain=compileProgramV2(source),hybrid=compileProgramV2(source,options);

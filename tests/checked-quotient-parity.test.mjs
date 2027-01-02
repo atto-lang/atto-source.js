@@ -13,11 +13,11 @@ const scalar=expr=>'pub fnc main(): int { return '+expr+'; }';
 test('checked quotient is signed integer, truncates toward zero and associates left', async()=>{
   for (const compile of [compileAttoScalarV1,compileProgramV2]) {
     for (const [expr,expected] of [
-      ['-7 / 3',-2n],['7 / -3',-2n],['-7 / -3',2n],
-      ['7 / 3 * 21',42n],['84 / 2 / 2',21n],['1 + 82 / 2',42n],
-      ['9223372036854775807 / 1',9223372036854775807n],
-      ['-9223372036854775808 / 1',-9223372036854775808n],
-      ['9007199254740993 / 1',9007199254740993n]
+      ['Integer.div_trunc(-7, 3)',-2n],['Integer.div_trunc(7, -3)',-2n],['Integer.div_trunc(-7, -3)',2n],
+      ['Integer.div_trunc(7, 3) * 21',42n],['Integer.div_trunc(Integer.div_trunc(84, 2), 2)',21n],['1 + Integer.div_trunc(82, 2)',42n],
+      ['Integer.div_trunc(9223372036854775807, 1)',9223372036854775807n],
+      ['Integer.div_trunc(-9223372036854775808, 1)',-9223372036854775808n],
+      ['Integer.div_trunc(9007199254740993, 1)',9007199254740993n]
     ]) assert.equal(await run(scalar(expr),compile),expected,expr);
   }
 });
@@ -31,11 +31,28 @@ test('named remainder and modulus are distinct; raw percent remains rejected',as
 });
 test('checked dynamic division failures are distinct provisional root errors',async()=>{
   const source=(expr,arg)=>'pub fnc checked(int d): int { return '+expr+'; } pub fnc main(): int { return checked('+arg+'); }';
-  await assert.rejects(run(source('7 / d','0')),e=>e instanceof RangeError&&e.message==='ORES_I64_DIVISION_BY_ZERO: checked signed 64-bit division by zero');
-  await assert.rejects(run(source('-9223372036854775808 / d','-1')),e=>e instanceof RangeError&&e.message==='ORES_I64_OVERFLOW: checked signed 64-bit overflow');
+  await assert.rejects(run(source('Integer.div_trunc(7, d)','0')),e=>e instanceof RangeError&&e.message==='ORES_I64_DIVISION_BY_ZERO: checked signed 64-bit division by zero');
+  await assert.rejects(run(source('Integer.div_trunc(-9223372036854775808, d)','-1')),e=>e instanceof RangeError&&e.message==='ORES_I64_OVERFLOW: checked signed 64-bit overflow');
   await assert.rejects(run(source('Integer.rem(7,d)','0')),e=>e instanceof RangeError&&e.message==='ORES_I64_DIVISION_BY_ZERO: checked signed 64-bit remainder by zero');
 });
 test('division does not admit noninteger operands',()=>{
-  assert.throws(()=>compileProgramV2(scalar('true / 1')));
-  assert.throws(()=>compileProgramV2(scalar('1 / false')));
+  assert.throws(()=>compileProgramV2(scalar('Integer.div_trunc(true, 1)')));
+  assert.throws(()=>compileProgramV2(scalar('Integer.div_trunc(1, false)')));
+});
+test('slash on two integers is refused wherever an expression may stand',()=>{
+  const refused=/E_INT_DIVISION: '\/' on two integers gives a double.*Integer\.div_trunc\(a, b\).* at 1:\d+/;
+  for(const compile of [compileAttoScalarV1,compileProgramV2])
+    for(const expr of ['7 / 2','7/2','1 + 8 / 3 * 2','1 / 0','true ? 42 : 1 / 0','Integer.div_trunc(7 / 2, 1)','Integer.rem(7 / 2, 1)'])
+      assert.throws(()=>compile(scalar(expr)),refused,expr);
+  for(const source of [
+    'pub fnc main(): int { val int n = 7 / 2; return n; }',
+    'fnc half(int a): int { return a / 2; } pub fnc main(): int { return half(8); }',
+    'fnc unused(int a): int { return a / 2; } pub fnc main(): int { return 1; }',
+    'define class A as pub mtd half(int x): int { return x / 2; } end pub fnc main(): int { val a = new A(); return a.half(8); }'])
+    assert.throws(()=>compileProgramV2(source),refused,source);
+  for(const expr of ['Integer.div_trunc(7)','Integer.div_trunc(7, 2, 1)','Integer.div_floor(7, 2)'])
+    assert.throws(()=>compileProgramV2(scalar(expr)),/error: program v2: Integer\./,expr);
+});
+test('slash on two floats still divides',async()=>{
+  assert.equal(await run('pub fnc main(): float { return 7.0 / 2.0; }',compileProgramV2),3.5);
 });

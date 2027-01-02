@@ -33,6 +33,6 @@ test('public wrapper stays intact',()=>{
   assert.equal(compileProjectedWrapperV1(source),compileProgramV2(source));
 });
 test('nonprofile and recursive programs do not publish optimized code',()=>{
-  assert.throws(()=>compileProjectedWrapperV1('pub fnc main():int{return 8/2;}'),/E_PROJECTED_WRAPPER_PROFILE/);
+  assert.throws(()=>compileProjectedWrapperV1('pub fnc main():int{return Integer.div_trunc(8, 2);}'),/E_PROJECTED_WRAPPER_PROFILE/);
   assert.throws(()=>compileProjectedWrapperV1('fnc recurse(int a):int{return recurse(a);} pub fnc main():int{return recurse(1);}'));
 });

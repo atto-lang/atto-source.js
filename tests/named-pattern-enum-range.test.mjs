@@ -14,7 +14,7 @@ test('signed i64 range partition, alias and fallback execute real emitted ESM',a
     src('define enum P as Small -> on 1..10 end','P.Small -> 0, _ -> 42','11'),
     src('define enum P as All -> on -9223372036854775808..9223372036854775807 end','P.All -> 42','0'),
     src('define enum P as High -> on > 4294967296 end','P.High -> 42, _ -> 0','4294967297'),
-    src(sign,'Sign.Negative -> (1 / 0), Sign.Zero -> 42, Sign.Positive -> (1 / 0)','0')
+    src(sign,'Sign.Negative -> Integer.div_trunc(1, 0), Sign.Zero -> 42, Sign.Positive -> Integer.div_trunc(1, 0)','0')
   ]){
     const ir=validateProgramIRV2(JSON.parse(JSON.stringify(compileToProgramIRV2(source))));
     const esm=compileProgramIRV2(ir);

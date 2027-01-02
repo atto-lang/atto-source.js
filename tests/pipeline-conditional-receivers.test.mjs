@@ -26,9 +26,9 @@ test('ordinary and receiver comparison conditional IR is identical',()=>{
   assert.deepEqual(compileToProgramIRV2(program('42 |> if > 10 then 30 else 20 fi')),expected);
 });
 test('conditional laziness and mandatory evaluation of int type test',async()=>{
-  for(const expr of ['true |> if then 30 else 1 / 0 fi','false |> ? 1 / 0 : 30','42 |> is int ? 30 : 1 / 0'])
+  for(const expr of ['true |> if then 30 else Integer.div_trunc(1, 0) fi','false |> ? Integer.div_trunc(1, 0) : 30','42 |> is int ? 30 : Integer.div_trunc(1, 0)'])
     assert.equal((await load(expr)).main(),30n);
-  const failing=await load('(1 / 0) |> is type int ? 30 : 20');
+  const failing=await load('Integer.div_trunc(1, 0) |> is type int ? 30 : 20');
   assert.throws(()=>failing.main());
 });
 test('malformed and wrong typed receiver stages fail before ESM emission',()=>{

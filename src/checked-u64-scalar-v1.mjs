@@ -2,14 +2,14 @@
 const MAX = (1n << 64n) - 1n;
 const types = new Set(['u64', 'uint']);
 const words = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const reserved = new Set(['pub', 'fnc', 'return', 'u64', 'uint']);
+const reserved = new Set(['pub', 'fnc', 'return', 'u64', 'uint', 'Integer']);
 function fail(message) { throw new SyntaxError('E_U64_PROFILE: ' + message); }
 
 export function compileToCheckedU64IRV1(source) {
   if (typeof source !== 'string' || source.length > 16384) fail('source budget');
   // This explicit profile admits only ASCII identifiers, decimal literals and
   // listed punctuation; no comments, strings, imports or effects.
-  const token = /[ \t\r\n]+|[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[(){}:,;+*\/\-]/y;
+  const token = /[ \t\r\n]+|[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[(){}:,;.+*\/\-]/y;
   const ts = [];
   for (let i = 0; i < source.length;) {
     token.lastIndex = i;
@@ -36,6 +36,11 @@ export function compileToCheckedU64IRV1(source) {
       const raw = ts[at++];
       if (raw.length > 20 || BigInt(raw) > MAX) fail('literal outside u64');
       a = {kind:'literal', value:raw};
+    } else if (peek() === 'Integer') {
+      take('Integer'); take('.'); take('div_trunc'); take('(');
+      const left = expr(depth + 1); take(',');
+      const right = expr(depth + 1); take(')');
+      a = {kind:'binary', op:'/', left, right};
     } else {
       const id = name();
       if (peek() === '(') {
@@ -53,7 +58,10 @@ export function compileToCheckedU64IRV1(source) {
     }
     for (;;) {
       const op = peek();
-      const prec = op === '*' || op === '/' ? 2 : op === '+' || op === '-' ? 1 : 0;
+      // `/` on two integers gives a double (atto-spec decisions/2026-12-31),
+      // which this profile does not have. In the IR, '/' is the quotient.
+      if (op === '/') fail("E_INT_DIVISION: '/' on two integers gives a double, which this compiler does not support here; use Integer.div_trunc(a, b) for whole-number division");
+      const prec = op === '*' ? 2 : op === '+' || op === '-' ? 1 : 0;
       if (prec === 0 || prec < min) break;
       at++;
       if (++nodes > 2048) fail('expression budget');

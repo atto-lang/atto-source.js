@@ -7,7 +7,7 @@ test('numeric integration preserves current-main guard and lazy boolean semantic
   for(const source of [
     'pub fnc main():int { guard false {return 42;} return 0; }',
     'pub fnc main():int {return true && false ? 0 : 42;}',
-    'pub fnc main():int { val int n = 84 / 2; guard n eq 42 {return 0;} return n; }',
+    'pub fnc main():int { val int n = Integer.div_trunc(84, 2); guard n eq 42 {return 0;} return n; }',
   ]){
     const ir=compileToProgramIRV2(source);
     const esm=compileProgramV2(source);
@@ -31,18 +31,18 @@ test('numeric integration does not open unsupported effect and ownership admissi
 const sharedQuotients = [
   {
     "name": "214-checked-literal-quotient.atto",
-    "source": "// expect-exit: 42\npub fnc main(): int {\n  return (7 / 2) * 14 + (-7 / 3) + (7 / -3) + (-7 / -3) + 2;\n}\n",
-    "blob": "957a6b87cbef0fc942d3dccdfc8ae0e23f7e2400"
+    "source": "// expect-exit: 42\npub fnc main(): int {\n  return Integer.div_trunc(7, 2) * 14 + Integer.div_trunc(-7, 3) + Integer.div_trunc(7, -3) + Integer.div_trunc(-7, -3) + 2;\n}\n",
+    "blob": "e035aacc07e44b0c12e1f2ac08e03ca2bbbb00eb"
   },
   {
     "name": "215-checked-literal-quotient-endpoints.atto",
-    "source": "// expect-exit: 42\npub fnc main(): int {\n  return (9007199254740993 / 1 eq 9007199254740993) &&\n         (-9223372036854775808 / 1 eq -9223372036854775808) &&\n         (9223372036854775807 / 2 eq 4611686018427387903)\n         ? 42 : 1;\n}\n",
-    "blob": "09baea8bbd05b4a3ff9e35433214a035d4b74f65"
+    "source": "// expect-exit: 42\npub fnc main(): int {\n  return (Integer.div_trunc(9007199254740993, 1) eq 9007199254740993) &&\n         (Integer.div_trunc(-9223372036854775808, 1) eq -9223372036854775808) &&\n         (Integer.div_trunc(9223372036854775807, 2) eq 4611686018427387903)\n         ? 42 : 1;\n}\n",
+    "blob": "aa374a7eead4813f889b96d555d404bb51c848af"
   },
   {
     "name": "215-checked-literal-quotient-endpoints-v2.atto",
-    "source": "// expect-exit: 42\npub fnc main(): int {\n  return (9007199254740993 / 1 eq 9007199254740993) &&\n         (-9223372036854775808 / 1 eq -9223372036854775808) &&\n         (9223372036854775807 / 2 eq 4611686018427387903) &&\n         (-1 / 2 eq 0) && (1 / -2 eq 0) &&\n         (0 / -9223372036854775808 eq 0) &&\n         (-9223372036854775808 / -9223372036854775808 eq 1) &&\n         (-9223372036854775808 / 3 eq -3074457345618258602) &&\n         (9223372036854775807 / -1 eq -9223372036854775807)\n         ? 42 : 1;\n}\n",
-    "blob": "02108bee34fe4bcd051c22fbfdae0ef950e7c502"
+    "source": "// expect-exit: 42\npub fnc main(): int {\n  return (Integer.div_trunc(9007199254740993, 1) eq 9007199254740993) &&\n         (Integer.div_trunc(-9223372036854775808, 1) eq -9223372036854775808) &&\n         (Integer.div_trunc(9223372036854775807, 2) eq 4611686018427387903) &&\n         (Integer.div_trunc(-1, 2) eq 0) && (Integer.div_trunc(1, -2) eq 0) &&\n         (Integer.div_trunc(0, -9223372036854775808) eq 0) &&\n         (Integer.div_trunc(-9223372036854775808, -9223372036854775808) eq 1) &&\n         (Integer.div_trunc(-9223372036854775808, 3) eq -3074457345618258602) &&\n         (Integer.div_trunc(9223372036854775807, -1) eq -9223372036854775807)\n         ? 42 : 1;\n}\n",
+    "blob": "318e77c09c1bf1548a85fcfa17cabf6ab6c1c155"
   }
 ];
 for (const f of sharedQuotients) test('shared Rust/Forge quotient: '+f.name, async()=>{

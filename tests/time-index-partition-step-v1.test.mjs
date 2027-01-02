@@ -8,7 +8,7 @@ const MIN=-(1n<<63n),MAX=(1n<<63n)-1n;
 const ticks=[MIN,-1n,0n,1n,MAX],coords=[MIN,-1n,0n,1n,2n,3n,MAX-1n,MAX];
 const opt=(got,want)=>{assert.equal(got.kind,want===null?'None':'Some');assert.equal(got.value,want);};
 test('actual emitted search step kernels, host drives full traversal',async()=>{
- assert.equal(createHash('sha1').update('blob '+raw.length+'\0').update(raw).digest('hex'),'415451eaf15409a43d06e7150385ae6737ce6477');
+ assert.equal(createHash('sha1').update('blob '+raw.length+'\0').update(raw).digest('hex'),'712f895bf56d3c72fc7d46c0245ee2f707820c9f');
  const src=raw.toString('utf8'),code=compileProgramIRV2(compileToProgramIRV2(src));assert.equal(code,compileProgramV2(src));
  const m=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
  let transitions=0,searches=0,invalid=0;

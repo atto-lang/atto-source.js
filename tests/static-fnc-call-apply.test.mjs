@@ -23,7 +23,7 @@ test('direct static fnc calls and immediate Tuple/Record apply share typed call 
   assert.equal(await execute('fnc f():int{return 42;} pub fnc main():int{return f.apply({});}'),42n);
 });
 test('Record fields evaluate in source order before formal permutation',async()=>{
-  const src='fnc divzero():int{return 1/0;} fnc overflow():int{return 9223372036854775807+1;} '+source('f.apply({y:divzero(),x:overflow()})');
+  const src='fnc divzero():int{return Integer.div_trunc(1, 0);} fnc overflow():int{return 9223372036854775807+1;} '+source('f.apply({y:divzero(),x:overflow()})');
   await assert.rejects(()=>execute(src),/ORES_I64_DIVISION_BY_ZERO/);
   await assert.rejects(()=>execute(src.replace('y:divzero(),x:overflow()','y:=divzero(),x:=overflow()')),/ORES_I64_DIVISION_BY_ZERO/);
 });

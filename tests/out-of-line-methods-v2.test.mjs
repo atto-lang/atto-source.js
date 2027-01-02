@@ -89,7 +89,7 @@ test('a void method call is a statement and keeps its arguments evaluated in ord
   assert.equal(ir.functions[0].body.kind,'seqVoidCall');
   assert.equal(ir.functions[0].body.call.kind,'methodCall');
   assert.equal((await importEsm(compileProgramIRV2(JSON.parse(JSON.stringify(ir))))).main(),42n);
-  const trap=await load(file(X,V,'fnc bad(int a): int { return 1 / a; }',
+  const trap=await load(file(X,V,'fnc bad(int a): int { return Integer.div_trunc(1, a); }',
     main('val x = new X(); x.v(bad(0), true); return 42;')));
   assert.throws(()=>trap.main(),/DIVISION_BY_ZERO/);
 });

@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {compileProgramV2,compileToProgramIRV2,compileProgramIRV2} from '../src/program-v2.mjs';
 const bytes=readFileSync(new URL('./fixtures/research-lazy-division-corpus-v1.json',import.meta.url));
-assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),'327ce5e87e0dfee41702c7595cf422ecccd1ba40');
+assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),'605b683b1edaa46e2875fc2a53b9e5fd8447f2df');
 const corpus=JSON.parse(bytes);
 test('checked division observes only the selected guest arm',async()=>{
  const ir=compileToProgramIRV2(corpus.source),esm=compileProgramV2(corpus.source);

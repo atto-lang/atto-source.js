@@ -7,9 +7,9 @@ pub fnc direct(int a,int b,int c): int { return a*b; }
 pub fnc unused(int a,int b,int c): int { val int x=a*b; return 0; }
 pub fnc nested(int a,int b,int c): int { val int x=product(a,b); return x*c; }
 pub fnc selected(int a,int b,int c): int { if c eq 0 { return a*b; } return b*c; }
-pub fnc quotient(int a,int b,int c): int { return a/b; }
+pub fnc quotient(int a,int b,int c): int { return Integer.div_trunc(a, b); }
 pub fnc remainder(int a,int b,int c): int { return Integer.rem(a,b); }
-pub fnc first(int a,int b,int c): int { val int x=a*b; return x/c; }
+pub fnc first(int a,int b,int c): int { val int x=a*b; return Integer.div_trunc(x, c); }
 `;
 function checked(x) { return x<lo||x>hi?['OVERFLOW']:['ok',x]; }
 function quotient(a,b) { return b===0n?['DIVISION_BY_ZERO']:checked(a/b); }

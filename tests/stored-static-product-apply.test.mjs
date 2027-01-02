@@ -26,7 +26,7 @@ test('initializers are eagerly evaluated once before application and in source o
   assert.ok(target>=0);
   function count(x){return !x||typeof x!=='object'?0:Number(x.kind==='call'&&x.target===target)+Object.values(x).reduce((n,v)=>n+count(v),0);}
   assert.equal(count(ir.functions.find(f=>f.name==='main')),1,'initializer not duplicated by reuse');
-  const fail='fnc divzero():int{return 1/0;} fnc overflow():int{return 9223372036854775807+1;} '+src('const r=Record.of(y:=divzero(),x:=overflow());return 0;');
+  const fail='fnc divzero():int{return Integer.div_trunc(1, 0);} fnc overflow():int{return 9223372036854775807+1;} '+src('const r=Record.of(y:=divzero(),x:=overflow());return 0;');
   await assert.rejects(()=>execute(fail),/ORES_I64_DIVISION_BY_ZERO/);
 });
 test('escape, collision, wrong shape and shadowed factory remain rejected',()=>{

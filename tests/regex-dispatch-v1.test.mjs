@@ -25,7 +25,7 @@ test('full-string scalar semantics and empty acceptance',async()=>{
   }
 });
 test('overlap witness, first priority, shadow and lazy unselected arm',async()=>{
-  const arms='regex! a -> 4, regex! b -> 8, _ -> 1 / 0';
+  const arms='regex! a -> 4, regex! b -> 8, _ -> Integer.div_trunc(1, 0)';
   assert.throws(()=>compileProgramV2(guest('[0-9]{3}','123',arms)),/E_REGEX_OVERLAP.*"000"/);
   for(const s of ['123','1234'])assert.equal((await load(compileProgramV2(guest('[0-9]{3}',s,arms,true)))).f(),s==='123'?4n:8n);
   assert.throws(()=>compileProgramV2(guest('[0-9]{3}','123','regex! b -> 1, regex! a -> 2, _ -> 3',true)),/E_REGEX_UNREACHABLE/);
