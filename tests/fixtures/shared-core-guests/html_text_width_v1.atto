@@ -1,0 +1,29 @@
+// Guest for stdlib/core/html_text_width_v1.atto. Append this file to the unit, compile, and call
+// main(): 42 is success, any other value names the failing check.
+
+// Bytes written for one octet: &amp; is 5, &lt; and &gt; are 4, &quot; is 6,
+// &#39; is 5, and NUL becomes U+FFFD, which is 3 bytes in UTF-8.
+fnc width(int octet): int {
+  if octet < 0 || octet > 255 do return -1; fi
+  if octet == 38 || octet == 39 do return 5; fi
+  if octet == 60 || octet == 62 do return 4; fi
+  if octet == 34 do return 6; fi
+  if octet == 0 do return 3; fi
+  return 1;
+}
+
+pub fnc main(): int {
+  for (let int octet = -2; octet <= 257; set octet <- octet + 1) do
+    val int bytes = width(octet);
+    if html_text_width_v1.octet_width(octet) != bytes do return 2; fi
+    for (let int capacity = -1; capacity <= 7; set capacity <- capacity + 1) do
+      let int expected = -1;
+      if bytes > 0 && capacity >= 1 && 1 + bytes <= capacity do set expected <- 1 + bytes; fi
+      if html_text_width_v1.checked_step(1, capacity, octet) != expected do return 3; fi
+    done
+  done
+  if html_text_width_v1.checked_step(-1, 10, 65) != -1 || html_text_width_v1.checked_step(0, 6, 34) != 6 || html_text_width_v1.checked_step(0, 5, 34) != -1 do return 4; fi
+  if html_text_width_v1.checked_step(9223372036854775806, 9223372036854775807, 65) != 9223372036854775807 do return 5; fi
+  if html_text_width_v1.checked_step(9223372036854775806, 9223372036854775807, 60) != -1 || html_text_width_v1.checked_step(9223372036854775807, 9223372036854775807, 65) != -1 do return 6; fi
+  return 42;
+}

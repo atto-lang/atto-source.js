@@ -652,9 +652,10 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
               if(!localWritable.has(st.slot)||!local.includes(st.slot))fail('assignment outside ordinary loop state');
               return {kind:'set',slot:st.slot,value:operand(st.value,'int',local,d)};
             }
-            if(k.value==='bind'||k.value==='mutableBind'){
+            if(['bind','boolBind','mutableBind'].includes(k.value)){
               record(st,['kind','slot','init'],'ordinary loop binding');
-              const init=operand(st.init,'int',local,d),id=slot(st.slot);local.push(id);
+              const init=operand(st.init,k.value==='boolBind'?'bool':'int',local,d),id=slot(st.slot);local.push(id);
+              if(k.value==='boolBind')boolSlots[owner].add(id);
               if(k.value==='mutableBind')localWritable.add(id);
               return {kind:k.value,slot:id,init};
             }

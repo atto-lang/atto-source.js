@@ -58,10 +58,15 @@ width sources need no envelope. All use the same static source parser,
 checked IR, module visibility validation, and emitted ESM as the numeric
 compatibility path. The linker currently admits one dependency-free unit.
 
-The guest test invokes actual linked guest functions on Node across bounded
-and signed-i64 boundary vectors; the upstream fixtures also exercise general
-counted-loop syntax, which this profile currently rejects. `arena_plan` and
-`capacity_plan` provide scalar allocation-policy calculations. The local
+The guest tests invoke actual linked guest functions on Node across bounded
+and signed-i64 boundary vectors. The four unmodified common-source guest
+fixtures are pinned by SHA-256 and run through the CLI using the shared
+fixture contract of appending the guest to its source unit. They exercise
+canonical `for (let int i = start; condition; set i <- update) do ... done`
+syntax with lexical scalar integer binders and immutable boolean locals.
+The existing ordinary-loop IR preserves scope, nearest-loop exits and cleanup
+ordering, and rejects unsupported update targets and non-scalar loop state.
+`arena_plan` and `capacity_plan` provide scalar allocation-policy calculations. The local
 heap-backed `Vec<T>` and the arena accounting compatibility sources keep their
 existing interfaces. HTML width and the byte-lane operations are numeric
 primitives for future hosted adapters. Any physical allocation or I/O requires

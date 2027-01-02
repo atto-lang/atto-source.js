@@ -6,6 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {compileCoreLinkedProgram} from '../src/core-static-link.mjs';
+import {compileProgramV2, compileToProgramIRV2, compileProgramIRV2} from '../src/program-v2.mjs';
 import {bundledCoreUnit} from '../src/shared-core-units.mjs';
 
 const lock = JSON.parse(await readFile('vendor/atto-stdlib/lock.json', 'utf8'));
@@ -211,3 +212,41 @@ test('shared imports keep closed namespace and source admission', async () => {
   assert.throws(() => compileCoreLinkedProgram(app, source.replace('pub fnc next_capacity', 'fnc next_capacity')), /private module member/);
   assert.throws(() => compileCoreLinkedProgram(app, 'define module bad as\n' + source + '\nend'), /error:/);
 });
+
+// The common-source fixture contract is append the exact guest bytes to the
+// exact library unit and call main. Exercise the compiler CLI and original
+// fixture without rewriting its loop or policy assertions.
+const fixtureHashes = {
+  arena_plan: 'a535473bb280e31c7532f77b765fb57071b8d14af974d10f6c365908aa304743',
+  capacity_plan: 'a9e4094c4f733a433f3a9bf7aa9b2ed550c7a2535ffdfbc608539fa42f8f89e2',
+  html_text_width_v1: 'afced9870057ffe0595df0f0e1d99a341b2416eb34bb03eda919f407017d1112',
+  u32_endian: '66ad5ea753f5d70bae8705b3f2c00097a43ef47c52b0f43d837e74b9d2dfcb7b'
+};
+for (const [name, fixtureHash] of Object.entries(fixtureHashes)) {
+  test(`unmodified common-source ${name} counted-loop fixture executes`, async () => {
+    const source = await readFile(`stdlib/core/${name}.atto`);
+    const fixture = await readFile(`tests/fixtures/shared-core-guests/${name}.atto`);
+    assert.equal(sha256(source), bundledCoreUnit(name).sha256);
+    assert.equal(sha256(fixture), fixtureHash);
+    const combined = Buffer.concat([source, Buffer.from('\n'), fixture]);
+    const text = combined.toString('utf8');
+    const options = {freestandingCore: true};
+    const ir = compileToProgramIRV2(text, options);
+    const expected = compileProgramV2(text, options);
+    assert.equal(compileProgramIRV2(JSON.parse(JSON.stringify(ir))), expected);
+    const directory = await mkdtemp(join(tmpdir(), 'atto-js-shared-fixture-'));
+    try {
+      const input = join(directory, 'fixture.atto');
+      await writeFile(input, combined);
+      const result = spawnSync(process.execPath,
+        [resolve('bin/oreslang-jsc.mjs'), '--program-v2', input], {encoding: 'utf8'});
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, expected);
+      const module = await load(result.stdout);
+      assert.equal(module.main(), 42n);
+      console.log(`SHARED_CORE_FIXTURE_PASS ${name} sha256=${fixtureHash} result=42`);
+    } finally {
+      await rm(directory, {recursive: true, force: true});
+    }
+  });
+}
