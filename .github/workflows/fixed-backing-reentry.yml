@@ -2,9 +2,6 @@ name: Fixed backing staged admission
 on:
   pull_request:
     paths: ['src/multi-pool*','tests/multi-pool-backing-reentry-v1.mjs','formal/StagedBankAdmission.smt2','.github/workflows/fixed-backing-reentry.yml']
-  push:
-    branches: [main]
-    paths: ['src/multi-pool*','tests/multi-pool-backing-reentry-v1.mjs','formal/StagedBankAdmission.smt2','.github/workflows/fixed-backing-reentry.yml']
   workflow_dispatch:
 permissions:
   contents: read

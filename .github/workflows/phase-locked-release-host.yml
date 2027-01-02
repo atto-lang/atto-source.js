@@ -2,9 +2,7 @@ name: JS phase-locked release arithmetic (HOST_ONLY)
 on:
   pull_request:
     paths: ['src/std-time-runtime.mjs', 'tests/phase-locked-release-host.test.mjs', '.github/workflows/phase-locked-release-host.yml']
-  push:
-    branches: [main]
-    paths: ['src/std-time-runtime.mjs', 'tests/phase-locked-release-host.test.mjs', '.github/workflows/phase-locked-release-host.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

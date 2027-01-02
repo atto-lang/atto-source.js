@@ -2,9 +2,7 @@ name: Actual temporal full generation boundary
 on:
   pull_request:
     paths: ['src/control-ref32-v1.mjs','src/temporal-control-ref32-v1.mjs','tests/temporal-generation-full.test.mjs','.github/workflows/temporal-generation-full.yml']
-  push:
-    branches: [main]
-    paths: ['src/control-ref32-v1.mjs','src/temporal-control-ref32-v1.mjs','tests/temporal-generation-full.test.mjs','.github/workflows/temporal-generation-full.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

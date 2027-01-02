@@ -2,9 +2,7 @@ name: Fixed scoped backing bank
 on:
   pull_request:
     paths: ['src/multi-pool*','tests/multi-pool-scoped-backing-v1.mjs','tests/scoped-array-rollback-v1.mjs','formal/ScopedBankGeometry.smt2','formal/ScopedBankParametric.smt2','tests/scoped-bank-parametric-v1.mjs','.github/workflows/fixed-scoped-backing.yml']
-  push:
-    branches: [main]
-    paths: ['src/multi-pool*','tests/multi-pool-scoped-backing-v1.mjs','tests/scoped-array-rollback-v1.mjs','formal/ScopedBankGeometry.smt2','formal/ScopedBankParametric.smt2','tests/scoped-bank-parametric-v1.mjs','.github/workflows/fixed-scoped-backing.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

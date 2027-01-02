@@ -2,9 +2,6 @@ name: Carrier startup rollback induction
 on:
   pull_request:
     paths: ['formal/CarrierStartupRollbackInduction.smt2', 'formal/replay_proof_models.rs', '.github/workflows/carrier-startup-rollback-induction.yml']
-  push:
-    branches: [main]
-    paths: ['formal/CarrierStartupRollbackInduction.smt2', 'formal/replay_proof_models.rs', '.github/workflows/carrier-startup-rollback-induction.yml']
   workflow_dispatch:
 permissions:
   contents: read

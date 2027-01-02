@@ -2,9 +2,6 @@ name: Actual lexical cleanup refinement
 on:
   pull_request:
     paths: ['tests/unwind-runtime-lexical-refinement.test.mjs', 'src/unwind-context.mjs', '.github/workflows/actual-cleanup-lexical.yml']
-  push:
-    branches: [main]
-    paths: ['tests/unwind-runtime-lexical-refinement.test.mjs', 'src/unwind-context.mjs', '.github/workflows/actual-cleanup-lexical.yml']
   workflow_dispatch:
 permissions:
   contents: read

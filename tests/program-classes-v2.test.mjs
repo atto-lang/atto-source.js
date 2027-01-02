@@ -208,7 +208,6 @@ test('obsolete method introducer rejects while contextual names execute',async()
 // The class-field gap is an explicit non-qualification, not a borrow verdict.
 test('program-v2 denies field storage with a stable unsupported-feature diagnostic',()=>{
   for(const declaration of [
-    'pub let int value = 0;',
     'let int value = 0;',
     'pub val int value = 42;',
     'final int value: 42;',

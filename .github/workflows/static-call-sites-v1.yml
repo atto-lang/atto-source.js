@@ -2,9 +2,7 @@ name: Checked scalar call inventory (compiler and guest)
 on:
   pull_request:
     paths: ['src/**','tests/static-call-sites-v1.test.mjs','tests/static-facts-v0.test.mjs','.github/workflows/static-call-sites-v1.yml']
-  push:
-    branches: [main]
-    paths: ['src/**','tests/static-call-sites-v1.test.mjs','tests/static-facts-v0.test.mjs','.github/workflows/static-call-sites-v1.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

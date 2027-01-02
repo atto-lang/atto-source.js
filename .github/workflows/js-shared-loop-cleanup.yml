@@ -2,9 +2,6 @@ name: JS shared loop compiled cleanup
 on:
   pull_request:
     paths: ['tests/scheduled-unwind-shared-loop.test.mjs', '.github/workflows/js-shared-loop-cleanup.yml', 'src/**']
-  push:
-    branches: [main]
-    paths: ['tests/scheduled-unwind-shared-loop.test.mjs', '.github/workflows/js-shared-loop-cleanup.yml', 'src/**']
   workflow_dispatch:
 permissions:
   contents: read

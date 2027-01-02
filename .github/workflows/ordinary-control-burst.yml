@@ -2,9 +2,6 @@ name: Ordinary CONTROL burst qualification
 on:
   pull_request:
     paths: ['src/**','tests/**','.github/workflows/ordinary-control-burst.yml']
-  push:
-    branches: [main]
-    paths: ['src/**','tests/**','.github/workflows/ordinary-control-burst.yml']
   workflow_dispatch:
 permissions:
   contents: read

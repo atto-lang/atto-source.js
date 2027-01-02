@@ -2,9 +2,6 @@ name: Exhaustive parking effect host qualification
 on:
   pull_request:
     paths: ['src/runtime-parking-effects.mjs', 'tests/runtime-parking-effects-exhaustive.test.mjs', '.github/workflows/parking-effect-exhaustive-host.yml']
-  push:
-    branches: [main]
-    paths: ['src/runtime-parking-effects.mjs', 'tests/runtime-parking-effects-exhaustive.test.mjs', '.github/workflows/parking-effect-exhaustive-host.yml']
   workflow_dispatch:
 permissions:
   contents: read

@@ -1266,6 +1266,10 @@ class Parser {
   writtenClasses() {
     return this.writtenClassNames??=scalarReceiverClasses(this.tokens);
   }
+  pubFieldNames() {
+    return this.pubFields??=new Set(this.tokens.flatMap((t,i)=>t.value==='pub'&&this.tokens[i+1]?.value==='let'&&
+      this.tokens[i+2]?.value==='int'?[this.tokens[i+3]?.value]:[]));
+  }
   attachOutOfLineMethods(classes,attached) {
     const byName=new Map(classes.map(cls=>[cls.name,cls]));
     for(const {owner,at,method} of attached){
@@ -1302,8 +1306,8 @@ class Parser {
       }while(this.eat(','));
     }
     this.expect('as');
-    if(!pub&&(this.peek().value==='private'&&this.tokens[this.i+1]?.value==='let'||this.writtenClasses().has(name)))
-      return {...readScalarReceiver(this,name,fail),implementsNames};
+    if(!pub&&this.peek().value==='private'&&this.tokens[this.i+1]?.value==='let'||this.writtenClasses().has(name))
+      return {...readScalarReceiver(this,name,pub,fail),implementsNames};
     // One private final scalar, initialized once by an identity constructor.
     // Other constructors require a general definite-initialization analysis.
     let finalInt;
@@ -2508,8 +2512,8 @@ class Parser {
       const slots=new Map(cls.methods.map(method=>[method.name+'/'+method.params.length,method]));
       // Mutable scalar methods are erased before IR construction. Validate
       // their public signatures while the original parameter names exist.
-      if(cls.scalarReceiver)for(const [name,m] of cls.scalarReceiver.methods)
-        slots.set(name+'/'+m.params.length,m);
+      if(cls.scalarReceiver)for(const [slot,m] of cls.scalarReceiver.methods)
+        slots.set(slot,m);
       for(const name of cls.implementsNames){
         const contract=contracts.get(name);
         if(!contract)fail('E_IMPL_UNRESOLVED: unknown local interface or trait '+name);
@@ -3264,7 +3268,8 @@ class Parser {
     }
     if (!explicitGeneric&&!this.eat('(')) {
       if(qualifier){
-        if(this.transformationAhead()||[')',',',';'].includes(this.peek().value))
+        if(this.transformationAhead()||[')',',',';'].includes(this.peek().value)||
+           ['+','-','*'].includes(this.peek().value)&&this.pubFieldNames().has(symbol))
           return {kind:'methodRef',receiver:{kind:'variable',name:qualifier},name:symbol};
         fail('bare module properties not yet supported',token);
       }
@@ -4127,6 +4132,12 @@ function resolveProgram(parsed, indexLocals) {
   // must not acquire a new field or a serialized authority marker.
   for(const target of [...functions,...classes])delete target.writtenPrivate;
   const slots=new Map(),exports=new Set(),symbolKinds=new Map(),classByName=new Map();
+  const selfTargets=new WeakMap();
+  const fieldIndex=(classIndex,name)=>{
+    const index=classes[classIndex].fields.findIndex(field=>field.name===name);
+    if(index<0)fail('E_RECEIVER_FIELD: undeclared field '+name);
+    return index;
+  };
   const classTables=classes.map((cls,classIndex)=>{
     if(classByName.has(cls.name))fail('duplicate class '+cls.name);
     classByName.set(cls.name,classIndex);
@@ -4709,6 +4720,8 @@ function resolveProgram(parsed, indexLocals) {
         return {kind:'seqVoidCall',call,value:resolve(expr.value,owner,depth+1,bindings)};
       }
       case 'selfField':
+        if(owner.ownerKind==='method'&&classes[owner.classIndex].fields)
+          return {kind:'selfField',field:fieldIndex(owner.classIndex,expr.name)};
         if(owner.ownerKind!=='method'||classes[owner.classIndex].finalInt!==expr.name)
           fail('E_FINAL_FIELD: unknown or inaccessible field');
         return {kind:'selfField'};
@@ -4722,18 +4735,23 @@ function resolveProgram(parsed, indexLocals) {
           fail('unknown self method '+cls.name+'.'+expr.name);
         }
         const method=cls.methods[methodIndex];
-        if(method.returnType==='void')fail('void self method cannot be used as expression');
+        if(method.returnType==='void'&&owner.voidStep!==expr)fail('void self method cannot be used as expression');
         const bound=bindArguments(method.params,expr.args,cls.name+'.'+expr.name,
           owner,depth,bindings);
-        return bound.hasNamed?
+        const selfCall=bound.hasNamed?
           {kind:'namedSelfCall',methodIndex,args:bound.args,paramOrder:bound.paramOrder}:
           {kind:'selfCall',methodIndex,args:bound.args};
+        selfTargets.set(selfCall,[owner.classIndex,methodIndex]);
+        return selfCall;
       }
       case 'newClass': {
         if(owner.ownerKind==='method')
           fail('class construction inside method body unsupported in convergence slice');
         const classIndex=classByName.get(expr.name);
         if(classIndex===undefined)fail('unknown class '+expr.name);
+        // Objects of such a class made in this file were replaced by values before.
+        if(classes[classIndex].fields)
+          fail('an object of class '+expr.name+', which has writable fields, must be a local at the start of a function',null,'E_UNSUPPORTED');
         if(classes[classIndex].finalInt){
           const [a]=expr.args;
           if(expr.args.length!==1||a.name!==null||a.expr.kind!=='int')
@@ -5121,12 +5139,16 @@ function resolveProgram(parsed, indexLocals) {
   const resolvedClasses=classes.map((cls,classIndex)=>({
     ...cls,
     // Calls have checked the receiver, so the IR does not keep its mode.
-    methods:cls.methods.map(({mutableReceiver,...method})=>({
-      ...method,
-      body:method.body===null?null:resolve(method.body,{
-        ...method,module:null,ownerKind:'method',classIndex
-      })
-    }))
+    methods:cls.methods.map(({mutableReceiver,steps,...method})=>{
+      const owner={...method,module:null,ownerKind:'method',classIndex};
+      return {
+        ...method,
+        ...(steps?{steps:steps.map(step=>step.kind==='set'?
+          {kind:'set',field:fieldIndex(classIndex,step.destination),value:resolve(step.value,owner)}:
+          {kind:'call',call:resolve(step.call,{...owner,voidStep:step.call})})}:{}),
+        body:method.body===null?null:resolve(method.body,owner)
+      };
+    })
   }));
   // Inspect the resolved target rather than trusting an annotation or name.
   // Iterate to avoid recursive graph expansion, including in constant-dead arms.
@@ -5137,7 +5159,7 @@ function resolveProgram(parsed, indexLocals) {
     if(seenPure.has(e))continue;
     seenPure.add(e);
     switch(e.kind){
-      case 'int':case 'float':case 'bool':case 'symbol':case 'string':case 'param':
+      case 'int':case 'float':case 'bool':case 'symbol':case 'string':case 'param':case 'selfField':
       case 'capture':case 'boolCapture':case 'floatCapture':case 'stringCapture':
       case 'optionCapture':case 'optionBoolCapture':case 'resultCapture':
       case 'trapCapture':case 'trapOptionCapture':case 'trapBoolCapture':break;
@@ -5161,6 +5183,15 @@ function resolveProgram(parsed, indexLocals) {
         if(!target||target.kind!=='fnc'||target.throws||!target.body)
           fail('unverified conditional callee',null,'E_IF_EFFECT');
         valueRoots.push(target.body,...e.args);break;
+      }
+      case 'selfCall':case 'namedSelfCall':{
+        const [classIndex,methodIndex]=selfTargets.get(e),target=resolvedClasses[classIndex].methods[methodIndex];
+        for(const step of target.steps??[]){
+          if(step.kind!=='call')fail('field write in value conditional',null,'E_IF_EFFECT');
+          valueRoots.push(step.call);
+        }
+        if(target.body)valueRoots.push(target.body);
+        valueRoots.push(...e.args);break;
       }
       default:fail('unverified effect in value conditional: '+e.kind,null,'E_IF_EFFECT');
     }
@@ -5377,7 +5408,7 @@ function emitProgram(program, options, wrapperPlans = null) {
           emitExpr(expr.value,depth+1)+';})()';
       case 'receiverRepeat':
         return '(()=>{for(let _i=0;_i<'+expr.count+';_i++){'+emitExpr(expr.call,depth+1)+';}return '+emitExpr(expr.body,depth+1)+';})()';
-      case 'selfField':return 'this.#value';
+      case 'selfField':return Object.hasOwn(expr,'field')?'this.#field'+expr.field:'this.#value';
       case 'newClass':{
         if(!Object.hasOwn(expr,'initial'))return 'new _class'+expr.classIndex+'()';
         const init='new _class'+expr.classIndex+'('+expr.initial+'n)';
@@ -5478,6 +5509,7 @@ function emitProgram(program, options, wrapperPlans = null) {
     }
   }
   const classMethods=(program.classes??[]).flatMap(cls=>cls.methods);
+  const methodExpressions=method=>[method.body,...(method.steps??[]).map(step=>step.value??step.call)];
   function containsKind(value,kind){return !!value&&typeof value==='object'&&(value.kind===kind||Object.values(value).some(v=>containsKind(v,kind)));}
   const hasBoolTrap=containsKind(program,'trapBoolLocal')||containsKind(program,'trapBoolMethod')||containsKind(program,'trapBoolCapture')||containsTypedBoolTrap(program);
   function containsTypedBoolTrap(v){return !!v&&typeof v==='object'&&((v.kind==='trap'&&['bool','trapBoolResult'].includes(v.operandType))||Object.values(v).some(containsTypedBoolTrap));}
@@ -5528,7 +5560,7 @@ function emitProgram(program, options, wrapperPlans = null) {
     fn.paramTypes?.includes('symbol')||usesSymbol(fn.body))||
     (program.generators??[]).some(gen=>gen.yields.some(usesSymbol))||
     classMethods.some(method=>method.returnType==='symbol'||
-      method.paramTypes.includes('symbol')||(method.body!==null&&usesSymbol(method.body)));
+      method.paramTypes.includes('symbol')||methodExpressions(method).some(usesSymbol));
   if(hasSymbol) {
     out.push(
       'const _symbolBrand=new WeakSet();',
@@ -5591,7 +5623,7 @@ function emitProgram(program, options, wrapperPlans = null) {
      (program.generators??[]).some(gen=>gen.yields.some(usesPortableRuntime))||
      classMethods.some(method=>['option<int>','result<int,int>'].includes(method.returnType)||
       method.paramTypes.some(t=>['option<int>','result<int,int>'].includes(t))||
-      (method.body!==null&&usesPortableRuntime(method.body)))) {
+      methodExpressions(method).some(usesPortableRuntime))) {
     out.push(
       ...(hasCheckedUnwrap?[
         'const _tagBrand=new WeakSet();',
@@ -5664,6 +5696,11 @@ function emitProgram(program, options, wrapperPlans = null) {
   (program.classes??[]).forEach((cls,classIndex)=>{
     const local='_class'+classIndex;
     out.push('class '+local+' {','#oresBrand=1;');
+    (cls.fields??[]).forEach((field,i)=>{
+      out.push('#field'+i+'='+field.initial+'n;');
+      // Other packages may read a pub field. Only methods write it.
+      if(field.pub)out.push('get '+JSON.stringify(field.name)+'(){if(!(#oresBrand in this))throw new TypeError("invalid Oreslang receiver");return this.#field'+i+';}');
+    });
     if(cls.finalInt)out.push('#value;',
       'constructor(..._args){if(new.target!=='+local+'||_args.length!==1)throw new TypeError("invalid final field constructor");this.#value=_check(_args[0]);Object.preventExtensions(this);}');
     else out.push(
@@ -5680,6 +5717,8 @@ function emitProgram(program, options, wrapperPlans = null) {
         if(!check)fail('unsupported method parameter type');
         out.push('const _p'+i+'=_args['+i+'];'+check+'(_p'+i+');');
       });
+      for(const step of method.steps??[])
+        out.push(step.kind==='set'?'this.#field'+step.field+'=_check('+emitExpr(step.value)+');':emitExpr(step.call)+';');
       if(method.returnType==='void')out.push('return;');
       else{
         const check={int:'_check',bool:'_checkbool',symbol:'_checksymbol','option<int>':'_checkoption','result<int,int>':'_checkresult'}[method.returnType];

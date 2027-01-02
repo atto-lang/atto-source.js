@@ -1,7 +1,5 @@
 name: Arbitrary arity simultaneous edge binding induction
 on:
-  push:
-    paths: ['formal/ScalarBlockEdgeBindingInduction.smt2', '.github/workflows/scalar-block-edge-binding-induction.yml', 'verification/scalar_parallel_proof_mutations.rs']
   pull_request:
     paths: ['formal/ScalarBlockEdgeBindingInduction.smt2', '.github/workflows/scalar-block-edge-binding-induction.yml', 'verification/scalar_parallel_proof_mutations.rs']
   workflow_dispatch:
