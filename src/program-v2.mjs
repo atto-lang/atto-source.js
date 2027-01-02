@@ -4320,7 +4320,9 @@ function resolveProgram(parsed, indexLocals) {
         const name=arg.expr.name;
         const local=bindings.findLast(b=>b.name===name);
         const index=owner.params.indexOf(name);
-        const type=local?local.type:index>=0?owner.paramTypes?.[index]:undefined;
+        // The historical all-int signature omits paramTypes. Use the same
+        // parameter interpretation as resolvedType, after proving the slot exists.
+        const type=local?local.type:index>=0?(owner.paramTypes?.[index]??'int'):undefined;
         const nonPair=['int','bool','float','string','symbol','error','option<int>',
           'option<bool>','result<int,int>','result<int,string>',
           'trapResult','trapOptionResult','trapBoolResult'];

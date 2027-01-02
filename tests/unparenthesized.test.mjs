@@ -116,3 +116,12 @@ test('typed literal defaults are filled after binding shorthand',async()=>{
   assert.throws(()=>compile('fnc bad(bool x? = 2):int{return 0;} pub fnc main():int{return 0;}'),
     {code:'E_NAMED_DEFAULT'});
 });
+
+test('a shorthand can forward an int parameter even when the compact IR omits paramTypes',async()=>{
+  const source=call=>'fnc f(int a,int b):int{return a*10+b;} fnc forward(int b):int{return '+
+    call+'\n} pub fnc main():int{return forward(2);}';
+  const esm=compile(source('f :b a=4'));
+  assert.equal(esm,compile(source('f(:b,a=4);')));
+  assert.equal((await import('data:text/javascript,'+encodeURIComponent(esm))).main(),42n);
+  assert.throws(()=>compile(source('f :missing a=4')),/unresolved identifier/);
+});
