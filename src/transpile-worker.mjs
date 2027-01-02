@@ -786,11 +786,13 @@ function transpile_actor_tokens(tokens, linear = false) {
     " if(typeof tenant!==\"string\"||tenant.length===0||tenant.length>128||tenant.trim()!==tenant)throw new Error(\"E_TENANT_ID\");if(!Number.isSafeInteger(generation)||generation<1||generation>2147483647)throw new Error(\"E_TENANT_GENERATION\");",
     ' let initialized=false;',
     ' let terminated=false;',
-    linear ? memorySlot(initial+'n') : ' let total='+initial+'n;',
+    linear && schema.size
+      ? ' function newSlot(value){'+memorySlot('value')+'return slot;} let slot;'
+      : linear ? memorySlot(initial+'n') : ' let total='+initial+'n;',
     ...(schema.size ? [
       " if(!Number.isInteger(restartLimit)||restartLimit<0||restartLimit>128)throw Error('E_RESTART_LIMIT');",
       ' let snapshot=null,restarts=0,started=false;',
-      ' function install(inputs){'+(linear?'slot.value':'total')+'='+start+';}',
+      ' function install(inputs){'+(linear?'slot=newSlot('+start+')':'total='+start)+';}',
     ] : []),
     ' return {',
     '  async on_message(){',
@@ -806,8 +808,11 @@ function transpile_actor_tokens(tokens, linear = false) {
     "   if(actor_id!==1)throw new Error('E_ACTOR_REF');",
     "   if(wire_type!=='i64'||!(buffer instanceof ArrayBuffer)||buffer.byteLength!==8)",
     "    throw new Error('E_ROUTE_WIRE');",
+    // This profile has one synchronous DATA step. Capture its entry value
+    // before evaluating any checked operation, independently of startup inputs.
+    ...(linear ? ['   const total=slot.value;'] : []),
+    ...(schema.size ? ['   const committed=total;'] : []),
     '   try {',
-    ...(linear ? ['    const total=slot.value;'] : []),
     bounded ? '    const command=new DataView(buffer).getBigInt64(0,true); const next=command===1n?0n:command===0n&&total<100n?total+1n:total;' : '    const next=checked(total+new DataView(buffer).getBigInt64(0,true));',
     linear ? '    slot.value=next;' : '    total=next;',
     "    return {value:'delivered',stdout:String("+ (linear ? 'slot.value' : 'total') +")+'\\n',actors:1};",
@@ -816,7 +821,9 @@ function transpile_actor_tokens(tokens, linear = false) {
     '     terminated=true;',
     ...(schema.size ? [
       '     if(snapshot && restarts<restartLimit){',
-      '       restarts++;install(snapshot);terminated=false;',
+      '       restarts++;install(snapshot);',
+      linear ? '       slot.value=committed;' : '       total=committed;',
+      '       terminated=false;',
       '       if(restarts===restartLimit)snapshot=null;',
       '     }',
     ] : []),

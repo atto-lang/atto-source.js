@@ -34,21 +34,29 @@ for(const compile of [transpile_to_worker,transpile_actor_group]){
     await assert.rejects(bad.on_message(),/PANIC/);
     await assert.rejects(bad.on_route(mail),/NOT_READY/);
   });
-  test(compile.name+' replays the snapshot only for supervised DATA faults',async()=>{
+  test(compile.name+' restores committed state after each supervised DATA fault',async()=>{
     const worker=await make(compile,source,16);
     await worker.on_message();
-    const send=n=>{
+    const send=(n,target=worker)=>{
       const buffer=new ArrayBuffer(8);
       new DataView(buffer).setBigInt64(0,n,true);
-      return worker.on_route({actor_id:1,wire_type:'i64',buffer});
+      return target.on_route({actor_id:1,wire_type:'i64',buffer});
     };
+    const sibling=await make(compile,source,16);
+    await sibling.on_message();
+    assert.equal((await send(-50n,sibling)).stdout,'-8\n');
     assert.equal((await send(4n)).stdout,'46\n');
     for(let i=0;i<16;i++){
       await assert.rejects(send(9223372036854775807n),/PANIC_1/);
-      assert.equal((await send(2n)).stdout,'44\n');
+      assert.equal((await send(2n)).stdout,(48+2*i)+'\n');
     }
     await assert.rejects(send(9223372036854775807n),/PANIC_1/);
     await assert.rejects(send(2n),/TERMINATED/);
+    assert.equal((await send(1n,sibling)).stdout,'-7\n');
+    const unsupervised=await make(compile);
+    await unsupervised.on_message();
+    await assert.rejects(send(9223372036854775807n,unsupervised),/PANIC_1/);
+    await assert.rejects(send(2n,unsupervised),/TERMINATED/);
     const bad=await make(compile,source.replace('n+2','9223372036854775807+1'),16);
     await assert.rejects(bad.on_message(),/PANIC/);
     await assert.rejects(bad.on_message(),/ALREADY_CALLED/);
@@ -60,3 +68,27 @@ for(const compile of [transpile_to_worker,transpile_actor_group]){
       assert.throws(()=>compile(source.replace(before,after)));
   });
 }
+
+test('a replacement group worker owns a fresh linear-memory slot',async t=>{
+  const original=globalThis.WebAssembly;
+  const blocks=[];
+  t.after(()=>{globalThis.WebAssembly=original;});
+  globalThis.WebAssembly={Memory:class extends original.Memory {
+    constructor(options){super(options);blocks.push(new DataView(this.buffer));}
+  }};
+  const worker=await make(transpile_actor_group,source,1);
+  await worker.on_message();
+  const buffer=new ArrayBuffer(8);
+  const route=n=>{
+    new DataView(buffer).setBigInt64(0,n,true);
+    return worker.on_route({actor_id:1,wire_type:'i64',buffer});
+  };
+  await route(4n);
+  await assert.rejects(route(9223372036854775807n),/PANIC_1/);
+  assert.equal(blocks.length,2);
+  assert.notEqual(blocks[0].buffer,blocks[1].buffer);
+  assert.equal(blocks[1].getBigInt64(0,true),46n);
+  blocks[0].setBigInt64(0,-1n,true);
+  assert.equal((await route(2n)).stdout,'48\n');
+  assert.equal(blocks[1].getBigInt64(0,true),48n);
+});
