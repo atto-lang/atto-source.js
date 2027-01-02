@@ -30,8 +30,16 @@ export function rejectUnsupportedWorkerPlacement(options) {
     }
   }
 }
-export function createWorkerActorClient({worker, moduleUrl, exportName = 'receive', mode = 'handler', maxPending = 64,
-  maxPendingBytes = DEFAULT_MAX_PENDING_BYTES}) {
+// A supervised worker starts closed to DATA. Only its trusted host receives
+// the control object. Old clients retain their pre-ready queue contract.
+export function createWorkerActorClient(options) {
+  return connect(options, false);
+}
+export function createSupervisedWorkerActorClient(options) {
+  return connect(options, true);
+}
+function connect({worker, moduleUrl, exportName = 'receive', mode = 'handler', maxPending = 64,
+  maxPendingBytes = DEFAULT_MAX_PENDING_BYTES}, supervised) {
   if (!worker || typeof worker.postMessage !== 'function' || typeof worker.terminate !== 'function')
     throw new TypeError('invalid Worker');
   if (typeof moduleUrl !== 'string' || !moduleUrl || typeof exportName !== 'string' ||
@@ -45,6 +53,7 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
   const pending = new Map();
   let pendingBytes=0;
   let nextId = 1, closed = false, ready = false;
+  let health = 'Unknown', faulted = false, retired = false;
   let readyResolve, readyReject;
   const readyPromise = new Promise((resolve,reject) => {readyResolve = resolve; readyReject = reject;});
   void readyPromise.catch(() => {}); // callers can await actor.ready explicitly
@@ -96,8 +105,11 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
     if (kind === 'ready') {
       if (ready) {shutdown(new Error('duplicate actor ready'));void terminateWorker();return;}
       if(closed)return;
+      health = 'Healthy';
       ready = true; readyResolve();
     } else if (kind === 'fatal') {
+      // Fence before formatting even a transport-provided error.
+      if (supervised) fencePanic();
       shutdown(new Error('actor startup/protocol failure: ' + errorText(frame.error)));
       void terminateWorker();
     } else if (kind === 'result') {
@@ -165,6 +177,7 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
   } else if (typeof worker.on === 'function') {
     worker.on('message', frame => dispatchHostEvent(() => onFrame(frame)));
     worker.on('error', error => dispatchHostEvent(() => {
+      if (supervised) fencePanic();
       shutdown(new Error('worker execution failure: ' + errorText(error)));
       void terminateWorker();
     }));
@@ -177,31 +190,50 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
   } else throw new TypeError('Worker event interface unsupported');
   try {worker.postMessage({protocol: PROTOCOL,kind:'init',moduleUrl,exportName,mode,maxPending,maxPendingBytes});}
   catch (error) {shutdown(error);void terminateWorker();}
+  function fencePanic() {
+    faulted = true;
+    health = 'Unhealthy';
+  }
+  function refused(code, reason) {
+    return Object.freeze(supervised ? {accepted:false,code,reason} : {accepted:false,reason});
+  }
+  function denial(restricted) {
+    if (supervised && faulted && !retired)
+      return refused('UNHEALTHY','actor unhealthy');
+    if (closed) return refused('TERMINATED','actor closed');
+    if (!supervised) return;
+    if (!ready) return refused('INITIALIZING','actor initializing');
+    if (health !== 'Healthy' && !(restricted && health === 'Degraded'))
+      return refused('UNHEALTHY','actor unhealthy');
+  }
   // Synchronous, atomic host-side admission. Success reserves a private
   // owned snapshot, not an actor execution or an acknowledged send.
-  function trySend(value, reply) {
-    if (closed) return Object.freeze({accepted:false,reason:'actor closed'});
+  function trySend(value, reply, restricted = false) {
+    const denied = denial(restricted);
+    if (denied) return denied;
     if (pending.size >= maxPending)
-      return Object.freeze({accepted:false,reason:'actor mailbox capacity exceeded'});
+      return refused('MAILBOX_FULL','actor mailbox capacity exceeded');
     if (!Number.isSafeInteger(nextId))
-      return Object.freeze({accepted:false,reason:'actor message id exhausted'});
+      return refused('ID_EXHAUSTED','actor message id exhausted');
     // Reject invalid payloads as errors, never classify them as capacity.
     // Snapshot before consuming message ID or byte credit.
     let snapshot,bytes;
     try {({value:snapshot,bytes}=copyOwnedValueWithBytes(value));}
     catch (error) {
-      if(closed)return Object.freeze({accepted:false,reason:'actor closed'});
+      const stopped = denial(restricted);
+      if (stopped) return stopped;
       throw error;
     }
     // Host proxy descriptor traps can reenter send/close during validation.
     // Revalidate every reservation predicate before committing a receipt.
-    if(closed)return Object.freeze({accepted:false,reason:'actor closed'});
+    const revoked = denial(restricted);
+    if (revoked) return revoked;
     if(pending.size>=maxPending)
-      return Object.freeze({accepted:false,reason:'actor mailbox capacity exceeded'});
+      return refused('MAILBOX_FULL','actor mailbox capacity exceeded');
     if(!Number.isSafeInteger(nextId))
-      return Object.freeze({accepted:false,reason:'actor message id exhausted'});
+      return refused('ID_EXHAUSTED','actor message id exhausted');
     if (bytes>maxPendingBytes-pendingBytes)
-      return Object.freeze({accepted:false,reason:'actor mailbox byte capacity exceeded'});
+      return refused('BYTE_LIMIT','actor mailbox byte capacity exceeded');
     const id=nextId++;
     pendingBytes+=bytes;
     const completion=new Promise((resolve,reject) => {
@@ -217,10 +249,18 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
   function send(value, reply) {
     try {
       const attempt=trySend(value,reply);
-      return attempt.accepted ? attempt.completion : Promise.reject(new Error(attempt.reason));
+      if (attempt.accepted) return attempt.completion;
+      const error = new Error(attempt.reason);
+      if (supervised) error.code = attempt.code;
+      return Promise.reject(error);
     } catch(error) {return Promise.reject(error);}
   }
-  return Object.freeze({
+  async function close() {
+    retired = true;
+    shutdown(new Error('actor closed'));
+    await terminateWorker();
+  }
+  const actor = Object.freeze({
     get ready() {return readyPromise;},
     get pending() {return pending.size;},
     get pendingBytes() {return pendingBytes;},
@@ -229,6 +269,28 @@ export function createWorkerActorClient({worker, moduleUrl, exportName = 'receiv
     // Explicit local admission Result. Caller must await completion on success.
     tryRequest(value) {return trySend(value,true);},
     tryTell(value) {return trySend(value,false);},
-    async close() {shutdown(new Error('actor closed'));await terminateWorker();}
+    ...(supervised ? {} : {close})
   });
+  if (!supervised) return actor;
+  // Each closure is bound to a single Worker. No actor id, health snapshot,
+  // message flag or callback supplied by a sender grants control authority.
+  const control = Object.freeze({
+    setHealth(next) {
+      if (!ready || closed || faulted || !['Healthy','Degraded','Unknown','Unhealthy'].includes(next))
+        return false;
+      health = next;
+      return true;
+    },
+    tryRestrictedRequest(value) {return trySend(value,true,true);},
+    tryRestrictedTell(value) {return trySend(value,false,true);},
+    panic() {
+      if (closed || faulted) return false;
+      fencePanic();
+      shutdown(new Error('actor panic'));
+      void terminateWorker();
+      return true;
+    },
+    close
+  });
+  return Object.freeze({actor,control});
 }
