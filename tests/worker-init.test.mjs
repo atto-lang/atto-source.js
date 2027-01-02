@@ -109,3 +109,28 @@ test('a replacement group worker owns a fresh linear-memory slot',async t=>{
   assert.equal((await route(2n)).stdout,'48\n');
   assert.equal(blocks[1].getBigInt64(0,true),48n);
 });
+
+for (const compile of [transpile_to_worker, transpile_actor_group]) {
+  test(compile.name+' snapshots independent integer config for sibling workers', async()=>{
+    const program=source.replace('init { int seed; int step; }','config { int step; } init { int seed; }')
+      .replace('data.step','self.config.step')
+      .replace('s.count+mail.value','s.count+mail.value+self.config.step')
+      .replace('init { step=2; seed=n+2; }','config { step=2; } init { seed=n+2; }')
+      .replace('set n <- 99;', 'set n <- 99; val b=spawn Worker() with { init { seed=n; } config { step=3; } };');
+    const worker=await make(compile,program,1);
+    assert.equal((await worker.on_message()).actors,2);
+    async function send(id,n){
+      const buffer=new ArrayBuffer(8);
+      new DataView(buffer).setBigInt64(0,n,true);
+      return (await worker.on_route({actor_id:id,wire_type:'i64',buffer})).stdout;
+    }
+    assert.equal(await send(1,0n),'44\n');
+    assert.equal(await send(2,0n),'99\n');
+    await assert.rejects(send(1,9223372036854775807n),/PANIC_1/);
+    assert.equal(await send(1,0n),'46\n');
+    assert.equal(await send(2,0n),'102\n');
+    assert.throws(()=>compile(program.replace('config { step=2; }','')),/MISSING/);
+    assert.throws(()=>compile(program.replace('self.config.step','self.config.other')),/UNKNOWN/);
+    assert.throws(()=>compile(program.replace('config { step=2; }','inherit { step; }')));
+  });
+}

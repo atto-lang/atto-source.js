@@ -662,7 +662,7 @@ function refuse_actor_field(tokens) {
 }
 function declares_block_only(tokens) {
   const at=tokens.indexOf('as')+1;
-  return ['state','init'].includes(tokens[at])&&tokens[at+1]==='{'&&!tokens.includes('using');
+  return ['state','init','config'].includes(tokens[at])&&tokens[at+1]==='{'&&!tokens.includes('using');
 }
 function transpile_actor_tokens(tokens, linear = false, limit) {
   let i=0;
@@ -735,29 +735,38 @@ function transpile_actor_tokens(tokens, linear = false, limit) {
     throw new TranspileError('E_ACTOR_CONTRACT');
   if(peek()==='emits')throw new TranspileError('E_ACTOR_EMITS_EFFECT_UNSUPPORTED');
   expect('as');
-  const schema=new Map();
-  if(peek()==='init'){
-    i++;expect('{');
+  const schema=new Map(), config=new Map();
+  while(peek()==='init'||peek()==='config'){
+    const section=tokens[i++], fields=section==='init'?schema:config;
+    if(fields.size)throw new TranspileError('E_INIT_DUPLICATE');
+    expect('{');
     while(peek()!=='}'){
       if(peek()!=='int')throw new TranspileError('E_INIT_TYPE');
       i++;
       const key=identifier();
-      if(schema.has(key))throw new TranspileError('E_INIT_DUPLICATE');
-      if(schema.size===256)throw new TranspileError('E_INIT_LIMIT');
-      schema.set(key,schema.size);
+      if(fields.has(key))throw new TranspileError('E_INIT_DUPLICATE');
+      if(schema.size+config.size===256)throw new TranspileError('E_INIT_LIMIT');
+      fields.set(key,fields.size);
       expect(';');
     }
     expect('}');
-    if(!schema.size)throw new TranspileError('E_INIT_SCHEMA');
+    if(!fields.size)throw new TranspileError('E_INIT_SCHEMA');
   }
-  if(schema.size&&['let','val','var'].includes(peek()))throw new TranspileError('E_ACTOR_FIELD');
+  const typed=schema.size+config.size>0;
+  function configRead(){
+    expect('self');expect('.');expect('config');expect('.');
+    const slot=config.get(identifier());
+    if(slot===undefined)throw new TranspileError('E_CONFIG_UNKNOWN');
+    return 'settings['+slot+']';
+  }
+  if(typed&&['let','val','var'].includes(peek()))throw new TranspileError('E_ACTOR_FIELD');
   // Independent trusted-JS boolean mailbox profile. This is generated JS
   // guest execution, NOT a compiled Wasm inbox or cross-tenant capability.
   // Source grammar is deliberately exact: no host callbacks, dynamic sends,
   // generic erasure, mutable aliases or arbitrary JavaScript expressions.
   expect('state');expect('{');
   if(peek()==='let' && tokens[i+1]==='bool'){
-    if(schema.size)throw new TranspileError('E_INIT_TYPE');
+    if(typed)throw new TranspileError('E_INIT_TYPE');
     if(received!==null&&received!=='bool')
       throw new TranspileError('E_ACTOR_RECEIVES');
     expect('let');expect('bool');
@@ -847,6 +856,7 @@ function transpile_actor_tokens(tokens, linear = false, limit) {
     const initState=guard('write',field,binding);
     expect('{');expect(initState);expect('.');expect(field);expect('=');
     start=expression(()=>{
+      if(peek()==='self')return configRead();
       expect(binding);expect('.');
       const slot=schema.get(identifier());
       if(slot===undefined)throw new TranspileError('E_INIT_UNKNOWN');
@@ -854,7 +864,7 @@ function transpile_actor_tokens(tokens, linear = false, limit) {
     });
     expect(';');expect('}');expect(')');expect(';');expect('return');expect(';');expect('}');
   }else{
-    expect('=');initial=literal();expect(';');expect('}');
+    expect('=');initial=literal();start=initial+'n';expect(';');expect('}');
   }
   if(peek()==='susp')i++; // inert marker in the fixed no-await actor subset
   expect('receive');expect('(');
@@ -869,9 +879,10 @@ function transpile_actor_tokens(tokens, linear = false, limit) {
   sealed(field);
   const state=guard('write',field,mail);
   expect('{');
+  let increment;
   const bounded=peek()==='if';
   if(bounded){
-    if(schema.size||initial!==0n)throw new TranspileError('E_UNSUPPORTED_ACTOR_LITERAL');
+    if(typed||initial!==0n)throw new TranspileError('E_UNSUPPORTED_ACTOR_LITERAL');
     const fieldRef=()=>{expect(state);expect('.');expect(field);};
     const mailRef=()=>{expect(mail);expect('.');expect('value');};
     expect('if');mailRef();expect('eq');expect('0');expect('then');
@@ -883,7 +894,9 @@ function transpile_actor_tokens(tokens, linear = false, limit) {
   }else{
     expect(state);expect('.');expect(field);expect('=');
     expect(state);expect('.');expect(field);expect('+');
-    expect(mail);expect('.');expect('value');expect(';');
+    expect(mail);expect('.');expect('value');
+    if(peek()==='+'){i++;increment=configRead();}
+    expect(';');
   }
   expect('}');expect(')');expect(';');
   printState(field,mail);
@@ -903,37 +916,57 @@ function transpile_actor_tokens(tokens, linear = false, limit) {
     if(!locals.has(name))throw new TranspileError('E_INIT_TYPE');
     expect('<-');startup.push(locals.get(name)+'='+expression(operand)+';');expect(';');
   };
-  while(schema.size&&(peek()==='let'||peek()==='set')){
-    if(peek()==='set'){updateLocal();continue;}
-    i++;expect('int');const name=identifier();
-    if(locals.has(name)||['true','false','self'].includes(name))throw new TranspileError('E_DUPLICATE');
-    const local='local'+locals.size;
-    expect('=');startup.push('let '+local+'='+expression(operand)+';');expect(';');
-    locals.set(name,local);
-  }
-  if(schema.size&&peek()==='const'){i++;if(peek()==='ActorRef')i++;}
-  else expect('val');
-  if(locals.has(identifier()))throw new TranspileError('E_DUPLICATE');
-  expect('=');expect('spawn');expect(actor);expect('(');expect(')');
-  if(schema.size){
-    if(peek()!=='with')throw new TranspileError('E_INIT_MISSING');
-    i++;expect('{');expect('init');expect('{');
-    const seen=new Set();
-    startup.push('const inputs=[];');
-    while(peek()!=='}'){
-      const key=identifier();
-      if(!schema.has(key))throw new TranspileError('E_INIT_UNKNOWN');
-      if(seen.has(key))throw new TranspileError('E_SPAWN_OPTION_DUPLICATE');
-      seen.add(key);expect('=');
-      startup.push('inputs['+schema.get(key)+']='+expression(operand)+';');
-      expect(';');
+  const refs=new Set();
+  do {
+    while(typed&&(peek()==='let'||peek()==='set')){
+      if(peek()==='set'){updateLocal();continue;}
+      i++;expect('int');const name=identifier();
+      if(locals.has(name)||refs.has(name)||['true','false','self'].includes(name))throw new TranspileError('E_DUPLICATE');
+      const local='local'+locals.size;
+      expect('=');startup.push('let '+local+'='+expression(operand)+';');expect(';');
+      locals.set(name,local);
     }
-    expect('}');expect('}');
-    if(seen.size!==schema.size)throw new TranspileError('E_INIT_MISSING');
-    startup.push('install(inputs);if(restartLimit)snapshot=Object.freeze(inputs);');
-  }
-  expect(';');
-  while(schema.size&&peek()==='set')updateLocal();
+    if(typed&&peek()==='const'){i++;if(peek()==='ActorRef')i++;}
+    else expect('val');
+    const ref=identifier();
+    if(locals.has(ref)||refs.has(ref))throw new TranspileError('E_DUPLICATE');
+    if(refs.size>=16)throw new TranspileError('E_INIT_LIMIT');
+    refs.add(ref);
+    expect('=');expect('spawn');expect(actor);expect('(');expect(')');
+    if(typed){
+      if(peek()!=='with')throw new TranspileError('E_INIT_MISSING');
+      i++;expect('{');
+      const sections=new Set();
+      startup.push('{const inputs=[],settings=[];');
+      while(peek()!=='}'){
+        const section=tokens[i++];
+        if(section!=='init'&&section!=='config')throw new TranspileError('E_SPAWN_OPTION');
+        if(sections.has(section))throw new TranspileError('E_SPAWN_OPTION_DUPLICATE');
+        sections.add(section);
+        const fields=section==='init'?schema:config;
+        const target=section==='init'?'inputs':'settings';
+        if(!fields.size)throw new TranspileError('E_INIT_UNKNOWN');
+        const seen=new Set();
+        expect('{');
+        while(peek()!=='}'){
+          const key=identifier();
+          if(!fields.has(key))throw new TranspileError('E_INIT_UNKNOWN');
+          if(seen.has(key))throw new TranspileError('E_SPAWN_OPTION_DUPLICATE');
+          seen.add(key);expect('=');
+          startup.push(target+'['+fields.get(key)+']='+expression(operand)+';');
+          expect(';');
+        }
+        expect('}');
+        if(seen.size!==fields.size)throw new TranspileError('E_INIT_MISSING');
+      }
+      expect('}');
+      if((schema.size&&!sections.has('init'))||(config.size&&!sections.has('config')))
+        throw new TranspileError('E_INIT_MISSING');
+      startup.push('children.push(spawn(inputs,Object.freeze(settings)));}');
+    }
+    expect(';');
+    while(typed&&peek()==='set')updateLocal();
+  } while(typed&&(peek()==='val'||peek()==='const'||peek()==='let'));
   if(peek()==='^')i++;else expect('return');
   const main_value=literal();
   expect(';');expect('}');
@@ -942,47 +975,51 @@ function transpile_actor_tokens(tokens, linear = false, limit) {
     '// Generated by AttoLang checked-i64 actor subset; trusted JS only.',
     'const MAX=9223372036854775807n,MIN=-9223372036854775808n;',
     "function checked(n){if(n<MIN||n>MAX)throw new Error('E_GUEST_PANIC_1');return n;}",
-    schema.size ? 'export async function create_tenant({tenant,generation,restartLimit=0}={}){' :
+    typed ? 'export async function create_tenant({tenant,generation,restartLimit=0}={}){' :
       'export async function create_tenant({tenant,generation}={}){',
     " if(typeof tenant!==\"string\"||tenant.length===0||tenant.length>128||tenant.trim()!==tenant)throw new Error(\"E_TENANT_ID\");if(!Number.isSafeInteger(generation)||generation<1||generation>2147483647)throw new Error(\"E_TENANT_GENERATION\");",
     ' let initialized=false;',
+    ...(typed ? [' const children=[];let started=false;', ' function spawn(inputs,settings){'] : []),
     ' let terminated=false;',
     ...frameGuard(actor,limit),
-    linear && schema.size
+    linear && typed
       ? ' function newSlot(value){'+memorySlot('value')+'return slot;} let slot;'
       : linear ? memorySlot(initial+'n') : ' let total='+initial+'n;',
-    ...(schema.size ? [
+    ...(typed ? [
       " if(!Number.isInteger(restartLimit)||restartLimit<0||restartLimit>128)throw Error('E_RESTART_LIMIT');",
-      ' let snapshot=null,restarts=0,started=false;',
+      ' let snapshot=restartLimit?Object.freeze(inputs):null,restarts=0;',
       ' function install(inputs){'+(linear?'slot=newSlot('+start+')':'total='+start)+';}',
+      ' install(inputs);inputs=null;',
+      ' return {route};',
     ] : []),
+    ...(typed ? [' async function route({actor_id,wire_type,buffer}){'] : [
     ' return {',
     '  async on_message(){',
     "   if(initialized)throw new Error('E_MAIN_ALREADY_CALLED');",
-    ...(schema.size ? ["   if(started)throw Error('E_MAIN_ALREADY_CALLED');started=true;"] : []),
     ...startup,
     '   initialized=true;',
     "   return {value:'"+main_value+"',stdout:'',actors:1};",
     '  },',
     '  async on_route({actor_id,wire_type,buffer}){',
     "   if(!initialized)throw new Error('E_GUEST_NOT_READY');",
+    ]),
     "   if(terminated)throw new Error('E_ACTOR_TERMINATED');",
-    "   if(actor_id!==1)throw new Error('E_ACTOR_REF');",
+    ...(typed ? [] : ["   if(actor_id!==1)throw new Error('E_ACTOR_REF');"]),
     "   if(wire_type!=='i64'||!(buffer instanceof ArrayBuffer)||buffer.byteLength!==8)",
     "    throw new Error('E_ROUTE_WIRE');",
     // This profile has one synchronous DATA step. Capture its entry value
     // before evaluating any checked operation, independently of startup inputs.
     ...(linear ? ['   const total=slot.value;'] : []),
-    ...(schema.size ? ['   const committed=total;'] : []),
+    ...(typed ? ['   const committed=total;'] : []),
     '   try {',
     ...(limit === undefined ? [] : ['    chargeFrame();']),
-    bounded ? '    const command=new DataView(buffer).getBigInt64(0,true); const next=command===1n?0n:command===0n&&total<100n?total+1n:total;' : '    const next=checked(total+new DataView(buffer).getBigInt64(0,true));',
+    bounded ? '    const command=new DataView(buffer).getBigInt64(0,true); const next=command===1n?0n:command===0n&&total<100n?total+1n:total;' : '    const next='+(increment?'checked(':'')+'checked(total+new DataView(buffer).getBigInt64(0,true))'+(increment?'+'+increment+')':'')+';',
     linear ? '    slot.value=next;' : '    total=next;',
-    "    return {value:'delivered',stdout:String("+ (linear ? 'slot.value' : 'total') +")+'\\n',actors:1};",
+    "    return {value:'delivered',stdout:String("+ (linear ? 'slot.value' : 'total') +")+'\\n',actors:"+refs.size+"};",
     '   } catch(error) {',
     "    if(error?.message==='E_GUEST_PANIC_1') {",
     '     terminated=true;',
-    ...(schema.size ? [
+    ...(typed ? [
       '     if(snapshot && restarts<restartLimit){',
       '       restarts++;install(snapshot);',
       linear ? '       slot.value=committed;' : '       total=committed;',
@@ -990,11 +1027,25 @@ function transpile_actor_tokens(tokens, linear = false, limit) {
       '       if(restarts===restartLimit)snapshot=null;',
       '     }',
     ] : []),
-    "     error.actor_failure={kind:'panic',actor_id:1,parent_id:0,actor_type:'"+actor+"',reason:'E_GUEST_PANIC_1'};",
+    "     error.actor_failure={kind:'panic',actor_id,parent_id:0,actor_type:'"+actor+"',reason:'E_GUEST_PANIC_1'};",
     '    }',
     '    throw error;',
     '   }',
     '  }',
+    ...(typed?[
+      ' }',
+      ' return {async on_message(){',
+      "   if(started)throw Error('E_MAIN_ALREADY_CALLED');started=true;",
+      '   try {', ...startup,
+      "   } catch(e){children.length=0;throw e;}",
+      '   initialized=true;',
+      "   return {value:'"+main_value+"',stdout:'',actors:children.length};",
+      ' },async on_route(mail){',
+      "   if(!initialized)throw Error('E_GUEST_NOT_READY');",
+      "   if(!Number.isInteger(mail.actor_id)||mail.actor_id<1||mail.actor_id>children.length)throw Error('E_ACTOR_REF');",
+      '   return children[mail.actor_id-1].route(mail);',
+      ' }',
+    ]:[]),
     ' };',
     '}',
     ''
