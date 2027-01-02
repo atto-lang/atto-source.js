@@ -62,9 +62,9 @@ const fixtures = [
   },
   {
     "id": "counted-dynamic",
-    "sha": "7c9ea9270d766612de0d502147e0df31b0dc3454",
+    "sha": "5876825f9e29e005633eddae993b5a7ef9b9c70d",
     "mode": "run",
-    "source": "suspends fnc main(): int { val Channel<int> incoming = Channel.new<int>(4); writech incoming, 3; writech incoming, 5; writech incoming, 13; writech incoming, 99; let int count = 3; val Future<Array<int>> pending = select<int>(count) over when readch incoming: int value -> { return value * 2; } end; count = 1; val Array[int] values = await pending; if values[0] == 6 && values[1] == 10 && values[2] == 26 then return readch incoming - 57; fi return 0; }\n"
+    "source": "suspends fnc main(): int { val Channel<int> incoming = Channel.new<int>(4); writech incoming, 3; writech incoming, 5; writech incoming, 13; writech incoming, 99; let int count = 3; val Future<Array<int>> pending = select<int>(count) over when readch incoming: int value -> { return value * 2; } end; set count <- 1; val Array[int] values = await pending; if values[0] == 6 && values[1] == 10 && values[2] == 26 then return readch incoming - 57; fi return 0; }\n"
   },
   {
     "id": "counted-dynamic-zero",

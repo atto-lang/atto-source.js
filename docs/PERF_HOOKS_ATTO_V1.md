@@ -57,13 +57,10 @@ versioned contract but keep library source independently maintained.
 
 ## Namespace-first option
 
-The backend now also owns `core/perf_policy_namespace.atto`, which declares
-`namespace perf;` and defines the five pure policy functions directly at file
-scope rather than wrapping them in `define module core`.
-`tests/perf_policy_namespace_guest.test.mjs` compiles the actual namespace
-source with `compileProgramV2`, the module form with
-`compileFreestandingCore`, and requires identical function bodies,
-observable results, and negative source-capability checks. This makes
+`core/perf_policy.atto` is a pinned copy from atto-common-source.
+`tests/perf_policy_namespace_guest.test.mjs` takes the functions out of that module,
+puts them in a file with `namespace perf;`, and compiles both forms. They must give the
+same results, and both must refuse source that asks for host capabilities. This makes
 namespaces a first-class *alternative source organization* rather than
 requiring every core/alloc/std library to be a runtime module.
 

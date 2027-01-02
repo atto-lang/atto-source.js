@@ -4,15 +4,18 @@ import {transpile_to_worker,transpile_actor_group} from '../src/transpile-worker
 
 const source = `define actor Worker as
   init { int seed; int step; }
-  let int count;
-  on_start(): void { const data=self.take_init(); self.count=data.seed-data.step; return; }
+  state { let int count; }
+  on_start(): void { const data=self.take_init(); self.handle_state(critical-write |s| -> { s.count=data.seed-data.step; }); return; }
   receive(ActorMail<int> mail): void {
-    self.count=self.count+mail.value; stdio.println(self.count); return;
+    self.handle_state(critical-write |s| -> { s.count=s.count+mail.value; });
+    stdio.println(self.handle_state(critical-read |s| -> s.count)); return;
   }
 end
 pub fnc main(): int {
-  let int n=40+2;
+  let int n=40;
+  set n <- n + 2;
   const ActorRef a=spawn Worker() with { init { step=2; seed=n+2; } };
+  set n <- 99;
   return 0;
 }`;
 async function make(compile,program=source,restartLimit=0) {
@@ -61,10 +64,24 @@ for(const compile of [transpile_to_worker,transpile_actor_group]){
     await assert.rejects(bad.on_message(),/PANIC/);
     await assert.rejects(bad.on_message(),/ALREADY_CALLED/);
   });
+  test(compile.name+' does not replenish lifetime frames on recovery',async()=>{
+    const actor=await make(compile,'@ActorFrameBudget(16) @ActorLifetimeFrameBudget(1) '+source,16);
+    await actor.on_message();
+    const buffer=new ArrayBuffer(8);
+    const send=n=>{
+      new DataView(buffer).setBigInt64(0,n,true);
+      return actor.on_route({actor_id:1,wire_type:'i64',buffer});
+    };
+    await assert.rejects(send(9223372036854775807n),/PANIC_1/);
+    await assert.rejects(send(2n),/E_ACTOR_FRAME_BUDGET/);
+    await assert.rejects(send(2n),/TERMINATED/);
+  });
   test(compile.name+' rejects invalid inputs',()=>{
     for(const [before,after] of [['step=2;',''],['step=2','seed=2'],['step=2','wrong=2'],
       ['step=2','step=true'],['data.step','data.wrong'],['const data','let data'],
-      ['self.count=data','const twice=self.take_init();self.count=data']])
+      ['self.handle_state(critical-write','const twice=self.take_init();self.handle_state(critical-write'],
+      ['set n <- 99','n = 99'],['set n <- 99','set other <- 99'],['s.count=data','self.count=data'],
+      ['state { let int count; }','let int count;'],['critical-write','critical-read']])
       assert.throws(()=>compile(source.replace(before,after)));
   });
 }

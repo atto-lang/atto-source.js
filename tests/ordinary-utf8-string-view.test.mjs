@@ -8,7 +8,7 @@ test('typed UTF-8 local snapshots and braced statements execute emitted ESM',asy
     'val string x = "if"; if x eq "if" { return 42; } else { return 1; }',
     'val string x = "a\\u0000b"; if x neq "a\\u0000c" { return 42; } else { return 1; }',
     'val string x = "café"; if x neq "cafe\\u0301" { return 42; } else { return 1; }',
-    'let string x = "first"; val string old = x; x = "second"; if old eq "first" { if x eq "second" { return 42; } else { return 2; } } else { return 1; }',
+    'let string x = "first"; val string old = x; set x <- "second"; if old eq "first" { if x eq "second" { return 42; } else { return 2; } } else { return 1; }',
     'val string x = "a\\nb"; if x neq "anb" { return 42; } else { return 1; }',
     'val string x = "true"; if x eq "true" { return 42; } else { return 1; }',
     'val string x = "else"; if true do if x eq "else" { return 42; } else { return 1; } fi return 2;'
@@ -22,8 +22,8 @@ test('typed UTF-8 local snapshots and braced statements execute emitted ESM',asy
 test('deny invalid types, forged UTF-16, shadowing and branch rebinding',()=>{
   for(const body of [
     'val string x = 1; return 42;',
-    'val string x = "a"; x = "b"; return 42;',
-    'let string x = "a"; x = 1; return 42;',
+    'val string x = "a"; set x <- "b"; return 42;',
+    'let string x = "a"; set x <- 1; return 42;',
     'let string x = "a"; if true { x = "b"; } return 42;',
     'val string x = "\\uD800"; return 42;',
     'val string x = "'+'é'.repeat(129)+'"; return 42;',

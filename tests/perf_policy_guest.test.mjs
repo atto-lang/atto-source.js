@@ -7,10 +7,10 @@ import {compileFreestandingCore} from '../src/freestanding-core.mjs';
 // The program-v2 closed-world JavaScript backend rejects hosted effects.
 const load=async()=>{
   const source=await readFile(new URL('../core/perf_policy.atto',import.meta.url),'utf8');
-  const esm=compileFreestandingCore(source);
+  const esm=compileFreestandingCore(source,'perf_policy');
   assert.doesNotMatch(esm,/^\s*import\s/m);
   const runtime=await import('data:text/javascript,'+encodeURIComponent(esm));
-  return runtime.core;
+  return runtime.perf_policy;
 };
 test('pure .atto core perf policy is linked into a closed JS guest module',async()=>{
   const core=await load();
@@ -60,5 +60,5 @@ test('host calls and source compiler/effect injection are rejected',async()=>{
   src.replace('return finished_ns - started_ns;', 'return process.monotonic_ns();'),
   src.replace('return dropped + 1;', 'return stdio.println("leak");'),
   src.replace('return dropped + 1;', 'return eval("1");')
- ])assert.throws(()=>compileFreestandingCore(evil),/error:/);
+ ])assert.throws(()=>compileFreestandingCore(evil,'perf_policy'),/error:/);
 });

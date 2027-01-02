@@ -1,6 +1,7 @@
 import {regexDispatch} from './regex-dispatch-v1.mjs';
 import {snapshotIRData} from './ir-data-snapshot.mjs';
 import {isIdentifier} from './portable-unicode-identifier-v1.mjs';
+import {isModuleName} from './module-names.mjs';
 import {validateNamedStageBody} from './closed-named-stage.mjs';
 /**
  * Strict JSON-safe resolved IR contract for the experimental program-v2 backend.
@@ -88,6 +89,10 @@ function ident(s,where) {
   if(typeof s!=='string'||!isIdentifier(s))fail(where+': invalid identifier');
   return s;
 }
+function moduleIdent(s,where) {
+  if(!isModuleName(s))fail(where+': invalid module name');
+  return s;
+}
 function classIdent(s,where){
   ident(s,where);
   if((CLASS_RESERVED.has(s)&&s!=='mtd'&&s!=='method')||
@@ -169,7 +174,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
     return s;
   })();
   const seenModules=new Set(),moduleNames=sequence(input.modules,512,'modules').map(m=>{
-    const name=ident(m,'module name');
+    const name=moduleIdent(m,'module name');
     if(seenModules.has(name))fail('duplicate module '+name);
     seenModules.add(name);
     return name;
@@ -235,7 +240,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
     record(f,fields,'function');
     const throws=explicitThrows?sequence(f.throws,1,'ordinary throws row'):null;
     if(throws!==null&&throws.some(t=>t!=='Error'))fail('E_EFFECT: only Error is admitted in this throws profile');
-    const module=f.module===null?null:ident(f.module,'owner module');
+    const module=f.module===null?null:moduleIdent(f.module,'owner module');
     if(module!==null && !seenModules.has(module))fail('missing owner module '+module);
     const name=ident(f.name,'function name');
     if(f.kind!=='fnc'&&f.kind!=='routine')fail('unknown function kind');
@@ -271,7 +276,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
   });
   const generatorHeaders=sourceGenerators.map(gen=>{
     record(gen,['module','name','pub','params','paramTypes','elementType','yields'],'generator');
-    const module=gen.module===null?null:ident(gen.module,'generator owner module');
+    const module=gen.module===null?null:moduleIdent(gen.module,'generator owner module');
     if(module!==null&&!seenModules.has(module))fail('missing generator owner module '+module);
     const name=generatorIdent(gen.name,'generator name');
     if(typeof gen.pub!=='boolean')fail('invalid generator visibility');
@@ -513,7 +518,8 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
           fail('invalid method target');
         const method=cls.methods[expr.methodIndex];
         if(!method.pub)fail('private method cannot be called externally');
-        if(method.returnType==='void')fail('void method cannot be used as expression');
+        // Only a void-call sequence expects 'void'.
+        if(method.returnType==='void'&&expected!=='void')fail('void method cannot be used as expression');
         if(method.returnType!==expected)fail('method return type mismatch');
         const receiver=node(expr.receiver,owner,depth+1,'class:'+expr.classIndex,active);
         const args=sequence(expr.args,32,'method call args');
@@ -855,7 +861,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
         record(expr,['kind','call','value'],'void-call sequence');
         const effectKind=expr.call&&typeof expr.call==='object'&&
           Object.getOwnPropertyDescriptor(expr.call,'kind')?.value;
-        if(effectKind!=='call'&&effectKind!=='namedCall')
+        if(!['call','namedCall','methodCall','namedMethodCall'].includes(effectKind))
           fail('void-call sequence requires a direct call');
         return {kind:'seqVoidCall',
           call:node(expr.call,owner,depth+1,'void',active),
@@ -1045,6 +1051,14 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
     const desc=Object.getOwnPropertyDescriptor(expr,'kind');
     if(!desc||!Object.hasOwn(desc,'value'))fail('invalid method expression kind');
     switch(desc.value){
+      case 'receiverRepeat': {
+        record(expr,['kind','count','call','body'],'receiver loop');
+        if(depth!==0||!Number.isSafeInteger(expr.count)||expr.count<1||expr.count>16)
+          fail('receiver loop budget');
+        const call=methodNode(expr.call,method,depth+1,'int');
+        if(call.kind!=='selfCall'||call.args.length)fail('expected nullary self call');
+        return {kind:'receiverRepeat',count:expr.count,call,body:methodNode(expr.body,method,depth+1,expected)};
+      }
       case 'selfField':
         record(expr,['kind'],'final field read');
         if(expected!=='int'||!fieldReaders.has(method))fail('invalid final field read');

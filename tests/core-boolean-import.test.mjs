@@ -13,8 +13,8 @@ test('core Boolean callable identities are distinct, pure and immutable',()=>{
   assert.equal(coreBooleanIntrinsic('and'),null);
 });
 test('canonical module and shorthand imports execute the same typed reductions',async()=>{
-  for(const selector of ['atto.core/bool','core/bool','atto.core/bool.atto','core/bool.atto']){
-    const source='import module gates from "'+selector+'";\n'+
+  for(const selector of ['core.bool','"core.bool"','"atto.core/bool"','"core/bool"','"atto.core/bool.atto"','"core/bool.atto"']){
+    const source='import module gates from '+selector+';\n'+
       'pub fnc main(): int { val bool a = gates.Xor(true,false); val bool b = gates.And(true,false); val bool c = gates.Or(true,false); val bool d = gates.Xor([true,false]); val bool e = gates.And([true,false,true,true,true]); val bool f = gates.Or([true,false,true,false]); if a and not b and c and d and not e and f and gates.And([]) and not gates.Or([]) and not gates.Xor([]) then return 42; else return 7; fi }';
     assert.equal((await load(source)).main(),42n,selector);
   }
@@ -41,6 +41,10 @@ test('invalid selectors, spoofing, shadowing and bad operands fail before emissi
     pre+'pub fnc bad():int{val int gates=1;return gates;}',
     pre+'define module gates as pub fnc And(bool x,bool y):bool{return true;} end pub fnc main():int{return 42;}',
     pre+'import module gates from "core/bool"; pub fnc main():int{return 42;}',
+    'import module gates from core.bool.more; pub fnc main():int{return 42;}',
+    'import module gates from core.nope; pub fnc main():int{return 42;}',
+    'import module gates from pkg core.bool; pub fnc main():int{return 42;}',
+    'import module gates from pkg "core.bool"; pub fnc main():int{return 42;}',
     'import module gates from "ores.core/bool"; pub fnc main():int{return 42;}',
     'import module gates from "atto.core/../bool"; pub fnc main():int{return 42;}'
   ])assert.throws(()=>compileProgramV2(src),/error:/,src);

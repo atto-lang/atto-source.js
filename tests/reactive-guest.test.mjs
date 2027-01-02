@@ -373,3 +373,26 @@ test('disposing an owned subtree cancels queued work and keeps siblings live', a
     ['child.dispose();', 'child.dispose(1);'],
   ]) assert.throws(() => compile(guest.replace(from,to)), CompileError);
 });
+
+test('scoped equality tracks writes and only returns a Boolean', async () => {
+  const loan = await readFile(new URL('fixtures/reactive-loan.atto', import.meta.url), 'utf8');
+  assert.deepEqual(await run(loan), [42n, 42n]);
+  assert.deepEqual(await run(loan.replace('writer.set("listo ✓");', '')), [7n, 7n]);
+  for (const body of ['s', 'writer.set(s)', 's eq reader.get()', 's eq 42', 'await s']) {
+    assert.throws(() => compile(loan.replace('s eq "listo ✓"', body)), CompileError);
+  }
+  assert.throws(() => compile(loan.replace('reader.with_read', 'writer.with_read')), CompileError);
+});
+
+test('integer projections track sources and check demanded arithmetic', async () => {
+  const input = await readFile(new URL('fixtures/reactive-projection.atto', import.meta.url), 'utf8');
+  assert.deepEqual(await run(input), [42n, 42n]);
+  assert.deepEqual(await run(input.replace('n + 21', 'n * 3')), [63n, 63n]);
+  for (const op of ['+', '*']) {
+    await assert.rejects(run(input.replace('n + 21', 'n ' + op + ' 9223372036854775807')),
+      {name: 'RangeError', message: 'E_REACTIVE_OVERFLOW'});
+  }
+  for (const body of ['n', 'n + count.get()', 'n * n', 'n + 1 * 2', 'writer.set(n)']) {
+    assert.throws(() => compile(input.replace('n + 21', body)), CompileError);
+  }
+});

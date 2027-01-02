@@ -1,0 +1,37 @@
+name: JS projected wrapper executable parity
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/projected-wrapper-v1.test.mjs'
+      - 'formal/ProjectedWrapper.smt2'
+      - '.github/workflows/projected-wrapper-v1.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Exact emitter and executable source parity
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node --version
+          test "$(git hash-object src/projected-wrapper-v1.mjs)" = 852a8ae762038eef3bf09d6cf7344b155ee1d0c4
+          test "$(git hash-object src/projection-harness.mjs)" = 6136dbc9e80ee2206ddc2ec2a66ac712b0a98c8b
+          test "$(git hash-object formal/ProjectedWrapper.smt2)" = bd81acbbd0761e5cbedc4fc051945a80e9337fcb
+          node src/projection-harness.mjs | grep -Fx 'PROJECTED_WRAPPER_EMITTER_PASS cases=1944 failures=1701 duplicate=648 dropped=1944 plan_controls=4'
+          timeout 60s z3 formal/ProjectedWrapper.smt2 > "$RUNNER_TEMP/proof.log" 2> "$RUNNER_TEMP/proof.err"
+          test ! -s "$RUNNER_TEMP/proof.err"
+          cat "$RUNNER_TEMP/proof.log"
+          printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/proof.log"
+          node --test tests/projected-wrapper-v1.test.mjs tests/cross-backend-checked-i64-scalar.test.mjs

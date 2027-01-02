@@ -1,42 +1,39 @@
-// JS backend-local pure Cell admission policy, NOT interior mutability.
-// No cell state object, borrow capability, worker lock or shared pointer.
+// Cell borrow policy: *not* shared mutable storage or RefCell<T>.
+// A predicate result must NEVER be represented as a live borrow capability.
 define module cell as
   pub fnc can_borrow_read(int readers, bool writer_active): bool {
-    if writer_active; do return false; fi
-    if readers < 0; do return false; fi
-    if readers >= 65535; do return false; else return true; fi
+    return readers >= 0 && readers < 65535 && !writer_active;
   }
   pub fnc can_borrow_write(int readers, bool writer_active): bool {
-    if writer_active; do return false; fi
-    if readers != 0; do return false; else return true; fi
+    return readers == 0 && !writer_active;
   }
   pub fnc readers_after_acquire(int readers, bool writer_active): int {
     if !can_borrow_read(readers, writer_active); do return -1; fi
-    if readers == 65535; do return -1; else return readers + 1; fi
+    if readers == 65535; do return -1; fi
+    return readers + 1;
   }
   pub fnc readers_after_release(int readers, bool writer_active): int {
-    if writer_active; do return -1; fi
-    if readers <= 0; do return -1; fi
-    if readers > 65535; do return -1; else return readers - 1; fi
+    if readers <= 0 || readers > 65535 || writer_active; do return -1; fi
+    return readers - 1;
   }
 
-  // Conservative, pure source policy: these values grant no memory access.
+  // Read/write/move/suspend are non-capability admission predicates.
+  // Compiler ownership, root identity, generation and lifetime still gate
+  // actual loans, actor transfer and any reference to mutable storage.
   pub fnc valid_loan_state(int readers, bool writer_active): bool {
-    if readers < 0; do return false; fi
-    if readers > 65535; do return false; fi
-    if writer_active and readers != 0; do return false; else return true; fi
+    return readers >= 0 && readers <= 65535 &&
+      (!writer_active || readers == 0);
   }
   pub fnc can_owner_read(int readers, bool writer_active): bool {
-    // Saturation forbids another loan, not reads by the existing owner.
-    return valid_loan_state(readers, writer_active) and !writer_active;
+    return readers >= 0 && readers <= 65535 && !writer_active;
   }
   pub fnc can_owner_write(int readers, bool writer_active): bool {
-    return can_borrow_write(readers, writer_active);
+    return readers == 0 && !writer_active;
   }
   pub fnc can_move_owner(int readers, bool writer_active): bool {
-    return can_borrow_write(readers, writer_active);
+    return readers == 0 && !writer_active;
   }
   pub fnc can_suspend_unpinned(int readers, bool writer_active): bool {
-    return can_borrow_write(readers, writer_active);
+    return readers == 0 && !writer_active;
   }
 end

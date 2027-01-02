@@ -29,7 +29,7 @@ test('bounded exact grammar rejects altered bounds, aliases, commands, effects',
   source.replace('total < 100','total < 101'),
   source.replace('total + 1','total + 2'),
   source.replace('mail.value eq 1','mail.value eq 2'),
-  source.replace('self.total = 0;','self.other = 0;'),
+  source.replace('s.total = 0;','s.other = 0;'),
   source.replace('mail.value eq 0','other.value eq 0'),
   source.replace('return;','await foo(); return;'),
   source.replace('spawn Counter()','spawn Other()')

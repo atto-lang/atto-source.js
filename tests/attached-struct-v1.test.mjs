@@ -218,7 +218,7 @@ test('nested qualified shape copies nominal values and checks nested types',asyn
   } fnc main():int {
     let a = Abcd::make{40,false};
     const Pair p = Pair::make{a,Abcd::make{2,true}};
-    a = Abcd::make(9);
+    set a <- Abcd::make(9);
     return p.a.foo+p.b.foo;
   }`;
   assert.equal(await run(compileAttachedStruct(src)),42n);
@@ -451,4 +451,21 @@ test('omission masks are emitted only when observed and use formal slot indices'
   const witness='constructor(int x? ??= 0,bool? y?){if(y is omitted){self.x=42;}else{self.x=1;}}';
   for(const [args,n] of [['x:1',42n],['y:None',1n],['_,Some(false)',1n],['1,omit',42n]])
     assert.equal(await run(compileOverloads(overloadSource(witness,'A::make('+args+')'))),n);
+});
+
+test('empty shapes retain nominal identity before and after out-of-line declarations',async()=>{
+  const source=`define constructor on A with (int x) {}
+    define struct A as end
+    define mtd on A answer():int{return 42;}
+    fnc main():int{const A a=A::make{};return a.answer();}`;
+  assert.equal(await run(compileAttachedStruct(source)),42n);
+  assert.throws(()=>compileAttachedStruct(source.replace('make{}','make()')),/constructor identity/);
+  assert.throws(()=>compileAttachedStruct(source.replace('make{}','make{1}')),/field count/);
+});
+
+test('zero-width values cannot bypass field or parameter budgets',()=>{
+  const names=Array.from({length:9},(_,i)=>'A x'+i);
+  const guest=body=>'define struct A {} '+body+' fnc main():int{const A a=A::make{};return 42;}';
+  assert.throws(()=>compileAttachedStruct(guest('define struct B {'+names.join(';')+';}')),/leaf limit/);
+  assert.throws(()=>compileAttachedStruct(guest('define struct B {} with {constructor('+names.join(',')+'){}}')),/formal budget|formal limit/);
 });

@@ -36,7 +36,7 @@ test('comparison selector keeps the same closed-world linking policy',async()=>{
   const app=await readFile(CMP_APP,'utf8');
   const cmp=await readFile('stdlib/core/cmp.atto','utf8');
   const expected=compileCoreLinkedProgram(app,cmp);
-  for(const alias of ['atto.core/cmp.atto','core/cmp','core/cmp.atto']){
+  for(const alias of ['core.cmp','atto.core/cmp.atto','core/cmp','core/cmp.atto']){
     assert.equal(compileCoreLinkedProgram(app.replace('atto.core/cmp',alias),cmp),expected);
   }
   for(const selector of ['atto.core/../cmp','./atto.core/cmp','atto.std/cmp']){

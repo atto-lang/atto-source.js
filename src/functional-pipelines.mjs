@@ -6,8 +6,9 @@ const MAX_SOURCE = 16 * 1024;
 const MAX_TOKENS = 512;
 const MAX_DEPTH = 32;
 const MIN = -(1n << 63n), MAX = (1n << 63n) - 1n;
+const I64_TYPES = new Set(['int','i64','int64']);
 const RESERVED = new Set([
-  'fnc','pub','int','return','val','let','true','false','bool','actor',
+  'fnc','pub',...I64_TYPES,'return','val','let','true','false','bool','actor',
   'unsafe','await','async','susp','suspends','critical','trap','panic','raise',
   'throw','borrow','take','share','copy','drop','pin','rt','io','stdio',
   'process','spawn','select','import','module','define','namespace','use',
@@ -40,6 +41,7 @@ class Parser {
   get token() { return this.tokens[this.pos]; }
   eat(x) { if(this.token!==x) return false;this.pos++;return true; }
   need(x) { if(!this.eat(x)) deny('E_PARSE'); }
+  integerType() { if(!I64_TYPES.has(this.token)) deny('E_PARSE');this.pos++; }
   name() {
     const n=this.token;
     if (!/^[a-z_][a-z_0-9]*$/.test(n)||RESERVED.has(n)||n.length>128) deny('E_NAME');
@@ -97,7 +99,7 @@ class Parser {
               if(name!=='_')seen.add(name);
               if(this.eat(':')){
                 if(name==='_')deny('E_PATTERN');
-                this.need('int');
+                this.integerType();
               }
               names.push(name);
               if(!this.eat(','))break;
@@ -126,6 +128,7 @@ class Parser {
   }
   body(locals,prints,name) {
     while(this.eat('val')) {
+      if(I64_TYPES.has(this.token)) this.integerType();
       const name=this.name();this.need('=');const init=this.expr();this.need(';');
       if(locals.length>=4) deny('E_LIMIT');locals.push({name,init});
     }
@@ -143,10 +146,10 @@ class Parser {
       this.eat('pub');this.need('fnc');const name=this.name();this.need('(');
       const params=[];
       if(this.token!==')') do {
-        this.need('int');const arg=this.name();if(params.includes(arg)) deny('E_DUP_PARAM');
+        this.integerType();const arg=this.name();if(params.includes(arg)) deny('E_DUP_PARAM');
         params.push(arg);if(params.length>8) deny('E_LIMIT');
       } while(this.eat(','));
-      this.need(')');const colon=this.eat(':');if(!colon)this.need('->');this.need('int');
+      this.need(')');const colon=this.eat(':');if(!colon)this.need('->');this.integerType();
       const locals=[],prints=[];let result;
       if(this.eat('{')) result=this.body(locals,prints,name);
       else if(colon&&this.eat('->')) {

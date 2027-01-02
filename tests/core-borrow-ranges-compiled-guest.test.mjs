@@ -10,7 +10,7 @@ const pin=async(path,sha)=>{
   assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),sha,path);
   return bytes.toString('utf8');
 };
-const source=await pin('stdlib/core/borrow_ranges.atto','a5373903f6752c40b0e667a46a4654342bca5142');
+const source=await pin('stdlib/core/borrow_ranges.atto','cadaa1585b59998648c9d53e2c9643b8875b9919');
 const contract=JSON.parse(await pin('contracts/atto-core-borrow-ranges-v1.json','a6e35b7605c758559c9bdc094aacde152be7f2c0'));
 const load=async src=>{
   const code=compileProgramV2(src),ir=compileToProgramIRV2(src);

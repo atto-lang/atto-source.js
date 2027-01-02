@@ -1,6 +1,6 @@
 // Metadata only: reuse the actual program-v2 lexer, not JS guest execution.
 import {tokenizeCountedProfileSource} from './program-v2.mjs';
-const reserved=new Set('abstract actor and as async await bool borrow break case catch class const continue contract copy critical declare define defer dyn else end enum false fnc for guard if implements import in int let match mtd mut namespace null or pub private receive recover return routine rt select self share state struct suspends take then trait true type use val void while xor panic raise throw trap init send endWithCleanup tear_down handle_state on_panic on_throw on_throws on_raise on_recover on_start on_stop on_restart unsafe'.split(' '));
+const reserved=new Set('abstract actor and as async await bool borrow break case catch class const continue contract copy critical declare define defer dyn else end enum false fnc for guard if implements import in int let match mtd mut namespace null or pub private receive recover return routine rt select self share state struct suspends take then trait true type use val void while xor panic raise throw trap init send end_with_cleanup tear_down handle_state on_panic on_throw on_throws on_raise on_recover on_start on_stop on_restart unsafe'.split(' '));
 const deny=reason=>{throw Error('JS_ACTOR_SCALAR_HEADER: '+reason);};
 class Cursor {
   constructor(source){

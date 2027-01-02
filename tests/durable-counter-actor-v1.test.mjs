@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {compile_durable_counter_actor_v1,transpile_to_worker} from '../src/transpile-worker.mjs';
 
 const source=`define durable actor Counter as
-    state count: int = 0;
+    state { let int count = 0; }
     receive(ActorMail<int> mail) -> void {
-        self.count = self.count + mail.value;
+        self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
     }
 end
 `;
@@ -76,16 +76,25 @@ test('unsupported durable syntax rejects with no guest and normal worker cannot 
     source.replace('durable actor','actor'),
     source.replace('durable actor','persistent actor'),
     source.replace('= 0;','= 1;'),
-    source.replace('state count','pub state count'),
-    source.replace('self.count + mail.value','self.count - mail.value'),
+    source.replace('state {','pub state {'),
+    source.replace('state { let int count = 0; }','let int count = 0;'),source.replace('state { let int count = 0; }','state count: int = 0;'),
+    source.replace('s.count + mail.value','s.count - mail.value'),
     source.replace('mail.value','9'),
     source.replace('ActorMail<int>','ActorMail<bool>'),
-    source.replace('self.count =','self.unknown ='),
+    source.replace('s.count =','s.unknown ='),
     source.replace('receive(','pub receive('),
-    source.replace('self.count = self.count + mail.value;','self.count = self.count + mail.value; self.count = 0;'),
+    source.replace('+ mail.value;','+ mail.value; s.count = 0;'),
+    source.replace('critical-write','critical-read'),source.replaceAll('s.count','mail.count'),
+    source.replace('|s|','|mail|'),source.replace('|s|','|other|'),
     source+'\npub fnc main()->int {return 0;}',
     source.replaceAll('count','self')
   ])assert.throws(()=>compile_durable_counter_actor_v1(invalid),/E_DURABLE_COUNTER_ACTOR_ABI/);
+  // Every actor reaches its state through handle_state, durable ones included.
+  const guarded='self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });';
+  assert.ok(source.includes(guarded));
+  for(const direct of ['self.count = self.count + mail.value;',guarded+' self.count = 0;',guarded.replace('= s.count','= self.count')])
+    assert.throws(()=>compile_durable_counter_actor_v1(source.replace(guarded,direct)),/E_SEALED/);
+  assert.deepEqual(compile_durable_counter_actor_v1(source.replace('self.handle_state','handle_state').replaceAll('s.count','state_.count').replace('|s|','|state_|')),compile_durable_counter_actor_v1(source));
   assert.throws(()=>transpile_to_worker(source));
   assert.throws(()=>compile_durable_counter_actor_v1(source+'//\u0000'),/E_RAW_SOURCE_CONTROL/);
 });

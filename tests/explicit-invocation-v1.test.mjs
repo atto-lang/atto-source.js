@@ -253,3 +253,11 @@ test('selection remains distinct from invocation and intrinsic extraction',()=>{
     'const f=sub::arity;return f!;','const f=sub::signature::ref;return f!;'])
     assert.throws(()=>compile(program(body)),e=>e.name==='ProgramCompileError',body);
 });
+
+test('a local reference preserves direct scoped calls and arity on its declaration',async()=>{
+  const src=expr=>'fnc sub(int a,int b):int{return a-b;} pub fnc main():int{const f=sub::ref;return '+expr+';}';
+  for(const [expr,value] of [['sub::call 47,5',42n],['sub::do 47,5',42n],['sub::arity!',2n],['f::arity!',2n]])
+    assert.equal(await run(src(expr)),value);
+  for(const expr of ['f ::call 47,5','f:: call 47,5','sub ::arity!','sub:: arity!'])
+    assert.throws(()=>compile(src(expr)),/E_VIRTUAL_PATH/);
+});

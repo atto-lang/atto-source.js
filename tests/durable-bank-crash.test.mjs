@@ -16,9 +16,9 @@ import {provisionBank} from './fixtures/durable-bank-store.mjs';
 // Node owns transport, debit, durability, fencing and crash injection.
 function emit(dir,field) {
   const source = `define durable actor Counter as
-    state ${field}: int = 0;
+    state { let int ${field} = 0; }
     receive(ActorMail<int> mail) -> void {
-      self.${field} = self.${field} + mail.value;
+      self.handle_state(critical-write |s| -> { s.${field} = s.${field} + mail.value; });
     }
   end`;
   assert.throws(()=>compile(source.replace('+','-')),/E_DURABLE_COUNTER_ACTOR_ABI/);

@@ -1,4 +1,6 @@
-import {readScalarReceiver,lowerScalarReceivers} from './scalar-receiver.mjs';
+import {projectedWrapperPlans,emitProjectedCall} from './projected-wrapper-v1.mjs';
+import {lowerForwarding} from './callback-forwarding.mjs';
+import {attachReceiverMethod,checkScalarReceiver,lowerScalarReceivers,readReceiverBody,readScalarReceiver,scalarReceiverClasses} from './scalar-receiver.mjs';
 import {booleanInstructions} from './text-pattern-v1.mjs';
 import {regexDispatch} from './regex-dispatch-v1.mjs';
 import {specializeLocalCalls} from './local-call-specialization.mjs';
@@ -8,6 +10,8 @@ import {selectCheckedI64KernelsV1} from './wasm-i64-kernel-v1.mjs';
 import {lowerContextualScalar} from './contextual-scalar-v1.mjs';
 import {selectTrapStatusProjection} from './trap-status-projection-v2.mjs';
 import {identifierCharAt,isIdentifierStart,isIdentifierPart,isIdentifier} from './portable-unicode-identifier-v1.mjs';
+import {joinModuleNames} from './module-names.mjs';
+import {joinLibraryNames} from './library-names.mjs';
 import {validateNamedStageBody,emitNamedStage} from './closed-named-stage.mjs';
 import {lowerVerifiedQuantitySource} from './verified-quantity-source.mjs';
 import {MEASURE_SOURCE,requestsMeasurePrelude} from './measure-prelude.mjs';
@@ -15,6 +19,7 @@ import {missingBangKeywordSeparator} from './bang-keyword-separator.mjs';
 import {validLocalString,validateProgramIRV2,PROGRAM_IR_VERSION,PROGRAM_IR_DIALECT,PROGRAM_IR_INT_MODEL} from './program-ir-v2.mjs';
 import {TESTING_SCALAR_SOURCE, TESTING_SCALAR_EXPORTS} from './compiler-owned-testing-scalar.mjs';
 import {rejectExecutionDomains} from './execution-domain-admission.mjs';
+import {checkSession} from './protocol-session.mjs';
 import {rejectUnsupportedHttpActors} from './http-actor-admission.mjs';
 import {isCoreConstructor,isProtectedPreludeIdentity,coreVariantPattern} from './automatic-prelude.mjs';
 import {coreBooleanIntrinsic,isCoreBooleanUnit} from './core-boolean-intrinsics.mjs';
@@ -163,7 +168,7 @@ export function tokenizeScheduledUnwindSource(source) { return tokenize(source,t
 // Explicit metadata lexer entry preserves source locations and ordinary
 // trivia; default compiler tokenization still rejects annotation markers.
 export function tokenizeClosedMetadataProfileSource(source) { return tokenize(source,false,true); }
-function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, allowPipeStdout=false, allowPipeLocals=false, localConstSigil=false) {
+function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, allowPipeStdout=false, allowPipeLocals=false, localConstSigil=false, captureOperands=false) {
   validateSourceText(source);
   if (new TextEncoder().encode(source).length > MAX_BYTES) fail('oversized or invalid source');
   requireWellFormedCheckedI64Header(source,allowPipeStdout||allowPipeLocals);
@@ -392,7 +397,7 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
         fail('E_REMOVED_RT_FAIL: use typed throw! or raise!',result.at(-1));
       if (word==='unsafe') fail('E_UNSAFE_UNSUPPORTED: unsafe effects and native grants are unavailable in JS guest code',start);
       // Never parse a contextual ownership bang as a macro or ordinary call;
-      // this ESM compiler lacks typechecked move/borrow/share lowering.
+      // only local scalar plans may discharge a captureTake token.
       if (missingBangKeywordSeparator(word, source.slice(pos)))
         fail('E_BANG_KEYWORD_WHITESPACE: ASCII whitespace required after '+word+'!',start);
       if(word==='mut' && source[pos]==='!' && source[pos+1]!=='=' &&
@@ -401,7 +406,8 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
           source[pos+1]!=='=' &&
           !(source.slice(pos+1,pos+3)==='eq' && !isIdentifierPart(identifierCharAt(source,pos+3))))
         {
-          if(scheduledFutureFormals&&word==='take'){advance();word='take!';}
+          if(captureOperands&&word==='take'){advance();emit('captureTake','take!',start);continue;}
+          else if(scheduledFutureFormals&&word==='take'){advance();word='take!';}
           else if(word==='copy'){advance();word+='!';if(source[pos]==='!'){advance();word+='!';}}
           else fail('OWNERSHIP_BANG_BACKEND_UNSUPPORTED: typed ownership and worker transfer lowering required',start);
         }
@@ -470,7 +476,7 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
       for(let n=0;n<marker.length;n++)advance();
     } else if (source.startsWith('^^',pos)) {
       emit('sym','^^',start); advance(); advance();
-    } else if (c==='@' && (metadataProfile===true || localConstSigil===true)) {
+    } else if (c==='@' && (metadataProfile===true || localConstSigil===true || /^@(?:requires|ensures)\b/.test(source.slice(pos,pos+10)))) {
       emit('sym',c,start); advance();
     } else if ('(){}[]:,;+-*/=.<>!¬?^&|$'.includes(c)) {
       emit('sym',c,start); advance();
@@ -614,9 +620,18 @@ class Parser {
   peek() {return this.tokens[this.i];}
   eat(s) {if(this.peek().value === s) {this.i++; return true;} return false;}
   expect(s) {if(!this.eat(s)) fail('expected ' + s + ', found ' + this.peek().value,this.peek());}
+  // Task-local updates use the same explicit form as ordinary locals.
+  updateAhead() {
+    const at=k=>this.tokens[this.i+k];
+    return at(0)?.value==='set'&&at(1)?.kind==='id'&&at(2)?.value==='<-';
+  }
+  updateName() {
+    this.expect('set');
+    const name=this.name();this.expect('<-');return name;
+  }
   name() {
     const t = this.peek();
-    if (t.kind !== 'id' || !isIdentifier(t.value) || t.value==='ifnot'||t.value==='unless'||t.value==='suspends') fail('identifier expected',t);
+    if (t.kind !== 'id' || !(isIdentifier(t.value)||t.modulePath) || t.value==='ifnot'||t.value==='unless'||t.value==='suspends') fail('identifier expected',t);
     this.i++; return t.value;
   }
   generatorIdentifier() {
@@ -856,6 +871,12 @@ class Parser {
         if(['call','do','ref'].includes(t[i+2].value)||!['call','do'].includes(suffix))
           fail('E_VIRTUAL_CHAIN: complete the operation before another selection',t[i+4]);
       }
+      if(scoped&&virtual&&['call','arity'].includes(t[i+2].value)){
+        for(let j=i;j<i+2;j++){
+          if(t[j].line!==t[j+1].line||t[j].col+t[j].value.length!==t[j+1].col)
+            fail('E_VIRTUAL_PATH: expected contiguous callable operation',t[j]);
+        }
+      }
       if(scoped&&virtual&&t[i+2].value==='signature'){
         for(let j=i;j<i+(suffix?4:2);j++){
           if(t[j].line!==t[j+1].line||t[j].col+t[j].value.length!==t[j+1].col)
@@ -894,8 +915,12 @@ class Parser {
     const root=t[i],dotted=t[i+1]?.value==='.'&&t[i+2]?.kind==='id';
     const callee=dotted?t[i+2]:root,first=t[i+(dotted?3:1)];
     if(root.kind==='id'&&(!GENERATOR_RESERVED.has(root.value)||(dotted&&root.value==='self'))&&
-       !['true','false','new','not','copy!','copy!!','trap','take','borrow','share'].includes(root.value)&&
+       !['true','false','new','not','trap','take','borrow','share'].includes(root.value)&&
+       // Operators such as `trap!`, `trap!?` and `copy!` are never callee names.
+       !/[!?]$/.test(root.value)&&
        (!dotted||!['apply','do'].includes(callee.value))&&first&&
+       // `sync task { … }` is an inline task, never a call to something named sync.
+       !(root.value==='sync'&&first.value==='task')&&
        (first.line>callee.line||first.col>callee.col+callee.value.length)&&
        (['int','float','localString','symbol','pipeString'].includes(first.kind)||
         ['true','false'].includes(first.value)||first.kind==='id'&&!GENERATOR_RESERVED.has(first.value)&&
@@ -1089,6 +1114,33 @@ class Parser {
     }
     fail('unsupported scalar type (int, bool, Symbol, Option<int>, Result<int,int>)',this.peek());
   }
+  // `(mut self)(int a)`, `(self, int a)` or `(int a)`, after the first parenthesis.
+  receiverParameters() {
+    const mutable=this.peek().value==='mut'&&['self','this'].includes(this.tokens[this.i+1]?.value)&&this.eat('mut');
+    const receiverName=this.peek().value==='this'?'this':'self';
+    const written=this.eat(receiverName),params=[],paramTypes=[];
+    let more=!this.eat(')');
+    if(written&&more){
+      this.expect(',');
+      if(this.peek().value===')')fail('trailing receiver comma',this.peek());
+    }else if(written&&this.eat('('))more=!this.eat(')');
+    if(more){
+      do {
+        if(params.length>=32)fail('method arity budget',this.peek());
+        const {type,name}=this.typedParameter(()=>this.classIdentifier());
+        if(name==='self'||params.includes(name))fail('duplicate or reserved method parameter '+name,this.peek());
+        params.push(name);paramTypes.push(type);
+      } while(this.eat(','));
+      this.expect(')');
+    }
+    return {params,paramTypes,receiverName,receiver:!written?'implicit':mutable?'write':'read'};
+  }
+  typedReceiverAhead() {
+    if(this.peek().value!=='let')return false;
+    const start=this.i+(this.tokens[this.i+1]?.value==='mut'?2:1),t=this.tokens;
+    return t[start]?.kind==='id'&&/^[A-Z]/.test(t[start].value)&&t[start+1]?.kind==='id'&&
+      t[start+2]?.value==='='&&t[start+3]?.value==='new';
+  }
   nominalMethodSignature() {
     this.eatMethodMarker();
     const wrapped=this.eat('<');
@@ -1142,6 +1194,91 @@ class Parser {
     }
     return {name,kind,methods};
   }
+  // Signature and body of one method, for class bodies and out-of-line mtd.
+  methodDefinition(pub) {
+    const {methodName,params,paramTypes,returnType,arrow}=this.nominalMethodSignature();
+    const braced=this.eat('{');
+    if(!braced){
+      if(!arrow)fail('colon method bodies require braces',this.peek());
+      this.expect('::');
+    }
+    const terminator=braced?'}':'end';
+    let body=null;
+    if(returnType==='void'){
+      if((this.eat('return')||this.eat('^'))){
+        if(this.peek().value!==';')fail('RETURN_VOID_VALUE: void method cannot return a value',this.peek());
+        this.expect(';');
+      }
+      if(this.peek().value!==terminator)
+        fail('void method body unsupported in convergence slice',this.peek());
+    }else{
+      this.receiverParams=params;
+      const statements=this.statementSequence([terminator]);
+      this.receiverParams=null;
+      body=this.lowerStatements(statements,null);
+      if(!body)fail('RETURN_EXPLICIT_REQUIRED: method requires a return on every path',this.peek());
+      this.checkExpandedBudget(body);
+    }
+    this.expect(terminator);
+    return {name:methodName,pub,params,paramTypes,returnType,body};
+  }
+  outOfLineMethodStart() {
+    const at=['pub','private'].includes(this.peek().value)?1:0;
+    return this.tokens[this.i+at]?.value==='mtd'&&this.tokens[this.i+at+1]?.value==='(';
+  }
+  // `mtd (X self) name(...)`, also written `(self: X)`, `(X)` and `(X _)`. With
+  // `mut` in front, as in `(mut self: X)`, the method may change the object.
+  // The class may come later in the file, so the caller attaches the method.
+  outOfLineMethod() {
+    const pub=this.eat('pub');if(!pub)this.eat('private');
+    this.expect('mtd');this.expect('(');
+    const mutable=this.eat('mut'),typed=this.eat('self');if(typed)this.expect(':');
+    const at=this.peek(),owner=this.classIdentifier();
+    let named=typed;
+    if(mutable&&!typed){this.expect('self');named=true;}
+    else if(!typed){named=this.eat('self');if(!named)this.eat('_');}
+    this.expect(')');
+    const head=this.peek();
+    if(['mtd','method','fnc'].includes(head.value)&&this.tokens[this.i+1]?.value!=='(')
+      fail('DUPLICATE_METHOD_INTRODUCER: use one instance marker',head);
+    let open=this.i;
+    while(open<this.tokens.length&&this.tokens[open].value!=='(')open++;
+    if(this.tokens[open+1]?.value==='self')
+      fail('the receiver is already declared before the method name',this.tokens[open+1]);
+    if(this.writtenClasses().has(owner)){
+      const {methodName:name,params,paramTypes,returnType}=this.nominalMethodSignature();
+      const receiver=mutable?'write':named?'read':'implicit';
+      return {owner,at,method:{name,pub,params,paramTypes,returnType,receiver,...readReceiverBody(this,fail,returnType)}};
+    }
+    const method=this.methodDefinition(pub);
+    if(mutable)method.mutableReceiver=true;
+    return {owner,at,method};
+  }
+  writtenClasses() {
+    return this.writtenClassNames??=scalarReceiverClasses(this.tokens);
+  }
+  attachOutOfLineMethods(classes,attached) {
+    const byName=new Map(classes.map(cls=>[cls.name,cls]));
+    for(const {owner,at,method} of attached){
+      const cls=byName.get(owner);
+      if(!cls)fail('unknown class '+owner+' for an out-of-line method',at,'E_UNBOUND');
+      if(cls.scalarReceiver){attachReceiverMethod(cls,method,at,fail);continue;}
+      // Only a private class can have its fields lowered, so this one is pub or has a pub field.
+      if(method.mutableReceiver&&cls.finalInt)
+        fail('a mut receiver on a class whose field is visible outside this file is not implemented',at,'E_UNSUPPORTED');
+      if(method.name===cls.finalInt)fail('E_FINAL_FIELD: conflicting member name',at);
+      if(cls.methods.length>=256)fail('method count limit',at);
+      const slot=method.name+'/'+method.params.length;
+      if(cls.methods.some(m=>m.name+'/'+m.params.length===slot))
+        fail('duplicate method name/arity '+owner+'.'+slot,at);
+      cls.methods.push(method);
+    }
+    for(const cls of classes){
+      if(cls.scalarReceiver)checkScalarReceiver(cls,fail);
+      else if(this.literalReceivers?.has(cls.name)&&!cls.methods.length)
+        fail('E_CLASS_FIELD_UNSUPPORTED: no receiver methods');
+    }
+  }
   classDeclaration(pub, writtenPrivate=false) {
     const name=this.classIdentifier();
     if(isProtectedPreludeIdentity(name))
@@ -1156,14 +1293,33 @@ class Parser {
       }while(this.eat(','));
     }
     this.expect('as');
-    if(!pub&&this.peek().value==='private'&&this.tokens[this.i+1]?.value==='let')
+    if(!pub&&(this.peek().value==='private'&&this.tokens[this.i+1]?.value==='let'||this.writtenClasses().has(name)))
       return {...readScalarReceiver(this,name,fail),implementsNames};
     // One private final scalar, initialized once by an identity constructor.
     // Other constructors require a general definite-initialization analysis.
     let finalInt;
-    if(this.peek().value==='final'&&this.tokens[this.i+1]?.value==='int'&&
-       this.tokens[this.i+3]?.value===';'){
-      this.i+=2;finalInt=this.classIdentifier();this.expect(';');
+    // A private, read-only literal field can use the existing single-slot
+    // representation. The source constructor remains nullary.
+    if(!pub&&this.peek().value==='let'&&this.tokens[this.i+1]?.value==='int'){
+      this.i+=2;
+      finalInt=this.classIdentifier();
+      this.expect('=');
+      const initial=this.integer(this.eat('-'));
+      this.expect(';');
+      (this.literalReceivers??=new Map()).set(name,initial);
+    }
+    // Closed classes only. A literal default is overwritten by the
+    // mandatory identity constructor before any method can observe it.
+    // The closed method grammar permits only reads of self. A mutable
+    // declaration alone does not grant permission to write through self.
+    const mutableField=!pub&&!implementsNames.length&&this.peek().value==='pub'&&
+      this.tokens[this.i+1]?.value==='mut'&&this.tokens[this.i+2]?.value==='int';
+    if(mutableField||(!finalInt&&this.peek().value==='final'&&this.tokens[this.i+1]?.value==='int'&&
+       this.tokens[this.i+3]?.value===';')){
+      this.i+=mutableField?3:2;
+      finalInt=this.classIdentifier();
+      if(mutableField){this.expect('=');this.integer(this.eat('-'));}
+      this.expect(';');
       this.expect('constructor');this.expect('(');this.expect('int');
       const param=this.classIdentifier();
       this.expect(')');this.expect('{');this.expect('self');this.expect('.');
@@ -1182,35 +1338,14 @@ class Parser {
       if(['let','val','final','const'].includes(fieldHead.value)&&
          this.tokens[this.i+1]?.value!=='(')
         fail('E_CLASS_FIELD_UNSUPPORTED: class field storage requires typed lowering',fieldHead);
-      const {methodName,params,paramTypes,returnType,arrow}=this.nominalMethodSignature();
-      if(methodName===finalInt)fail('E_FINAL_FIELD: conflicting member name');
-      const braced=this.eat('{');
-      if(!braced){
-        if(!arrow)fail('colon method bodies require braces',this.peek());
-        this.expect('::');
-      }
-      const terminator=braced?'}':'end';
-      let body=null;
-      if(returnType==='void'){
-        if((this.eat('return')||this.eat('^'))){
-          if(this.peek().value!==';')fail('RETURN_VOID_VALUE: void method cannot return a value',this.peek());
-          this.expect(';');
-        }
-        if(this.peek().value!==terminator)
-          fail('void method body unsupported in convergence slice',this.peek());
-      }else{
-        const statements=this.statementSequence([terminator]);
-        body=this.lowerStatements(statements,null);
-        if(!body)fail('RETURN_EXPLICIT_REQUIRED: method requires a return on every path',this.peek());
-        this.checkExpandedBudget(body);
-      }
-      this.expect(terminator);
-      const slot=methodName+'/'+params.length;
+      const method=this.methodDefinition(methodPub);
+      if(method.name===finalInt)fail('E_FINAL_FIELD: conflicting member name');
+      const slot=method.name+'/'+method.params.length;
       if(slots.has(slot))fail('duplicate method name/arity '+slot,this.peek());
       slots.add(slot);
-      methods.push({name:methodName,pub:methodPub,params,paramTypes,returnType,body});
+      methods.push(method);
     }
-    return {name,pub,methods,implementsNames,...(finalInt?{finalInt}:{}),...(writtenPrivate?{writtenPrivate:true}:{})};
+    return {name,pub,methods,implementsNames,...(finalInt?{finalInt}:{}),...(writtenPrivate||this.literalReceivers?.has(name)?{writtenPrivate:true}:{})};
   }
   generatorStart() {
     let j=this.i;
@@ -1467,11 +1602,43 @@ class Parser {
     }
     return fn;
   }
+  startsDoIf() {
+    const marker=this.peek(), head=this.tokens[this.i+1];
+    return marker.value==='do'&&head?.line===marker.line&&['if','ifnot','unless'].includes(head.value);
+  }
   statementSequence(terminators,depth=0) {
     if(depth>64)fail('conditional nesting budget exceeded',this.peek());
     const statements=[];
     while(this.peek().kind!=='eof'&&!terminators.includes(this.peek().value)) {
       if(++this.statementNodes>MAX_TOKENS)fail('statement budget exceeded',this.peek());
+      if(this.receiverParams&&depth>0&&this.peek().value==='let'&&this.tokens[this.i+1]?.value==='int'){
+        this.i+=2;
+        const name=this.name();
+        if(this.receiverParams.includes(name)||statements.some(s=>s.name===name))
+          fail('duplicate receiver local');
+        this.expect('=');
+        const init={kind:'int',value:this.integer(this.eat('-'))};
+        this.expect(';');
+        statements.push({kind:'receiverLiteral',name,init});
+        continue;
+      }
+      if(this.receiverParams&&depth===0&&this.eat('for')){
+        this.expect('(');this.expect('let');this.expect('int');
+        const index=this.name();
+        if(this.receiverParams.includes(index))fail('duplicate loop binder');
+        this.expect('=');this.expect('0');this.expect(';');this.expect(index);this.expect('<');
+        const count=Number(this.integer());
+        if(!Number.isSafeInteger(count)||count<1||count>16)fail('receiver loop budget');
+        this.expect(';');this.expect('set');this.expect(index);this.expect('<-');this.expect(index);this.expect('+');
+        this.expect('1');this.expect(')');this.expect('{');
+        const explicit=this.eat('self');
+        if(explicit)this.expect('.');
+        const name=this.callableName();
+        if(!explicit&&(name===index||this.receiverParams.includes(name)))fail('shadowed method target: '+name);
+        this.expect('(');this.expect(')');this.expect(';');this.expect('}');
+        statements.push({kind:'receiverRepeat',count,call:{kind:'selfCall',name,args:[]}});
+        continue;
+      }
       // Recognize declaration heads without granting implicit initialization.
       const bindingTokens=this.tokens.slice(this.i,this.i+5);
       const qualifier=['let','val','const'].includes(bindingTokens[0]?.value);
@@ -1618,16 +1785,29 @@ class Parser {
         statements.push({kind:'branch',condition:{kind:'not',inner:condition},
           yes:failure,no:[]});
       } else if(this.peek().value==='set'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='='){
-        if(depth>1)fail('E_SCALAR_SET_SCOPE: nested scalar assignment unsupported',this.peek());
-        this.expect('set');const name=this.name();this.expect('=');
-        const init=this.expression();this.expect(';');
-        statements.push({kind:'scalarSet',name,init,branchOnly:depth!==0});
+        fail('E_EXPLICIT_SET_REQUIRED: use set name <- value',this.peek(),'E_EXPLICIT_SET_REQUIRED');
       } else if(this.peek().value==='set'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='<-'){
-        if(depth!==0)fail('E_OWNERSHIP: binding arrow requires root scalar scope',this.peek());
+        if(depth>1)fail('E_SCALAR_SET_SCOPE: nested scalar assignment unsupported',this.peek());
         this.expect('set');const name=this.name();this.expect('<-');
         const init=this.expression();this.expect(';');
-        if(!['int','variable'].includes(init.kind)||init.kind==='variable'&&init.name===name)
-          fail('E_OWNERSHIP: scalar transfer requires a distinct int source or literal',this.peek());
+        if(init.kind==='variable'&&init.name===name)
+          fail('E_SELF_MOVE: cannot assign a binding to itself',this.peek(),'E_SELF_MOVE');
+        if(depth===1){
+          // Resolve proves the branch target is a writable int let.
+          statements.push({kind:'scalarSet',name,init,branchOnly:true});
+          continue;
+        }
+        // The target's own declaration says what the arrow updates.
+        const declared=statements.findLast(st=>st.kind==='local'&&st.name===name&&!st.rebind&&!st.transferSet);
+        if(declared&&(declared.literalName||declared.localType==='string'||declared.localType==='bool')){
+          const localType=declared.localType==='bool'?'bool':'string';
+          statements.push({kind:'local',name,init,localType,writable:true,rebind:true});
+          continue;
+        }
+        if(!['int','variable'].includes(init.kind)){
+          statements.push({kind:'scalarSet',name,init,branchOnly:false});
+          continue;
+        }
         statements.push({kind:'local',name,init,localType:'int',lexicalLet:true,bindingTransfer:true,transferSet:true});
       } else if(this.peek().value==='@'||(this.peek().value==='int'&&this.tokens[this.i+1]?.value==='@')){
         // Declaration-only const sugar in the existing root scalar profile.
@@ -1645,6 +1825,15 @@ class Parser {
         const typed=prefixTyped||suffixTyped;
         const localType=typed?'int':'inferredInt';
         statements.push({kind:'local',name,init,mutableReceiver:constMut&&!typed,immutablePairAlias:!typed&&!constMut,constPairAlias:!constMut,localType,writable:false,taskWritable:false,lexicalLet:false,bindingTransfer:false});
+      } else if(this.typedReceiverAhead()){
+        if(depth!==0)fail('LOCAL_BRANCH_SCOPE_UNSUPPORTED',this.peek());
+        this.expect('let');
+        const mutableReceiver=this.eat('mut');
+        const type=this.classIdentifier(),name=this.name();
+        this.expect('=');
+        const init=this.expression();this.expect(';');
+        if(init.kind!=='newClass'||init.name!==type)fail('E_RECEIVER_TYPE: expected fresh '+type);
+        statements.push({kind:'local',name,init,mutableReceiver,localType:'receiver'});
       } else if(['val','let'].includes(this.peek().value)&&this.tokens[this.i+1]?.kind==='id'&&
                 this.tokens[this.i+2]?.value==='='&&(this.tokens[this.i+3]?.value==='new'||
                   (this.tokens[this.i+3]?.kind==='id'&&this.tokens[this.i+4]?.value==='::'&&
@@ -1660,6 +1849,7 @@ class Parser {
       } else if(this.peek().value==='val'||this.peek().value==='const'||
                  (this.peek().value==='int'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='=')||
                  (this.peek().value==='let'&&((this.tokens[this.i+1]?.value==='mut'&&this.tokens[this.i+2]?.value==='int')||['int','bool','string'].includes(this.tokens[this.i+1]?.value)||this.literalDenotations.has(this.tokens[this.i+1]?.value)||this.scalarDenotations.has(this.tokens[this.i+1]?.value)||
+                   (this.tokens[this.i+1]?.kind==='id'&&['=','<-'].includes(this.tokens[this.i+2]?.value))||
                    (this.tokens[this.i+1]?.kind==='id'&&[':', 'as'].includes(this.tokens[this.i+2]?.value)&&this.tokens[this.i+3]?.value==='int')))) {
         // Only the bounded root scalar profile. Never reinterpret a failed
         // declaration as an expression or widen task/actor ownership.
@@ -1758,8 +1948,14 @@ class Parser {
         }
         if(this.peek().value===';')fail('E_MISSING_INITIALIZER: explicit initializer required',this.peek());
         const transfer=this.eat('<-');
-        if(transfer&&(!readOnlyLet||localType!=='int'))
-          fail('E_OWNERSHIP: only explicit typed int let transfer is admitted',this.peek());
+        if(transfer&&(!readOnlyLet||!['int','bool','string','inferredTrap'].includes(localType)))
+          fail('E_OWNERSHIP: scalar arrows require a let declaration',this.peek());
+        if(readOnlyLet&&localType==='inferredTrap'){
+          const rhs=this.tokens[this.i+(transfer?0:1)];
+          const source=rhs?.kind==='id'?statements.findLast(st=>st.kind==='local'&&st.name===rhs.value):null;
+          localType=['true','false'].includes(rhs?.value)?'bool':rhs?.kind==='localString'?'string':
+            ['string','bool'].includes(source?.localType)&&this.tokens[this.i+(transfer?1:2)]?.value===';'?source.localType:'int';
+        }
         const directional=!transfer&&this.takeDirection('<');
         if(!directional&&!transfer)this.expect('=');
         let init;
@@ -1771,8 +1967,6 @@ class Parser {
           else {localType='inferredInt';init=this.bareRootExpression();}
         }else init=this.bareRootExpression();
         this.expect(';');
-        if(transfer&&!['int','variable'].includes(init.kind))
-          fail('E_OWNERSHIP: scalar transfer requires int literal or named source',this.peek());
         if(isConst&&directional&&localType!=='int')fail('only directional const int is admitted here',this.peek());
         // Keep the historic directional constexpr profile separate. Ordinary
         // locals are fixed, eagerly initialized runtime values; the validated
@@ -1781,37 +1975,47 @@ class Parser {
           if(localType==='inferredTrap')localType='inferredInt';
           else if(!['int','bool','string'].includes(localType))fail('ordinary const requires bounded int, bool or string in this profile',this.peek());
         }
-        statements.push({kind:'local',name,init,mutableReceiver:!directional&&(constMut||isVal),immutablePairAlias:!implicitConst&&!constMut&&!readOnlyLet&&!directional&&!transfer&&localType==='inferredInt',constPairAlias:isConst,localType:isConst&&directional?'constInt':directional&&localType==='inferredTrap'?'directionalInferred':localType,writable:readOnlyLet&&localType==='string',taskWritable:readOnlyLet&&localType==='int',lexicalLet:readOnlyLet&&!directional&&localType==='int',bindingTransfer:transfer});
+        // `val mut x = new X()` is `val x = new X()`, with a warning.
+        if(isVal&&init.kind==='newClass'&&!directional&&localType==='inferredInt')localType='receiver';
+        statements.push({kind:'local',name,init,mutableReceiver:!directional&&(constMut||isVal),immutablePairAlias:!implicitConst&&!constMut&&!readOnlyLet&&!directional&&!transfer&&localType==='inferredInt',constPairAlias:isConst,localType:isConst&&directional?'constInt':directional&&localType==='inferredTrap'?'directionalInferred':localType,writable:readOnlyLet&&['string','bool'].includes(localType),taskWritable:readOnlyLet&&localType==='int',lexicalLet:readOnlyLet&&!directional&&localType==='int',bindingTransfer:transfer});
       } else if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='){
-        const name=this.name();this.expect('=');
-        const init=this.expression();this.expect(';');
-        if(depth===0){
-          statements.push({kind:'local',name,init,localType:'string',writable:true,rebind:true});
-        }else{
-          // Preserve the historical name = value spelling for conditional
-          // updates of an existing mutable int let. Resolve still proves the
-          // target is a writable, unshared int local before lowering.
-          if(depth>1)fail('E_SCALAR_SET_SCOPE: nested scalar assignment unsupported',this.peek());
-          statements.push({kind:'scalarSet',name,init,branchOnly:true,legacyAssignment:true});
-        }
-      } else if(['if','ifnot','unless'].includes(this.peek().value)) {
+        fail('E_EXPLICIT_SET_REQUIRED: use set name <- value',this.peek(),'E_EXPLICIT_SET_REQUIRED');
+      } else if(this.startsDoIf()||['if','ifnot','unless'].includes(this.peek().value)) {
+        const prefixed=this.eat('do');
         const head=this.tokens[this.i++].value;
         const predicate=this.expression();
         // Negate the predicate once using the existing typed Boolean IR.
         const condition=head==='if'?predicate:{kind:'not',inner:predicate};
-        if(this.eat('{')){
+        if(!prefixed&&this.eat('{')){
           const yes=this.statementSequence(['}'],depth+1);this.expect('}');
           let no=[];
           if(this.eat('else')){this.expect('{');no=this.statementSequence(['}'],depth+1);this.expect('}');}
           statements.push({kind:'branch',condition,yes,no});
         }else{
           // Keyword-delimited conditionals alone own their fi.
-          if(head!=='if')this.expect('do');
-          else if(!this.eat('do')&&!this.eat('then')){this.expect(';');this.expect('do');}
-          const yes=this.statementSequence(['else','fi'],depth+1);
-          const no=this.eat('else')?this.statementSequence(['fi'],depth+1):[];
+          const delimiter=prefixed||(head==='if'&&this.peek().value==='then')?'then':'do';
+          if(!prefixed&&head==='if'&&delimiter==='do')this.eat(';');
+          this.expect(delimiter);
+          const arms=[];
+          let guard=condition;
+          for(;;){
+            const yes=this.statementSequence(['elif','else','fi'],depth+1);
+            arms.push({condition:guard,yes});
+            if(!this.eat('elif'))break;
+            if(arms.length>=127)fail('conditional arm limit',this.peek(),'E_VALUE_ARM');
+            guard=this.expression();
+            this.expect(delimiter);
+          }
+          let tail=[];
+          if(this.eat('else')){
+            // A same-line do if starts the nested statement, even after else.
+            if(delimiter==='do'&&this.tokens[this.i-1].line===this.peek().line&&!this.startsDoIf())
+              this.eat('do');
+            tail=this.statementSequence(['fi'],depth+1);
+          }
           this.expect('fi');
-          statements.push({kind:'branch',condition,yes,no});
+          for(let i=arms.length-1;i>=0;i--)tail=[{kind:'branch',...arms[i],no:tail}];
+          statements.push(tail[0]);
         }
        } else if(this.peek().kind==='id'||this.peek().kind==='int'||this.peek().value==='('){
         const expr=this.bareRootExpression();
@@ -1826,8 +2030,11 @@ class Parser {
           statements.push({kind:'local',name,init:expr,localType:isConst?'constInt':localType});
           continue;
         }
-        // Only statically resolved pure-void direct calls are allowed.
-        if(expr.kind!=='call'||expr.qualifier!==null)
+        // Only statically resolved pure-void calls are allowed: a direct call,
+        // or a method of a class value made earlier in this function.
+        const onReceiver=expr.kind==='call'&&!expr.virtualPath&&statements.some(s=>
+          s.kind==='local'&&s.localType==='receiver'&&s.name===expr.qualifier);
+        if(expr.kind!=='call'||(expr.qualifier!==null&&!onReceiver))
           fail('VOID_STATEMENT_DIRECT_CALL_REQUIRED',this.peek());
         this.expect(';');
         statements.push({kind:'voidCall',expr});
@@ -1933,7 +2140,9 @@ class Parser {
         this.i++;this.expect(')');this.expect(';');
         steps.push({kind:'loopStdoutDefer',message:message.literal});
       }else if(this.eat('set')){
-        const name=this.name();if(!this.eat('<-'))this.expect('=');const value=this.expression();this.expect(';');
+        const name=this.name();this.expect('<-');const value=this.expression();this.expect(';');
+        if(value.kind==='variable'&&value.name===name)
+          fail('E_SELF_MOVE: cannot assign a binding to itself',this.peek(),'E_SELF_MOVE');
         steps.push({kind:'set',name,value});
       }else if(this.eat('let')){
         this.eat('mut');this.expect('int');const name=this.name();this.expect('=');const init=this.expression();this.expect(';');
@@ -1985,6 +2194,16 @@ class Parser {
       else if(stmt.kind==='tryCatch'){
         result={kind:'tryCatch',name:stmt.name,body:this.lowerStatements(stmt.body,null),handler:this.lowerStatements(stmt.handler,null)};
         if(stmt.cleanup!==null)result={kind:'rootStdoutDefer',message:stmt.cleanup,body:result};
+      }
+      else if(stmt.kind==='receiverLiteral'){
+        // A final, inert literal declaration must not extend into the join.
+        if(i===stmts.length-1)continue;
+        if(!this.returnsOnAllPaths(stmts))fail('receiver local requires a closed branch');
+        result={kind:'local',name:stmt.name,init:stmt.init,localType:'receiverLiteral',body:result};
+      }
+      else if(stmt.kind==='receiverRepeat'){
+        if(result===null)fail('receiver loop requires a continuation');
+        result={...stmt,body:result};
       }
       else if(stmt.kind==='ordinaryLoop'){
         if(result===null)fail('RETURN_EXPLICIT_REQUIRED: loop requires continuation');
@@ -2054,12 +2273,13 @@ class Parser {
         case 'planArity':case 'functionRef':add(expr.target);break;
         case 'methodRef':add(expr.receiver);break;
         case 'invokePlan':case 'transform':add(expr.target);for(const arg of expr.args)add(arg.expr);break;
+        case 'receiverRepeat':add(expr.call);add(expr.body);break;
         case 'selfField':case 'partialHole':case 'int':case 'float':case 'bool':case 'string':case 'symbol':case 'variable':case 'guestEffect':case 'rethrow':case 'caughtTypeTest':case 'stageArg':break;
         case 'pipeString':for(const hole of expr.holes)add(hole);break;
         case 'stageSelf':add(expr.inner);break;
         case 'closedNamedStage':add(expr.input);add(expr.body);break;
         case 'tryCatch':add(expr.body);add(expr.handler);break;
-        case 'neg':case 'not':case 'trap':case 'scalarCopy':case 'immediateAwait':case 'intTypeTest':case 'inlineScalarTask':add(expr.inner);break;
+        case 'neg':case 'not':case 'trap':case 'scalarCopy':case 'scalarTake':case 'immediateAwait':case 'intTypeTest':case 'inlineScalarTask':add(expr.inner);break;
         case 'binary':case 'compare':add(expr.left);add(expr.right);break;
         case 'closedRecur':
           for(const state of expr.states)add(state.init);
@@ -2132,7 +2352,7 @@ class Parser {
       namespace = this.name();
       this.expect(';');
     }
-    const modules=[],functions=[],generators=[],classes=[],contracts=new Map(),usedModules=new Set(),usedClasses=new Set();
+    const modules=[],functions=[],generators=[],classes=[],attached=[],contracts=new Map(),usedModules=new Set(),usedClasses=new Set();
     const exportDeclarations=[];
     while(this.peek().value==='denote'){
       if(namespace!==null)fail('namespace denotations require verified type linking',this.peek(),'E_UNSUPPORTED');
@@ -2182,6 +2402,11 @@ class Parser {
           ? 'import namespace requires verified manifest package index and per-provider linker'
           : 'cross-file import requires verified source graph lowering',this.peek());
       }
+      if(this.outOfLineMethodStart()){
+        if(attached.length>=4096)fail('out-of-line method budget exceeded',this.peek());
+        attached.push(this.outOfLineMethod());
+        continue;
+      }
       let prefixVisibility=null;
       if(['pub','private'].includes(this.peek().value)&&this.tokens[this.i+1]?.value==='define'){
         prefixVisibility=this.peek().value;this.i++;
@@ -2221,9 +2446,11 @@ class Parser {
         if(isProtectedPreludeIdentity(name)||name==='Symbol'||name==='Integer')
           fail('E_PRELUDE_SPOOF: reserved portable intrinsic module name '+name);
         if(usedModules.has(name)||usedClasses.has(name))fail('duplicate module/class name '+name);
-        usedModules.add(name);this.eat('as');modules.push(name);
+        usedModules.add(name);modules.push(name);
+        // The closing word matches the opening one.
+        let close='}';if(!this.eat('{')){this.eat('as');close='end';}
         let count=0;
-        while(!this.eat('end')){
+        while(!this.eat(close)){
           if(this.peek().kind==='eof')fail('unterminated module '+name,this.peek());
           if(++count>512||functions.length+generators.length>=512)
             fail('declaration budget exceeded',this.peek());
@@ -2233,9 +2460,15 @@ class Parser {
       }else{
         if(functions.length+generators.length>=512)fail('declaration budget exceeded',this.peek());
         if(this.generatorStart())generators.push(this.generator(null));
-        else functions.push(this.functions(null));
+        else if(this.eat('pure')){
+          if(this.peek().value!=='fnc')fail('pure requires fnc',this.peek(),'E_IF_EFFECT');
+          const fn=this.functions(null);
+          if(fn.genericParameter||fn.throws||!fn.body)fail('unsupported pure declaration',this.peek(),'E_IF_EFFECT');
+          functions.push({...fn,pureDeclaration:true});
+        }else functions.push(this.functions(null));
       }
     }
+    this.attachOutOfLineMethods(classes,attached);
     if((this.scalarDenotations.size||this.literalDenotations.size)&&(classes.length||modules.length||generators.length||exportDeclarations.length))
       fail('denotations with nominal, module, generator or explicit export declarations require linked type identities',this.peek(),'E_UNSUPPORTED');
     if((this.scalarDenotations.size||this.literalDenotations.size)&&(this.patternTypeAliases.size||this.patternConstants.size||this.patternEnums.size))
@@ -2266,8 +2499,7 @@ class Parser {
       // Mutable scalar methods are erased before IR construction. Validate
       // their public signatures while the original parameter names exist.
       if(cls.scalarReceiver)for(const [name,m] of cls.scalarReceiver.methods)
-        slots.set(name+'/'+m.arity,{pub:true,returnType:m.target?'unaryInt':'int',
-          params:m.arity?[m.param]:[],paramTypes:m.arity?['int']:[]});
+        slots.set(name+'/'+m.params.length,m);
       for(const name of cls.implementsNames){
         const contract=contracts.get(name);
         if(!contract)fail('E_IMPL_UNRESOLVED: unknown local interface or trait '+name);
@@ -2292,6 +2524,12 @@ class Parser {
       fail('E_TYPE_ALIAS_SHADOWED: boolean requires nominal type resolution',this.booleanAliasToken);
     if(!functions.length&&!generators.length&&!modules.length&&!classes.length)fail('empty program');
     this.checkLiteralCallableBoundaries(functions);
+    // Resolve after declarations so a forward reference cannot inject a field value.
+    for(const receiver of this.freshConstructions??[]){
+      if(!this.literalReceivers?.has(receiver.name))continue;
+      if(receiver.args.length)fail('E_RECEIVER_ARITY: expected nullary construction');
+      receiver.args.push({name:null,expr:{kind:'int',value:this.literalReceivers.get(receiver.name)}});
+    }
     return {namespace,modules,functions,generators,classes,exportDeclarations};
   }
   // Literal-set proofs precede scalar erasure. The initial callable slice
@@ -2544,19 +2782,14 @@ class Parser {
             const invert=this.tokens[this.i++].value!=='if';
             let condition=this.receiverPredicate(left);
             if(invert)condition={kind:'not',inner:condition};
-            this.expect('then');
-            const yes=this.expression();
-            this.expect('else');
-            const no=this.expression();
-            this.expect('fi');
-            left={kind:'if',condition,yes,no};
+            left=this.valueChain(condition);
           }else if(this.peek().value==='?'||this.receiverPredicateStarts()){
             left=this.receiverPredicate(left);
             if(this.eat('?')){
               const yes=this.ternaryArm(0);
               this.expect(':');
               const no=this.ternaryArm(1);
-              left={kind:'if',condition:left,yes,no};
+              left={kind:'if',valueRegion:true,condition:left,yes,no};
             }
           }else{
             // Program-v2 admits named root/module calls; no computed callees.
@@ -2596,7 +2829,7 @@ class Parser {
           const yes=this.ternaryArm(0);
           this.expect(':');
           const no=this.ternaryArm(1); // right associative, branches remain lazy
-          left={kind:'if',condition:left,yes,no};
+          left={kind:'if',valueRegion:true,condition:left,yes,no};
           continue;
         }
         // Word operators lower to already-validated typed comparisons and
@@ -2637,6 +2870,57 @@ class Parser {
     const op=this.tokens[this.i++].value;
     const right=this.expression(['<','>','<=','>='].includes(op)?10:9);
     return {kind:'compare',op:op==='eq'?'==':op==='neq'?'!=':op,left,right};
+  }
+  valueChain(condition) {
+    const arms=[];
+    for(;;){
+      this.expect('then');
+      arms.push({condition,yes:this.valueArm()});
+      if(!this.eat('elif'))break;
+      if(arms.length>=127)fail('conditional arm limit',this.peek(),'E_VALUE_ARM');
+      condition=this.expression();
+    }
+    this.expect('else');
+    let no=this.valueArm();
+    this.expect('fi');
+    for(let i=arms.length-1;i>=0;i--)no={kind:'if',valueRegion:true,...arms[i],no};
+    return no;
+  }
+  valueArm() {
+    const prefix=[];
+    const atEnd=()=>['elif','else','fi'].includes(this.peek().value);
+    for(;;){
+      if(prefix.length>32)fail('conditional arm prefix limit',this.peek(),'E_VALUE_ARM');
+      if(atEnd()||['do','return','^'].includes(this.peek().value))
+        fail('conditional arm requires a final expression',this.peek(),'E_VALUE_ARM');
+      if(this.eat('const')){
+        const localType=this.peek().value;
+        if(!['int','bool'].includes(localType))fail('immutable int or bool required',this.peek(),'E_VALUE_ARM');
+        this.i++;
+        const name=this.name();
+        if(GENERATOR_RESERVED.has(name)||isProtectedPreludeIdentity(name))
+          fail('reserved arm local',this.peek(),'E_VALUE_ARM');
+        this.expect('=');
+        const init=this.expression();
+        this.expect(';');
+        prefix.push({kind:'local',name,localType,init});
+        continue;
+      }
+      if(['let','val','set','await','task','defer'].includes(this.peek().value)||
+         (this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='))
+        fail('effect in value conditional',this.peek(),'E_IF_EFFECT');
+      let body=this.expression();
+      const comma=this.eat(','), semi=!comma&&this.eat(';');
+      if(atEnd()){
+        if(comma)fail('missing value after comma',this.peek(),'E_VALUE_ARM');
+        for(let i=prefix.length-1;i>=0;i--)body={...prefix[i],body};
+        return body;
+      }
+      if(!comma&&!semi)fail('expected arm separator or else',this.peek(),'E_VALUE_ARM');
+      // A non-source name prevents a discarded value from capturing a user
+      // binding. An ordinary IR local preserves checked faults and ordering.
+      prefix.push({kind:'local',name:'#discard/'+this.i,localType:'discardScalar',init:body});
+    }
   }
   ternaryArm(min) {
     if(!this.eat('{'))return this.expression(min);
@@ -2680,18 +2964,22 @@ class Parser {
         declarations.set(name,mutable);scalarOnly||=mutable;steps.push({kind:'bind',name,init});continue;
       }
       if(this.eat('defer')){
-        if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='){
-          const name=this.name();this.expect('=');
+        if(this.updateAhead()){
+          const name=this.updateName();
           if(declarations.has(name))fail('E_SYNC_TASK_PROFILE: cleanup requires outer mutable int',this.peek());
           const value=this.expression();this.expect(';');
+          if(value.kind==='variable'&&value.name===name)
+            fail('E_SELF_MOVE: cannot assign a binding to itself',this.peek(),'E_SELF_MOVE');
           if(!['int','variable'].includes(value.kind))fail('E_SYNC_TASK_PROFILE: cleanup requires pure int read',this.peek());
           steps.push({kind:'deferInt',name,value});continue;
         }
         if(!['stdio . out . write (','process . stdout . write (','stdio . stdout . write ('].includes(this.tokens.slice(this.i,this.i+6).map(t=>t.value).join(' ')))fail('E_SYNC_TASK_PROFILE: stdout defer required',this.peek());
         this.i+=6;const t=this.peek();if(t.kind!=='localString')fail('E_SYNC_TASK_PROFILE: literal defer required',t);this.i++;this.expect(')');this.expect(';');steps.push({kind:'defer',message:t.literal});continue;
       }
-      if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='){
-        const name=this.name();this.expect('=');const value=this.expression();this.expect(';');
+      if(this.updateAhead()){
+        const name=this.updateName();const value=this.expression();this.expect(';');
+        if(value.kind==='variable'&&value.name===name)
+          fail('E_SELF_MOVE: cannot assign a binding to itself',this.peek(),'E_SELF_MOVE');
         if(declarations.has(name)){
           if(!declarations.get(name))fail('E_TASK_LOCAL_WRITE: only a mutable task local may be assigned',this.peek());
           scalarOnly=true;steps.push({kind:'bind',name,init:value,taskRebind:true});
@@ -2781,14 +3069,14 @@ class Parser {
     // Canonical prefix conditional expression; statement conditionals still
     // belong to statementSequence. Reuse the checked lazy typed if IR and
     // expression recursion budget. No new lowering or unchecked select.
-    if(this.eat('if')){
+    if(['if','unless','ifnot'].includes(this.peek().value)){
+      const invert=this.tokens[this.i++].value!=='if';
       const condition=this.expression();
-      this.expect('then');
-      const yes=this.expression();
-      this.expect('else');
-      const no=this.expression();
-      this.expect('fi');
-      return {kind:'if',condition,yes,no};
+      return this.valueChain(invert?{kind:'not',inner:condition}:condition);
+    }
+    if(this.peek().kind==='captureTake'){
+      const token=this.tokens[this.i++];
+      return {kind:'scalarTake',token,inner:this.expression(30)};
     }
     if(this.eat('copy!')||this.eat('copy!!'))return {kind:'scalarCopy',inner:this.expression(30)};
     if(this.peek().kind==='id' && this.peek().value==='spawn' && this.tokens[this.i+1]?.kind==='id')
@@ -2851,7 +3139,7 @@ class Parser {
     if(this.peek().value==='await')
       fail('E_SUSPEND: await requires a susp/suspends callable',this.peek());
     if(this.eat('!')||this.eat('¬')||this.eat('not'))return {kind:'not',inner:this.expression(30)};
-    if(this.peek().value==='self'&&this.tokens[this.i+1]?.value==='.'){
+    if(this.peek().value===(this.fieldReceiver??'self')&&this.tokens[this.i+1]?.value==='.'){
       this.i+=2;
       if(this.tokens[this.i+1]?.value==='('){
         const name=this.callableName();this.expect('(');
@@ -2870,6 +3158,7 @@ class Parser {
       if(virtualNew){this.expect('::');this.expect('new');}
       this.expect('(');
       let receiver={kind:'newClass',name:className,args:this.argumentsAfterOpen()};
+      (this.freshConstructions??=[]).push(receiver);
       while(this.eat('.')){
         const name=this.callableName();
         if(this.scopedCallAhead()){
@@ -2998,8 +3287,8 @@ class Parser {
     // Named integer operations retain their semantics; raw % remains reserved.
     // The binary ops below are internal IR names, never source syntax.
     if(qualifier==='Integer'){
-      const ops={rem:'%',mod:'mod',bitXor:'^'};
-      if(!Object.hasOwn(ops,symbol))fail('Integer.'+symbol+' is unsupported; use Integer.rem, Integer.mod or Integer.bitXor',token);
+      const ops={rem:'%',mod:'mod',bit_xor:'^'};
+      if(!Object.hasOwn(ops,symbol))fail('Integer.'+symbol+' is unsupported; use Integer.rem, Integer.mod or Integer.bit_xor',token);
       if(args.length!==2)fail('Integer.'+symbol+' requires two arguments',token);
       if(args.some(a=>a.name!==null))fail('Integer.'+symbol+' takes positional arguments',token);
       return {kind:'binary',op:ops[symbol],left:args[0].expr,right:args[1].expr};
@@ -3892,6 +4181,7 @@ function resolveProgram(parsed, indexLocals) {
       case 'symbol':return 'symbol';
       case 'string':case 'stringCapture':case 'pipeString':return 'string';
       case 'boolCapture':return 'bool';
+      case 'receiverRepeat':return resolvedType(expr.body,owner);
       case 'selfField':return 'int';
       case 'param':return owner.paramTypes?.[expr.index]??'int';
       case 'newClass':return 'class:'+expr.classIndex;
@@ -3968,7 +4258,17 @@ function resolveProgram(parsed, indexLocals) {
     const result=(['taskSet','taskDeferInt'].includes(n.kind)&&n.name===name)||Object.values(n).some(v=>taskWrites(v,name));
     byName.set(name,result);return result;
   }
+  // Source-only obligations, deliberately absent from portable IR.
+  const valueRoots=[],writes=new WeakSet();
   function resolve(expr,owner,depth=0,bindings=[]) {
+    const node=resolveNode(expr,owner,depth,bindings);
+    if(expr.valueRegion)valueRoots.push(node);
+    if(expr.scalarSet||expr.transferSet||expr.rebind||expr.taskRebind||expr.literalRebind||
+       expr.kind==='inlineScalarTask')
+      writes.add(node);
+    return node;
+  }
+  function resolveNode(expr,owner,depth,bindings) {
     if(++nodeCount>MAX_TOKENS || depth>MAX_DEPTH) fail('IR node/depth budget exceeded');
     if(['planArity','functionRef','methodRef','transform','invokePlan'].includes(expr.kind))
       fail('E_STATIC_CALLABLE: callable must be consumed in a supported local chain');
@@ -4246,7 +4546,15 @@ function resolveProgram(parsed, indexLocals) {
         for(let i=inits.length-1;i>=0;i--)body={...inits[i],body};
         return body;
       }
+      case 'receiverRepeat':
+        if(owner.ownerKind!=='method')fail('receiver loop outside method');
+        return {kind:'receiverRepeat',count:expr.count,call:resolve(expr.call,owner,depth+1,bindings),
+          body:resolve(expr.body,owner,depth+1,bindings)};
       case 'local': {
+        if(expr.localType==='receiverLiteral'&&owner.ownerKind==='method'){
+          if(bindings.some(b=>b.name===expr.name))fail('duplicate receiver local');
+          return resolve(expr.body,owner,depth+1,[...bindings,{name:expr.name,type:'receiverLiteral',init:expr.init}]);
+        }
         const previous=bindings.findLast(b=>b.name===expr.name);
         const pairAlias=expr.init.kind==='variable'&&bindings.findLast(b=>b.name===expr.init.name);
         if(pairAlias?.type==='pairScalar'){
@@ -4274,8 +4582,8 @@ function resolveProgram(parsed, indexLocals) {
           if(!previous||previous.type!=='int'||!previous.literalMutable)
             fail('E_DENOTE_BOUNDARY_UNSUPPORTED: assignment requires writable literal local');
         }else if(expr.rebind){
-          if(!previous||previous.type!=='string'||!previous.writable)
-            fail('E_STRING_REBIND: requires writable typed string local');
+          if(!previous||previous.type!==expr.localType||!previous.writable)
+            fail(expr.localType==='bool'?'E_BOOL_REBIND: requires writable bool local':'E_STRING_REBIND: requires writable typed string local');
         }else if(previous){
           // Root integer let shadowing only; preserve existing task-write,
           // parameter, capability and fixed-binding restrictions.
@@ -4288,7 +4596,9 @@ function resolveProgram(parsed, indexLocals) {
         const slot=nextCaptureSlot++;
         const optionBoolInit=expr.localType==='option<bool>'&&expr.init.kind==='call'&&expr.init.qualifier==='Option'&&['some','none'].includes(expr.init.name);
         const init=optionBoolInit?{kind:'intrinsic',name:expr.init.name==='some'?'Option.boolSome':'Option.boolNone',args:expr.init.args.map(a=>{if(a.name!==null)fail('named Option constructor argument');return resolve(a.expr,owner,depth+1,bindings);})}:resolve(expr.init,owner,depth+1,bindings);
-        const type=['inferredTrap','directionalInferred','inferredInt'].includes(expr.localType)?resolvedType(init,owner):expr.localType==='constInt'?'int':expr.localType;
+        const type=['discardScalar','inferredTrap','directionalInferred','inferredInt'].includes(expr.localType)?resolvedType(init,owner):expr.localType==='constInt'?'int':expr.localType;
+        if(expr.localType==='discardScalar'&&!['int','bool'].includes(type))
+          fail('discarded arm expression must be int or bool',null,'E_VALUE_ARM');
         if(expr.ownedSnapshot&&resolvedType(init,owner)!==(expr.localType==='bool'?'bool':'int'))fail('E_OWNED_HANDLER: snapshot operand type mismatch');
         if(['trapResult','trapOptionResult','trapBoolResult'].includes(expr.localType)&&(init.kind!=='trap'||resolvedType(init,owner)!==expr.localType))fail('E_TRAP_TYPE: typed Result local requires matching checked trap initializer');
         if(expr.localType==='inferredTrap'&&!['trapResult','trapOptionResult'].includes(type))fail('inferred trap local requires Result');
@@ -4321,8 +4631,8 @@ function resolveProgram(parsed, indexLocals) {
         }
         if(expr.scalarSet&&resolvedType(init,owner)!=='int')
           fail('E_SCALAR_SET: int assignment required');
-        if(expr.bindingTransfer&&resolvedType(init,owner)!=='int')
-          fail('E_OWNERSHIP: transfer source must be intrinsic int');
+        if((expr.bindingTransfer||expr.rebind)&&resolvedType(init,owner)!==type)
+          fail('E_OWNERSHIP: arrow source must match its scalar destination');
         if(expr.taskRebind&&resolvedType(init,owner)!=='int')fail('E_TASK_LOCAL_WRITE: int assignment required');
         const taskMutable=expr.taskWritable===true&&taskWrites(expr.body,expr.name);
         // Host-only source identity; no new fields in the validated guest IR.
@@ -4340,16 +4650,18 @@ function resolveProgram(parsed, indexLocals) {
         if(indexLocals && type==='int' && owner.kind==='fnc' && !owner.inlineTask &&
            expr.lexicalLet===true && !taskMutable && !expr.writable && !expr.rebind &&
            !expr.taskRebind && !expr.literalRebind && !expr.literalName && !expr.literalMutable &&
-           !expr.bindingTransfer && !expr.transferSet && expr.localType==='int' &&
+           (!expr.bindingTransfer||expr.transferSet) && expr.localType==='int' &&
            /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(expr.name)){
-          if(!previous && !expr.scalarSet)
+          // `set a <- b` copies an int, so it is the same kind of update.
+          const update=expr.scalarSet||expr.transferSet;
+          if(!previous && !update)
             indexLocals.set(slot,Object.freeze({name:expr.name,mutable:true}));
-          else if(expr.scalarSet && previous && indexLocals.get(previous.slot)?.mutable===true &&
+          else if(update && previous && indexLocals.get(previous.slot)?.mutable===true &&
                   indexLocals.get(previous.slot)?.name===expr.name)
             indexLocals.set(slot,Object.freeze({name:expr.name,mutable:true,previousSlot:previous.slot}));
         }
         return {kind:expr.ownedSnapshot?(type==='bool'?'ownedBoolLocal':'ownedIntLocal'):taskMutable?'taskMutableLocal':type==='option<bool>'?'optionBoolLocal':type==='trapBoolResult'?'trapBoolLocal':type==='option<int>'?'optionLocal':type==='result<int,int>'?'resultLocal':type==='trapOptionResult'?'trapOptionLocal':type==='trapResult'?'trapLocal':type==='float'?'floatLocal':type==='bool'?'boolLocal':type==='string'?'stringLocal':'local',slot,init,
-          body:resolve(expr.body,owner,depth+1,[...bindings,{name:expr.name,slot,type,writable:expr.writable===true&&type==='string',taskMutable,lexicalLet:expr.lexicalLet===true&&type==='int',literalMutable:expr.literalMutable===true||expr.literalRebind===true}])};
+          body:resolve(expr.body,owner,depth+1,[...bindings,{name:expr.name,slot,type,writable:expr.writable===true&&['string','bool'].includes(type),taskMutable,lexicalLet:expr.lexicalLet===true&&type==='int',literalMutable:expr.literalMutable===true||expr.literalRebind===true,...(expr.mutableReceiver?{mutableReceiver:true}:{})}])};
       }
       case 'taskScope':{
         if(owner.inlineTask||owner.ownerKind==='method'||owner.returnType==='void'||owner.returnType==='infer')fail('E_SYNC_TASK_PROFILE: unsupported task boundary');
@@ -4370,12 +4682,14 @@ function resolveProgram(parsed, indexLocals) {
         return {kind:expr.kind,message:expr.message,body:resolve(expr.body,owner,depth+1,bindings)};
       }
       case 'seqVoidCall': {
-        if(expr.call.kind!=='call'||expr.call.qualifier!==null)
+        if(expr.call.kind!=='methodCall'&&(expr.call.kind!=='call'||expr.call.qualifier!==null))
           fail('VOID_STATEMENT_DIRECT_CALL_REQUIRED');
         const call=resolve(expr.call,owner,depth+1,bindings);
-        if(call.kind!=='call'&&call.kind!=='namedCall')
+        const isMethod=call.kind==='methodCall'||call.kind==='namedMethodCall';
+        if(!isMethod&&call.kind!=='call'&&call.kind!=='namedCall')
           fail('VOID_STATEMENT_DIRECT_CALL_REQUIRED');
-        if((functions[call.target].returnType??'int')!=='void')
+        const returned=isMethod?classes[call.classIndex].methods[call.methodIndex].returnType:functions[call.target].returnType;
+        if((returned??'int')!=='void')
           fail('VOID_STATEMENT_REQUIRES_VOID_RETURN');
         return {kind:'seqVoidCall',call,value:resolve(expr.value,owner,depth+1,bindings)};
       }
@@ -4438,6 +4752,9 @@ function resolveProgram(parsed, indexLocals) {
         }
         const method=cls.methods[methodIndex];
         if(!method.pub)fail('private method call '+cls.name+'.'+expr.name);
+        if(method.mutableReceiver&&expr.receiver.kind!=='newClass'&&
+           bindings.findLast(b=>b.name===expr.receiver.name)?.mutableReceiver!==true)
+          fail('E_RECEIVER_CAPTURE: write requires mutable receiver for '+cls.name+'.'+expr.name);
         const bound=bindArguments(method.params,expr.args,cls.name+'.'+expr.name,
           owner,depth,bindings);
         const base={classIndex,methodIndex,receiver,args:bound.args};
@@ -4446,6 +4763,7 @@ function resolveProgram(parsed, indexLocals) {
       }
       case 'variable': {
         const captured=bindings.findLast(b=>b.name===expr.name);
+        if(captured?.type==='receiverLiteral')return captured.init;
         if(captured?.type==='pairScalar')fail('E_PAIR_PUN_PROFILE: whole Pair use requires a materialized Pair ABI');
         if(captured?.type==='applyProduct')fail('E_STORED_APPLY_PROFILE: Product escape requires materialized ABI');
         if(captured?.type==='caughtError')fail('E_CATCH_BINDING: caught Error is only available for typed rethrow');
@@ -4511,6 +4829,11 @@ function resolveProgram(parsed, indexLocals) {
       case 'if': return {kind:'if',condition:resolve(expr.condition,owner,depth+1,bindings),
         yes:resolve(expr.yes,owner,depth+1,bindings),no:resolve(expr.no,owner,depth+1,bindings)};
       case 'call': {
+        // A bare call cannot skip a lexical value to reach the receiver.
+        // Explicit self calls already have their own node and remain valid.
+        if(owner.ownerKind==='method'&&expr.qualifier===null&&
+           (owner.params.includes(expr.name)||bindings.some(b=>b.name===expr.name)))
+          fail('shadowed method target: '+expr.name+' is a local value');
         const local=bindings.findLast(b=>b.name===expr.qualifier);
         const invocationMember=expr.qualifier!==null&&['call','apply'].includes(expr.name);
         if(expr.applyFactory&&(owner.params.includes(expr.applyFactory)||
@@ -4770,21 +5093,61 @@ function resolveProgram(parsed, indexLocals) {
     }
   }
   const resolved=functions.map(fn=>{
-    const {genericParameter,...concrete}=fn;
-    return {...concrete,body:fn.body===null?null:resolve(fn.body,fn)};
+    const {genericParameter,pureDeclaration,...concrete}=fn;
+    const body=fn.body===null?null:resolve(fn.body,fn);
+    if(pureDeclaration)valueRoots.push(body);
+    return {...concrete,body};
   });
   const resolvedGenerators=generators.map(gen=>({
     ...gen,yields:gen.yields.map(expr=>resolve(expr,gen))
   }));
   const resolvedClasses=classes.map((cls,classIndex)=>({
     ...cls,
-    methods:cls.methods.map(method=>({
+    // Calls have checked the receiver, so the IR does not keep its mode.
+    methods:cls.methods.map(({mutableReceiver,...method})=>({
       ...method,
       body:method.body===null?null:resolve(method.body,{
         ...method,module:null,ownerKind:'method',classIndex
       })
     }))
   }));
+  // Inspect the resolved target rather than trusting an annotation or name.
+  // Iterate to avoid recursive graph expansion, including in constant-dead arms.
+  const seenPure=new WeakSet();
+  while(valueRoots.length){
+    const e=valueRoots.pop();
+    if(!e||writes.has(e))fail('mutation, task or unknown effect in value conditional',null,'E_IF_EFFECT');
+    if(seenPure.has(e))continue;
+    seenPure.add(e);
+    switch(e.kind){
+      case 'int':case 'float':case 'bool':case 'symbol':case 'string':case 'param':
+      case 'capture':case 'boolCapture':case 'floatCapture':case 'stringCapture':
+      case 'optionCapture':case 'optionBoolCapture':case 'resultCapture':
+      case 'trapCapture':case 'trapOptionCapture':case 'trapBoolCapture':break;
+      // Observing a previously computed Result does not repeat its initializer.
+      case 'trapMethod':case 'trapBoolMethod':case 'trapOptionMethod':
+        valueRoots.push(e.receiver);break;
+      case 'trap':case 'neg':case 'not':case 'floatNeg':case 'refinementCheck':case 'i32Check':
+        valueRoots.push(e.inner);break;
+      case 'binary':case 'floatBin':case 'compare':case 'boolCompare':case 'numericCompare':
+      case 'stringCompare':case 'symbolCompare':valueRoots.push(e.left,e.right);break;
+      case 'if':valueRoots.push(e.condition,e.yes,e.no);break;
+      case 'local':case 'boolLocal':case 'floatLocal':case 'stringLocal':
+      case 'trapLocal':case 'trapBoolLocal':case 'trapOptionLocal':
+      case 'optionLocal':case 'optionBoolLocal':case 'resultLocal':
+        valueRoots.push(e.init,e.body);break;
+      case 'match':case 'adtMatch':
+        valueRoots.push(e.subject,...e.arms.map(a=>a.body));break;
+      case 'intrinsic':valueRoots.push(...e.args);break;
+      case 'call':case 'namedCall':{
+        const target=resolved[e.target];
+        if(!target||target.kind!=='fnc'||target.throws||!target.body)
+          fail('unverified conditional callee',null,'E_IF_EFFECT');
+        valueRoots.push(target.body,...e.args);break;
+      }
+      default:fail('unverified effect in value conditional: '+e.kind,null,'E_IF_EFFECT');
+    }
+  }
   const graph=resolved.map(()=>new Set());
   function inspect(expr,owner) {
     if(expr===null)return; // Pure void bodies contain no calls or effects.
@@ -4830,7 +5193,7 @@ function resolveProgram(parsed, indexLocals) {
     ...(resolvedClasses.length?{classes:resolvedClasses}:{})
   };
 }
-function emitProgram(program, options) {
+function emitProgram(program, options, wrapperPlans = null) {
   const regexTables=[];
   const kernels=selectCheckedI64KernelsV1(program,options?.wasmKernels);
   const hosted=program.functions.some(f=>hasStdout(f.body));
@@ -4995,6 +5358,8 @@ function emitProgram(program, options) {
       case 'seqVoidCall':
         return '(()=>{'+emitExpr(expr.call,depth+1)+';return '+
           emitExpr(expr.value,depth+1)+';})()';
+      case 'receiverRepeat':
+        return '(()=>{for(let _i=0;_i<'+expr.count+';_i++){'+emitExpr(expr.call,depth+1)+';}return '+emitExpr(expr.body,depth+1)+';})()';
       case 'selfField':return 'this.#value';
       case 'newClass':{
         if(!Object.hasOwn(expr,'initial'))return 'new _class'+expr.classIndex+'()';
@@ -5028,7 +5393,12 @@ function emitProgram(program, options) {
         return '(()=>{'+declarations.join('')+'return _receiver['+
           JSON.stringify(method.name)+']('+formal.join(',')+');})()';
       }
-      case 'call':return '_f'+expr.target+'('+hostArgs(expr.args.map(x=>emitExpr(x,depth+1))).join(',')+')';
+      case 'call': {
+        const actuals=expr.args.map(x=>emitExpr(x,depth+1));
+        const plan=wrapperPlans?.get(expr.target);
+        if(plan)return emitProjectedCall(plan,actuals);
+        return '_f'+expr.target+'('+hostArgs(actuals).join(',')+')';
+      }
       case 'namedCall': {
         const declarations=expr.args.map((arg,i)=>
           'const _named'+i+'='+emitExpr(arg,depth+1)+';');
@@ -5562,8 +5932,11 @@ function admitUnusedRefinementsBeforeCheckedUnwrap(tokens){
 }
 
 export function compileToProgramIRV2(source, options) {
-  const sourceTokens=tokenize(source,false,false,options?.stdout===true,true,true);
-  const tokens=lowerContextualScalar(sourceTokens,fail,GENERATOR_RESERVED,isProtectedPreludeIdentity,MAX_TOKENS);
+  const sourceTokens=joinLibraryNames(joinModuleNames(tokenize(source,false,false,options?.stdout===true,true,true,true),fail));
+  const transfers=new Set(sourceTokens.filter(t=>t.kind==='captureTake'));
+  checkSession(sourceTokens,fail);
+  const forwarded=lowerForwarding(sourceTokens,fail,name=>GENERATOR_RESERVED.has(name)||isProtectedPreludeIdentity(name));
+  const tokens=lowerContextualScalar(forwarded,fail,GENERATOR_RESERVED,isProtectedPreludeIdentity,MAX_TOKENS);
   rejectExecutionDomains(tokens,fail,{inlineScalarTasks:true});
   rejectUnsupportedHttpActors(tokens,fail);
   rejectUnsupportedStaticSelect(tokens);
@@ -5575,11 +5948,16 @@ export function compileToProgramIRV2(source, options) {
   const quantity=mixed===null?lowerVerifiedQuantitySource(
     implicit?[...tokenize(MEASURE_SOURCE).slice(0,-1),...tokens]:tokens,fail):null;
   if(implicit&&quantity===null)fail('E_VERIFY_UNSUPPORTED: measurement prelude requires typed quantity source',tokens[0]);
+  if(quantity!==null&&transfers.size)fail('OWNERSHIP_BANG_BACKEND_UNSUPPORTED: take! outside a local plan');
   if(quantity!==null)return validateProgramIRV2({
     schemaVersion:PROGRAM_IR_VERSION,dialect:PROGRAM_IR_DIALECT,integerModel:PROGRAM_IR_INT_MODEL,...quantity
   });
   const core=lowerCompilerOwnedBooleanImports(mixed??tokens);
   const linked=lowerCompilerOwnedTestingImports(core.rootTokens);
+  // Resolve the unit before inlining erases its layer. A scalar-only
+  // implementation still belongs to std, even for unused imports.
+  if(options?.freestandingCore&&linked.locals.size)
+    fail('E_CORE_LAYER: freestanding core cannot import std/testing_scalar');
   const onWarning=options?.onWarning??(warning=>console.warn(
     'warning['+warning.code+']: '+warning.message+' at '+warning.line+':'+warning.column));
   const parser=new Parser(linked.rootTokens,core.aliases,onWarning,options?.trapOptionalV2===true);
@@ -5587,7 +5965,8 @@ export function compileToProgramIRV2(source, options) {
   lowerScalarReceivers(parsed,fail,
     name=>GENERATOR_RESERVED.has(name)||CLASS_METHOD_RESERVED.has(name)||isProtectedPreludeIdentity(name));
   specializeLocalCalls(parsed,fail,parser.partialSlots??0,
-    name=>GENERATOR_RESERVED.has(name)||CLASS_METHOD_RESERVED.has(name)||isProtectedPreludeIdentity(name));
+    name=>GENERATOR_RESERVED.has(name)||CLASS_METHOD_RESERVED.has(name)||isProtectedPreludeIdentity(name),transfers);
+  if(transfers.size)fail('OWNERSHIP_BANG_BACKEND_UNSUPPORTED: take! outside a local plan');
   const program=resolveProgram(parsed,options?.indexLocals);
   return validateProgramIRV2({
     schemaVersion:PROGRAM_IR_VERSION,
@@ -5600,6 +5979,7 @@ export function compileToProgramIRV2(source, options) {
  // An unverified ordinary source path must never be used as a fallback.
 export function compileVerifiedStrict(source) {
   const tokens=tokenize(source);
+  checkSession(tokens,fail);
   rejectExecutionDomains(tokens,fail);
   rejectUnsupportedHttpActors(tokens,fail);
   rejectUnsupportedStaticSelect(tokens);
@@ -5615,6 +5995,12 @@ export function compileProgramIRV2(ir, options) {
 }
 export function compileProgramV2(source, options) {
   return emitProgram(compileToProgramIRV2(source,options),options);
+}
+// Source-only opt-in: validate ordinary IR before planning. No serialized
+// optimization metadata or untrusted plan admission.
+export function compileProjectedWrapperV1(source) {
+  const ir=compileToProgramIRV2(source);
+  return emitProgram(ir,undefined,projectedWrapperPlans(ir));
 }
 export function checkProgramV2(source) {
   compileProgramV2(source);

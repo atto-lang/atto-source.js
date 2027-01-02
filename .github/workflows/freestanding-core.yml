@@ -10,10 +10,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   shared-source:
-    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@f3a44e2ab4daa7e8f6672fc6da6d069c56bbf5cb
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@bfb40d8f4447bff8c635a0e767f08365ca557e4e
     with:
-      tool_revision: 'f3a44e2ab4daa7e8f6672fc6da6d069c56bbf5cb'
+      tool_revision: bfb40d8f4447bff8c635a0e767f08365ca557e4e
       require_lock: true
+      compare_base: true
   shared-comparison-guest:
     runs-on: ubuntu-latest
     timeout-minutes: 5

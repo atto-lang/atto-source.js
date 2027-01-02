@@ -58,8 +58,8 @@ test('sealed inline actor state and Result arrows retain separate grammars',asyn
 
 test('typed Boolean actor and caret main cannot elevate DATA to CONTROL',async()=>{
   const src='define actor Counter receives bool sends never as '+
-    'let bool total = false; receive(ActorMail<bool> mail): void {'+
-    'self.total = mail.value; stdio.println(self.total); return; } end '+
+    'state { let bool total = false; } receive(ActorMail<bool> mail): void {'+
+    'self.handle_state(critical-write |s| -> { s.total = mail.value; }); stdio.println(self.handle_state(critical-read |s| -> s.total)); return; } end '+
     'pub fnc main(): int { val counter = spawn Counter(); ^ 0; }';
   const actor=await build(src);
   assert.equal((await actor.on_message()).value,'0');
@@ -127,12 +127,12 @@ test('source, raw-token, and expression nesting budgets reject before guest crea
 test('all five trusted guest profiles enforce bounded tenant bindings',async()=>{
   const scalar='pub fnc main(): int { ^ 42; }';
   const boolActor='define actor Counter receives bool sends never as '+
-    'let bool total = false; receive(ActorMail<bool> mail): void {'+
-    'self.total = mail.value; stdio.println(self.total); return; } end '+
+    'state { let bool total = false; } receive(ActorMail<bool> mail): void {'+
+    'self.handle_state(critical-write |s| -> { s.total = mail.value; }); stdio.println(self.handle_state(critical-read |s| -> s.total)); return; } end '+
     'pub fnc main(): int { val counter = spawn Counter(); ^ 0; }';
-  const intActor='define actor Counter as let int total = 0; '+
-    'receive(ActorMail<int> mail): void { self.total = self.total + mail.value; '+
-    'stdio.println(self.total); return; } end '+
+  const intActor='define actor Counter as state { let int total = 0; } '+
+    'receive(ActorMail<int> mail): void { self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; }); '+
+    'stdio.println(self.handle_state(critical-read |s| -> s.total)); return; } end '+
     'pub fnc main(): int { val counter = spawn Counter(); ^ 0; }';
   const result='pub fnc main(): int { return match int.parse("42") over '+
     'on Ok(value) -> value, on Err() -> 0 end; }';

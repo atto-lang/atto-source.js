@@ -25,9 +25,10 @@ async function guest(src) {
     'compiled freestanding library may not access host capabilities');
   return import('data:text/javascript;charset=utf-8,'+encodeURIComponent(esm));
 }
-test('the exact .atto library compiles into executable ESM with one source namespace',async()=>{
+test('the exact .atto library compiles into executable ESM with top-level exports',async()=>{
   const ir=compileToProgramIRV2(source);
-  assert.equal(ir.sourceNamespace,'types');
+  assert.equal(ir.sourceNamespace,null);
+  assert.equal(compileToProgramIRV2('use namespace types;\n'+source).sourceNamespace,'types');
   assert.deepEqual(ir.modules,[]);
   assert.equal(ir.functions.length,13);
   const mod=await guest(source);
@@ -63,9 +64,9 @@ test('the generated executable rejects invalid host-number and i64 inputs',async
 });
 test('namespace placement, duplicate namespace and malformed boolean operators fail closed',()=>{
   const examples=[
-    source.replace('use namespace types;','use namespace wrong; use namespace types;'),
-    source.replace('use namespace types;','pub fnc before() -> int { return 1; } use namespace types;'),
-    source.replace('use namespace types;','import * as types from "../types.atto"; use namespace types;'),
+    'use namespace wrong; use namespace types;\n'+source,
+    'pub fnc before() -> int { return 1; } use namespace types;\n'+source,
+    'import * as types from "../types.atto"; use namespace types;\n'+source,
     source.replace('value >= -128 && value <= 127','value >= -128 & value <= 127'),
     source.replace('value >= -128 && value <= 127','value >= -128 | value <= 127')
   ];

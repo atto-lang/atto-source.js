@@ -14,6 +14,7 @@
     "./native-host.node": "./src/native-host.node.mjs",
     "./package-admission": "./src/package-admission.mjs",
     "./load-trusted-package.node": "./src/load-trusted-package.node.mjs",
+    "./machine-v1.node": "./src/machine-v1.node.mjs",
     "./scalar-ir": "./src/scalar-ir.mjs",
     "./opaque-newtypes-v1": "./src/opaque-newtypes-v1.mjs",
     "./program-v2": "./src/program-v2.mjs",

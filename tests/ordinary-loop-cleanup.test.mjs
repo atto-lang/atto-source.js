@@ -12,16 +12,16 @@ const source=`pub fnc main(int n,int m,int skip,int end,int stop): int {
  defer stdio.out.write("R");
  let int i=0;let int j=0;let int total=0;
  while i<n do
-  defer stdio.out.write("A");set j=0;
+  defer stdio.out.write("A");set j <- 0;
   while j<m do
-   defer stdio.out.write("B");set j=j+1;
+   defer stdio.out.write("B");set j <- j+1;
    if j eq skip then continue; fi
    defer stdio.out.write("C");
    if j eq end then break; fi
    if i+j eq stop then defer stdio.out.write("D");return 1000+total; fi
-   set total=total+i+j;
+   set total <- total+i+j;
   done
-  defer process.stdout.write("E");set i=i+1;
+  defer process.stdout.write("E");set i <- i+1;
  done
  return total;
 }`;
@@ -49,7 +49,7 @@ test('ordinary loop literal cleanup exactly once on reached scopes and all norma
  console.log('ORDINARY_LOOP_CLEANUP_DIFFERENTIAL '+JSON.stringify({cases,records,early}));
 });
 test('loop cleanup unwinds on checked arithmetic fault and still drains older handlers on sink fault',async()=>{
- const m=await load('pub fnc main(): int { defer stdio.out.write("R"); let int i=9223372036854775807; while i>0 do defer stdio.out.write("A"); while i>0 do defer stdio.out.write("B"); set i=i+1; defer stdio.out.write("X"); break; done break; done return i; }');
+ const m=await load('pub fnc main(): int { defer stdio.out.write("R"); let int i=9223372036854775807; while i>0 do defer stdio.out.write("A"); while i>0 do defer stdio.out.write("B"); set i <- i+1; defer stdio.out.write("X"); break; done break; done return i; }');
  for(const fail of [null,'B','A']){
   const out=[];
   assert.throws(()=>m.main(s=>{out.push(s);if(s===fail)throw Error('sink');}),fail?/stdout capability failed/:/overflow/i);

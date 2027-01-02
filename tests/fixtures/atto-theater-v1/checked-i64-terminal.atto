@@ -2,11 +2,11 @@
 // JavaScript subset supports this exact guest; HDL cannot lower actors.
 // A guest must terminate on overflow, never emit repeated panic receipts,
 // and must not terminate an unrelated actor instance.
-define actor Counter receives int as
-  let int total = 0;
+define serial actor Counter receives int as
+  state { let int total = 0; }
   receive(ActorMail<int> mail): void {
-    self.total = self.total + mail.value;
-    stdio.println(self.total);
+    self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
+    stdio.println(self.handle_state(critical-read |s| -> s.total));
     return;
   }
 end
