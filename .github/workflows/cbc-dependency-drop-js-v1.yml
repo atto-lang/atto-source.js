@@ -1,0 +1,74 @@
+name: CBC JS dependency drop order (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/drop-order-v1.mjs'
+      - 'verification/drop-executor-v1.mjs'
+      - 'verification/cooperative-drop-v1.mjs'
+      - 'verification/owned-drop-v1.mjs'
+      - 'verification/cleanup-registry-v1.mjs'
+      - 'verification/synchronized-cleanup-registry-v1.mjs'
+      - 'verification/inflight-cleanup-v1.mjs'
+      - 'verification/shutdown-v1.mjs'
+      - 'verification/deadline-v1.mjs'
+      - 'verification/accounting-v1.mjs'
+      - 'verification/concurrent-accounting-model-v1.mjs'
+      - 'verification/hierarchical-accounting-model-v1.mjs'
+      - 'verification/tree-accounting-model-v1.mjs'
+      - 'verification/tree-parity-v1.mjs'
+      - '.github/workflows/cbc-dependency-drop-js-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head independent drop-order oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node verification/drop-order-v1.mjs --trace > "$RUNNER_TEMP/drop.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/drop.tsv")" -eq 1048576
+          printf '%s  %s\n' c50b705c144533ee27088c2d0422aecaab64cf90f364d924528a28f8afee6e32 "$RUNNER_TEMP/drop.tsv" | sha256sum -c -
+          node verification/drop-executor-v1.mjs > "$RUNNER_TEMP/executor.tsv" 2> "$RUNNER_TEMP/executor.log"
+          grep -Fx 'CBC_JS_DROP_EXEC_PASS cases=1048576 accepted=88671 callbacks=32572 reentries=32572 controls=3' "$RUNNER_TEMP/executor.log"
+          cmp "$RUNNER_TEMP/drop.tsv" "$RUNNER_TEMP/executor.tsv"
+          node verification/cooperative-drop-v1.mjs > "$RUNNER_TEMP/coop.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/coop.tsv")" -eq 122880
+          printf '%s  %s\n' 71cff4db7af0c3442f5ee995fd71716c1ffbff3758794293b2123a632b5b0af5 "$RUNNER_TEMP/coop.tsv" | sha256sum -c -
+          node verification/owned-drop-v1.mjs > "$RUNNER_TEMP/owned.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/owned.tsv")" -eq 32768
+          printf '%s  %s\n' 1aa88874ad5f13e884e26dda34971c82153f1cc90d00a91dd5db17a7a9b7ad94 "$RUNNER_TEMP/owned.tsv" | sha256sum -c -
+          node verification/cleanup-registry-v1.mjs > "$RUNNER_TEMP/registry.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/registry.tsv")" -eq 160
+          printf '%s  %s\n' ed29d99ea6214c4e780c4bbee32b9229a59bd7cd9e4f78a9da8d9ab184863f07 "$RUNNER_TEMP/registry.tsv" | sha256sum -c -
+          node verification/synchronized-cleanup-registry-v1.mjs > "$RUNNER_TEMP/sync.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/sync.tsv")" -eq 6
+          printf '%s  %s\n' 4113d33f72084946ed11db18421b2555366ead91b11b2d399bf9abc2be8ceb1e "$RUNNER_TEMP/sync.tsv" | sha256sum -c -
+          node verification/inflight-cleanup-v1.mjs > "$RUNNER_TEMP/inflight.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/inflight.tsv")" -eq 256
+          printf '%s  %s\n' 216f66ea8c40fb6ff0bb6120227ab50081275a7e8c703292418c205c7ccd8246 "$RUNNER_TEMP/inflight.tsv" | sha256sum -c -
+          node verification/shutdown-v1.mjs > "$RUNNER_TEMP/shutdown.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/shutdown.tsv")" -eq 360
+          printf '%s  %s\n' bf71839caa40661ec4970004b6ac0e64c2ab83e3e8ca0a98d9447819741991f1 "$RUNNER_TEMP/shutdown.tsv" | sha256sum -c -
+          node verification/deadline-v1.mjs > "$RUNNER_TEMP/deadline.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/deadline.tsv")" -eq 8
+          printf '%s  %s\n' e5eea3f0ade8491c8071896facfe37bf9ffff27e39260fa6faa20e57257156e6 "$RUNNER_TEMP/deadline.tsv" | sha256sum -c -
+          node verification/accounting-v1.mjs > "$RUNNER_TEMP/accounting.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/accounting.tsv")" -eq 32
+          printf '%s  %s\n' 4be1226d4267b313b82364f490cab167725d56611a2c3dc17bd1b15fa2b21a7b "$RUNNER_TEMP/accounting.tsv" | sha256sum -c -
+          node verification/concurrent-accounting-model-v1.mjs > "$RUNNER_TEMP/concurrent-accounting.json"
+          node --input-type=module -e 'import fs from "node:fs"; import assert from "node:assert/strict"; const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); assert.deepEqual(r.map(x=>[x.mode,x.ok]),[["correct",true],["early-refund",false],["omit-second-bound",false],["stale-release",false],["duplicate-refund",false]]); assert.deepEqual([r[0].states,r[0].edges,r[0].denials,r[0].stale],[2028,40560,192,10752]);' "$RUNNER_TEMP/concurrent-accounting.json"
+          node verification/hierarchical-accounting-model-v1.mjs > "$RUNNER_TEMP/hierarchy.json"
+          node --input-type=module -e 'import fs from "node:fs"; import assert from "node:assert/strict"; const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); assert.deepEqual(r.map(x=>[x.mode,x.ok]),[["correct",true],["stale",false],["destination",false],["root-transfer",false]]); assert.deepEqual([r[0].states,r[0].edges,r[0].transfers,r[0].denials],[257,15420,108,13076]);' "$RUNNER_TEMP/hierarchy.json"
+          node verification/tree-accounting-model-v1.mjs > "$RUNNER_TEMP/tree-accounting.json"
+          node --input-type=module -e 'import fs from "node:fs"; import assert from "node:assert/strict"; const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); assert.deepEqual(r.map(x=>[x.mode,x.ok]),[["correct",true],["stale",false],["common",false],["skip-ancestor",false]]); assert.deepEqual([r[0].states,r[0].edges,r[0].moves,r[0].denials],[1297,186768,3576,155472]);' "$RUNNER_TEMP/tree-accounting.json"
+          node verification/tree-parity-v1.mjs | grep -Fx 'CBC_TREE_JS_PASS histories=104976 operations=419904 accepted=133524 denied=286380 digest=15b567505ebbe820d9af35bdb71ec495b41fd3f7c45cf8ed00f1bb846fbca913'
+          git diff --exit-code HEAD --
