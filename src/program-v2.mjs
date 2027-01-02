@@ -1,5 +1,4 @@
 import {projectedWrapperPlans,emitProjectedCall} from './projected-wrapper-v1.mjs';
-import {lowerClosedReceiver} from './closed-receiver.mjs';
 import {lowerForwarding} from './callback-forwarding.mjs';
 import {attachReceiverMethod,checkScalarReceiver,lowerScalarReceivers,readReceiverBody,readScalarReceiver,scalarReceiverClasses} from './scalar-receiver.mjs';
 import {booleanInstructions} from './text-pattern-v1.mjs';
@@ -1118,8 +1117,9 @@ class Parser {
   }
   // `(mut self)(int a)`, `(self, int a)` or `(int a)`, after the first parenthesis.
   receiverParameters() {
-    const mutable=this.peek().value==='mut'&&this.tokens[this.i+1]?.value==='self'&&this.eat('mut');
-    const written=this.eat('self'),params=[],paramTypes=[];
+    const mutable=this.peek().value==='mut'&&['self','this'].includes(this.tokens[this.i+1]?.value)&&this.eat('mut');
+    const receiverName=this.peek().value==='this'?'this':'self';
+    const written=this.eat(receiverName),params=[],paramTypes=[];
     let more=!this.eat(')');
     if(written&&more){
       this.expect(',');
@@ -1134,7 +1134,13 @@ class Parser {
       } while(this.eat(','));
       this.expect(')');
     }
-    return {params,paramTypes,receiver:!written?'implicit':mutable?'write':'read'};
+    return {params,paramTypes,receiverName,receiver:!written?'implicit':mutable?'write':'read'};
+  }
+  typedReceiverAhead() {
+    if(this.peek().value!=='let')return false;
+    const start=this.i+(this.tokens[this.i+1]?.value==='mut'?2:1),t=this.tokens;
+    return t[start]?.kind==='id'&&/^[A-Z]/.test(t[start].value)&&t[start+1]?.kind==='id'&&
+      t[start+2]?.value==='='&&t[start+3]?.value==='new';
   }
   nominalMethodSignature() {
     this.eatMethodMarker();
@@ -1624,7 +1630,9 @@ class Parser {
         this.expect('=');this.expect('0');this.expect(';');this.expect(index);this.expect('<');
         const count=Number(this.integer());
         if(!Number.isSafeInteger(count)||count<1||count>16)fail('receiver loop budget');
-        this.expect(';');this.expect(index);this.expect('=');this.expect(index);this.expect('+');
+        this.expect(';');
+        const directional=this.eat('set');
+        this.expect(index);this.expect(directional?'<-':'=');this.expect(index);this.expect('+');
         this.expect('1');this.expect(')');this.expect('{');
         const explicit=this.eat('self');
         if(explicit)this.expect('.');
@@ -1823,15 +1831,15 @@ class Parser {
         const typed=prefixTyped||suffixTyped;
         const localType=typed?'int':'inferredInt';
         statements.push({kind:'local',name,init,mutableReceiver:constMut&&!typed,immutablePairAlias:!typed&&!constMut,constPairAlias:!constMut,localType,writable:false,taskWritable:false,lexicalLet:false,bindingTransfer:false});
-      } else if(this.peek().value==='let'&&this.tokens[this.i+1]?.kind==='id'&&/^[A-Z]/.test(this.tokens[this.i+1].value)&&this.tokens[this.i+4]?.value==='new'&&
-                this.tokens[this.i+2]?.kind==='id'&&this.tokens[this.i+3]?.value==='='){
+      } else if(this.typedReceiverAhead()){
         if(depth!==0)fail('LOCAL_BRANCH_SCOPE_UNSUPPORTED',this.peek());
-        this.i++;
+        this.expect('let');
+        const mutableReceiver=this.eat('mut');
         const type=this.classIdentifier(),name=this.name();
         this.expect('=');
         const init=this.expression();this.expect(';');
         if(init.kind!=='newClass'||init.name!==type)fail('E_RECEIVER_TYPE: expected fresh '+type);
-        statements.push({kind:'local',name,init,mutableReceiver:false,localType:'receiver'});
+        statements.push({kind:'local',name,init,mutableReceiver,localType:'receiver'});
       } else if(['val','let'].includes(this.peek().value)&&this.tokens[this.i+1]?.kind==='id'&&
                 this.tokens[this.i+2]?.value==='='&&(this.tokens[this.i+3]?.value==='new'||
                   (this.tokens[this.i+3]?.kind==='id'&&this.tokens[this.i+4]?.value==='::'&&
@@ -3136,7 +3144,7 @@ class Parser {
     if(this.peek().value==='await')
       fail('E_SUSPEND: await requires a susp/suspends callable',this.peek());
     if(this.eat('!')||this.eat('¬')||this.eat('not'))return {kind:'not',inner:this.expression(30)};
-    if(this.peek().value==='self'&&this.tokens[this.i+1]?.value==='.'){
+    if(this.peek().value===(this.fieldReceiver??'self')&&this.tokens[this.i+1]?.value==='.'){
       this.i+=2;
       if(this.tokens[this.i+1]?.value==='('){
         const name=this.callableName();this.expect('(');
@@ -5929,8 +5937,7 @@ function admitUnusedRefinementsBeforeCheckedUnwrap(tokens){
 }
 
 export function compileToProgramIRV2(source, options) {
-  const rawTokens=joinLibraryNames(joinModuleNames(tokenize(source,false,false,options?.stdout===true,true,true,true),fail));
-  const sourceTokens=lowerClosedReceiver(new Parser(rawTokens),fail);
+  const sourceTokens=joinLibraryNames(joinModuleNames(tokenize(source,false,false,options?.stdout===true,true,true,true),fail));
   const transfers=new Set(sourceTokens.filter(t=>t.kind==='captureTake'));
   checkSession(sourceTokens,fail);
   const forwarded=lowerForwarding(sourceTokens,fail,name=>GENERATOR_RESERVED.has(name)||isProtectedPreludeIdentity(name));
