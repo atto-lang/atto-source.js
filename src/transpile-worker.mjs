@@ -341,8 +341,8 @@ function compile_worker(source, extract, onWarning) {
   let i=0;
   const peek=()=>tokens[i];
   const expect=token=>{if(tokens[i++]!==token)throw new TranspileError('E_UNSUPPORTED_SYNTAX');};
-  if (peek()==='pub') i++;
-  expect('fnc'); expect('main'); expect('('); expect(')'); expect(':'); expect('int'); expect('{');
+  const helpers=new Map();
+  let parsing_helper=false;
   // The restricted worker subset has only typed primitive lexical slots.
   // The emitted identifiers are compiler-generated; user spellings never enter JS.
   let inline_count=0, next_slot=0;
@@ -417,15 +417,26 @@ function compile_worker(source, extract, onWarning) {
       const rhs=typed(parse_expression(0,depth+1),'bool');expect(')');
       left={kind:'boolop',op:'XOR',left:lhs,right:rhs,type:'bool'};
     }else if(/^[A-Za-z_][A-Za-z_0-9]*$/.test(peek()??'')&&!reserved.has(peek())){
-      const slot=lookup(tokens[i++]);left={kind:'local',slot:slot.id,type:slot.type};
-      if(peek()==='.' && ['wrapping_add','wrapping_sub'].includes(tokens[i+1])){
-        i++;
-        const op=tokens[i++];
-        typed(left,'int');
+      if(tokens[i+1]==='('){
+        const name=identifier();
+        const fn=helpers.get(name);
+        if(parsing_helper || !fn || scopes.some(scope=>scope.has(name)))
+          throw new TranspileError('E_UNSUPPORTED_CALL');
         expect('(');
-        const right=typed(parse_expression(0,depth+1),'int');
+        const arg=typed(parse_expression(0,depth+1),'int');
         expect(')');
-        left={op,left,right,type:'int'};
+        left={kind:'call',id:fn.id,arg,type:'int'};
+      }else{
+        const slot=lookup(tokens[i++]);left={kind:'local',slot:slot.id,type:slot.type};
+        if(peek()==='.' && ['wrapping_add','wrapping_sub'].includes(tokens[i+1])){
+          i++;
+          const op=tokens[i++];
+          typed(left,'int');
+          expect('(');
+          const right=typed(parse_expression(0,depth+1),'int');
+          expect(')');
+          left={op,left,right,type:'int'};
+        }
       }
     }else throw new TranspileError('E_UNSUPPORTED_EXPRESSION');
     while(Object.hasOwn(precedence,peek()) && precedence[peek()]>=min_prec){
@@ -479,7 +490,7 @@ function compile_worker(source, extract, onWarning) {
         const previous=scopes.at(-1).get(name);
         if(previous && !(mutable && previous.mutable))throw new TranspileError('E_DUPLICATE_LOCAL');
         // Resolve a shadowing initializer before publishing its new physical slot.
-        expect('=');const init=parse_expression(0,depth+1);expect(';');
+        expect(mutable&&peek()==='<-'?'<-':'=');const init=parse_expression(0,depth+1);expect(';');
         if(init.type==='void'||(declared!==null&&declared!==init.type))fail_type();
         const slot={id:next_slot++,type:init.type,mutable};
         scopes.at(-1).set(name,slot);out.push({kind:'bind',slot:slot.id,mutable,init});
@@ -488,13 +499,13 @@ function compile_worker(source, extract, onWarning) {
         if(explicit)i++;
         const slot=lookup(identifier());
         if(!slot.mutable)throw new TranspileError('E_IMMUTABLE_ASSIGNMENT');
-        if(!explicit && peek()==='=')throw new TranspileError('E_EXPLICIT_SET_REQUIRED');
+        if(peek()==='=')throw new TranspileError('E_EXPLICIT_SET_REQUIRED');
         const compound=peek()==='^^=';
         if(compound&&slot.type!=='int')fail_type();
-        const transfer=peek()==='<-';
-        if(transfer && slot.type!=='int')fail_type();
-        expect(compound?'^^=':transfer?'<-':'=');
+        expect(compound?'^^=':'<-');
         const rhs=typed(parse_expression(0,depth+1),slot.type);expect(';');
+        if(!compound&&rhs.kind==='local'&&rhs.slot===slot.id)
+          throw new TranspileError('E_SELF_MOVE');
         const value=compound?{op:'^^',left:{kind:'local',slot:slot.id,type:'int'},right:rhs,type:'int'}:rhs;
         out.push({kind:'set',slot:slot.id,value});
       }else if(peek()==='do'){
@@ -512,6 +523,28 @@ function compile_worker(source, extract, onWarning) {
     if(peek()==='sync'&&tokens[i+1]==='task')throw new TranspileError('E_SYNTAX');
     return out;
   }
+  // Only private, non-recursive leaf functions precede main. Keep their
+  // lexical slots separate and never admit calls into extracted regions.
+  while(!extract && peek()==='fnc' && tokens[i+1]!=='main'){
+    i++;
+    const name=identifier();
+    if(name==='Xor'||helpers.has(name))throw new TranspileError('E_UNSUPPORTED_CALL');
+    expect('(');expect('int');
+    const param=identifier();
+    expect(')');expect(':');expect('int');expect('{');
+    const slot=next_slot++;
+    scopes.push(new Map([[param,{id:slot,type:'int',mutable:false}]]));
+    parsing_helper=true;
+    const steps=parse_steps(0);
+    if(peek()==='^')i++;else expect('return');
+    const body=typed(parse_expression(),'int');
+    expect(';');expect('}');
+    helpers.set(name,{id:helpers.size,slot,steps,body});
+    parsing_helper=false;
+    scopes.pop();
+  }
+  if (peek()==='pub') i++;
+  expect('fnc'); expect('main'); expect('('); expect(')'); expect(':'); expect('int'); expect('{');
   const preludes=parse_steps(0);
   if(peek()==='^')i++;else expect('return');
   const ast=typed(parse_expression(),'int');
@@ -557,6 +590,7 @@ function compile_worker(source, extract, onWarning) {
   }
   let uses_shift=false;
   const emit=node=>{
+    if(node.kind==='call')return '_f'+node.id+'('+emit(node.arg)+')';
     if(node.kind==='inline_task')
       return '(()=>{'+node.steps.map(emit_step).join('')+
         (node.body===null?'':'return '+emit(node.body)+';')+'})()';
@@ -593,12 +627,16 @@ function compile_worker(source, extract, onWarning) {
     if(node.kind==='set')return '_v'+node.slot+'='+emit(node.value)+';';
     return emit(node.value)+';';
   };
+  const helper_code=[...helpers.values()].map(fn=>
+    'function _f'+fn.id+'(_v'+fn.slot+'){'+fn.steps.map(emit_step).join('')+
+    'return '+emit(fn.body)+';}\n').join('');
   const prelude_code=preludes.map(node=>'  '+emit_step(node)+'\n').join('');
   const result_code=emit(ast);
   const code=`// Generated by AttoLang JS subset backend; no eval or source passthrough.\n`+
     `const MAX=9223372036854775807n,MIN=-9223372036854775808n;\n`+
     `function checked(n){if(n<MIN||n>MAX)throw new Error('E_GUEST_PANIC_1');return n;}\n`+
     (uses_shift?`function checked_shift(n){if(n<0n||n>63n)throw new Error('E_GUEST_SHIFT_DISTANCE');return n;}\n`:'')+
+    helper_code+
     `export async function create_tenant({tenant,generation}={}){\n`+
     " if(typeof tenant!==\"string\"||tenant.length===0||tenant.length>128||tenant.trim()!==tenant)throw new Error(\"E_TENANT_ID\");if(!Number.isSafeInteger(generation)||generation<1||generation>2147483647)throw new Error(\"E_TENANT_GENERATION\");\n"+
     ` let executed=false;return {async on_message(){\n`+

@@ -1,5 +1,5 @@
 // From a trusted checkout of atto-platform-conformance, run with Node --jitless.
-// The worker supports scalar main. Multi-function cases belong to program-v2.
+// Includes private unary integer helpers for runtime initializers.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -18,13 +18,8 @@ async function execute(source){
   const tenant=await esm.create_tenant({tenant:'test',generation:1});
   return (await tenant.on_message()).value;
 }
-const multi=['runtime-const','runtime-sigil','runtime-const-mut','runtime-sigil-mut','runtime-val','runtime-val-mut'];
 let count=0;
 for(const item of bindings.cases){
-  if(multi.includes(item.id)){
-    assert.throws(()=>compile(item.source),{code:'E_UNSUPPORTED_SYNTAX'});
-    continue;
-  }
   warnings.length=0;
   if(item.kind==='guest')assert.equal(await execute(item.source),String(item.result),item.id);
   else {
@@ -38,7 +33,7 @@ for(const item of bindings.cases){
   assert.deepEqual(warnings.map(w=>[w.line,w.column]),item.warning_positions);
   ++count;
 }
-assert.equal(count,23);
+assert.equal(count,29);
 assert.equal(bindings.cases.length,29);
 for(const c of bitwise.cases){
   const bytes=read(c.path);
@@ -53,4 +48,4 @@ for(const c of bitwise.cases){
   }
 }
 assert.equal(bitwise.cases.length,5);
-console.log('PASS 23 worker binding cases, 5 bitwise cases. Six multi-function cases unsupported by worker.');
+console.log('PASS 29 worker binding cases, 5 bitwise cases.');

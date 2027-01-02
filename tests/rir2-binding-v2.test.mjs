@@ -32,10 +32,12 @@ test('val, const mut and aliases have fixed scalar roots',async()=>{
   assert.deepEqual(warnings.map(w=>[w.code,w.line,w.column]),[['redundant_mut',2,5]]);
 });
 
-test('ordinary assignment and scalar transfer preserve the copy source',async()=>{
-  for(const op of ['=','<-']){
-    assert.equal(await execute(main('let x = 43; val y = 1; set x '+op+' x ^^ y;')),'42');
-    assert.equal(await execute(main('let x = 0; let y = 21; set x '+op+' y; set x = x + y;')),'42');
-    assert.throws(()=>transpile_to_worker(main('val x = 1; set x '+op+' 2;')),{code:'E_IMMUTABLE_ASSIGNMENT'});
-  }
+test('scalar arrows preserve the copy source and reject self-assignment',async()=>{
+  assert.equal(await execute(main('let x = 43; val y = 1; set x <- x ^^ y;')),'42');
+  assert.equal(await execute(main('let x = 0; let y = 21; set x <- y; set x <- x + y;')),'42');
+  assert.equal(await execute(main('let x <- 21; let x <- x; set x <- x + 21;')),'42');
+  assert.throws(()=>transpile_to_worker(main('val x = 1; set x <- 2;')),{code:'E_IMMUTABLE_ASSIGNMENT'});
+  assert.throws(()=>transpile_to_worker(main('let x = 1; set x = 2;')),{code:'E_EXPLICIT_SET_REQUIRED'});
+  assert.throws(()=>transpile_to_worker(main('let x = 1; set x <- (x);')),{code:'E_SELF_MOVE'});
+  assert.throws(()=>extract_rir2(main('let x = 1; val y = 2; set x = x ^^ y;')),{code:'E_EXPLICIT_SET_REQUIRED'});
 });
