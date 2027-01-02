@@ -6,7 +6,8 @@ const CAPACITY_LIMIT = 256n, COUNT_LIMIT = 2147483647n, MAX = 922337203685477580
 const WIDE = new Set(['>>', '<<', '->', '=>', '&&', '||', '==', '!=', '<=', '>=']);
 const COMPARISONS = ['==', '!=', '<=', '>=', '<', '>'];
 const RESERVED = new Set(('pub susp suspends fnc int i64 int64 bool if then else fi true false ' +
-  'val let const mut select await writech readch return nb try do Channel Future over end default').split(' '));
+  'val let const mut select await writech readch return nb try do Channel Future over end default ' +
+  'loop while for break continue set').split(' '));
 const UNITS = new Map([['ns', 1n], ['us', 1000n], ['ms', 1000000n], ['s', 1000000000n],
   ['m', 60000000000n], ['h', 3600000000000n]]);
 
@@ -46,6 +47,8 @@ function lex(source) {
   return out;
 }
 
+// The int literal for `n`. Negative literals are spelled as a subtraction.
+const literal = n => n >= 0n ? String(n) : -n > MAX ? '(0 - 9223372036854775807 - 1)' : `(0 - ${-n})`;
 const typeOf = e => {
   switch (e.op) {
     case 'lit': case 'neg': case 'arith': return 'int';
@@ -69,6 +72,8 @@ class Compiler {
     this.tokens = tokens; this.at = 0; this.depth = 0; this.operators = 0;
     this.slots = new Map(); this.channels = []; this.sites = []; this.scope = null;
     this.values = 0; this.helpers = []; this.body = [];
+    this.known = []; this.names = []; this.counters = []; this.loops = [];
+    this.steps = 0; this.dry = false; this.selects = false;
   }
   get token() { return this.tokens[this.at]; }
   nextIs(ahead, text) {
@@ -82,6 +87,12 @@ class Compiler {
     throw error(code, message, t.line, t.col);
   }
   fail(code, message) { this.failAt(this.at, code, message); }
+  // Two symbols written without a space, such as `+=` or `..`.
+  pair(a, b) {
+    const found = this.is(a) && this.nextIs(1, b) && this.tokens[this.at + 1].joined;
+    if (found) this.at += 2;
+    return found;
+  }
   need(text) { if (!this.eat(text)) this.fail('SYNTAX', `expected ${text}`); }
   name() {
     const t = this.token;
@@ -183,7 +194,7 @@ class Compiler {
     if (this.eat('-')) {
       if (this.token.kind === 'int') {
         const n = this.number(MAX + 1n, 'TYPE');
-        e = {op: 'lit', text: n === 0n ? '0' : n > MAX ? '(0 - 9223372036854775807 - 1)' : `(0 - ${n})`};
+        e = {op: 'lit', n: -n};
       } else {
         const from = this.at, a = this.unary();
         this.expectType(from, typeOf(a), 'int');
@@ -200,7 +211,7 @@ class Compiler {
   input(name) { return this.scope ? this.scope.inputs.findIndex(x => x.name === name) : -1; }
   unproven(i) { return this.scope.partial && !this.scope.proven.has(i); }
   primary() {
-    if (this.token.kind === 'int') return {op: 'lit', text: String(this.number(MAX, 'TYPE'))};
+    if (this.token.kind === 'int') return {op: 'lit', n: this.number(MAX, 'TYPE')};
     if (this.eat('true')) return {op: 'flag', value: true};
     if (this.eat('false')) return {op: 'flag', value: false};
     if (this.eat('(')) { const e = this.expr(); this.need(')'); return e; }
@@ -273,10 +284,11 @@ class Compiler {
     if (n === 0n || n > MAX / scale) this.failAt(at, 'POLICY', 'duration out of range');
     return n * scale;
   }
-  // null without a combination, otherwise {take}; take 0 means every input.
+  // `group` is null without a combination, otherwise {take}; take 0 means every
+  // input. `limit` is how often the arm may win in one loop activation.
   policies(once) {
     let group = null;
-    if (!this.eat('<')) return group;
+    if (!this.eat('<')) return {group, limit: once ? 1n : COUNT_LIMIT};
     const open = this.at, seen = new Map();
     do {
       const at = this.at, key = this.token.text;
@@ -287,6 +299,8 @@ class Compiler {
       if (combination && group) this.failAt(at, 'POLICY', 'use one of all, any or quorum');
       if ((key === 'count' && !once) || (key === 'limit' && once))
         this.failAt(at, 'POLICY', 'once takes count, other arms take limit');
+      if (this.loops.length && (key === 'rl' || key === 'cooldown'))
+        this.failAt(at, 'UNSUPPORTED', `${key} in a loop depends on time, which this profile does not know`);
       let n = 0n;
       if (['quorum', 'limit', 'count', 'rl', 'burst'].includes(key)) {
         this.need('=');
@@ -302,7 +316,7 @@ class Compiler {
     const rl = seen.get('rl') ?? 0n;
     if (rl === 0n && (seen.has('per') || seen.has('burst'))) this.failAt(open, 'POLICY', 'per and burst require rl');
     if ((seen.get('burst') ?? 0n) > rl) this.failAt(open, 'POLICY', 'burst cannot exceed rl');
-    return group;
+    return {group, limit: seen.get('count') ?? seen.get('limit') ?? (once ? 1n : COUNT_LIMIT)};
   }
   channel() {
     const at = this.at, name = this.name(), slot = this.slots.get(name);
@@ -349,7 +363,8 @@ class Compiler {
       if (this.nextIs(1, 'void')) this.fail('UNSUPPORTED', 'select<void> is not in this profile');
       result = this.typeArgument();
     }
-    if (!this.eat('first')) this.eat('fair');
+    const first = this.eat('first');
+    if (!first) this.eat('fair');
     const close = this.eat('over') ? 'end' : '}';
     if (close === '}') this.need('{');
     const arms = [];
@@ -358,14 +373,15 @@ class Compiler {
       if (fallback) this.fail('SYNTAX', 'default must be the last arm');
       const at = this.at, channels = [], inputs = [];
       if (arms.length >= ARM_LIMIT) this.fail('LIMIT', 'select exceeds 64 arms');
-      let take = 0, partial = false;
+      let take = 0, partial = false, limit = COUNT_LIMIT;
       if (this.eat('default')) { this.eat(':'); fallback = true; }
       else {
         const once = this.is('once');
         if (!['case', 'when', 'upon', 'ready', 'once'].some(w => this.is(w)))
           this.fail('SYNTAX', 'expected case, when, upon, ready, once or default');
         this.at++;
-        const group = this.policies(once);
+        const policy = this.policies(once), group = policy.group;
+        limit = policy.limit;
         if (!group && this.is('(')) this.fail('GROUP', 'a combination needs all, any or quorum=N');
         if (group) this.need('(');
         do {
@@ -387,19 +403,32 @@ class Compiler {
       }
       const body = this.armBody({inputs, partial, proven: new Set()});
       if (result) this.expectType(at, typeOf(body), result); else result = typeOf(body);
-      arms.push({channels, take, body});
+      arms.push({channels, take, body, limit, wins: this.counter(at)});
       const ended = this.tokens[this.at - 1].text === '}';
       if (!this.eat(';') && !this.eat(',') && !ended && !this.is(close)) this.fail('SYNTAX', 'expected ; or , between arms');
     }
     this.at++;
     if (!arms.length) this.failAt(start, 'SYNTAX', 'select needs at least one arm');
-    this.sites.push({arms, type: result, winner: null});
+    this.selects = true;
+    this.sites.push({arms, type: result, winner: null, first, live: arms.length - (fallback ? 1 : 0), turn: this.counter(start)});
     this.commit(this.sites.at(-1));
     return this.sites.length - 1;
   }
+  // The commit counter of an arm, or the turn of a select. The nearest loop
+  // activation owns it, so every pass through that loop shares it.
+  counter(key) {
+    const home = this.loops.at(-1);
+    if (home?.counters.has(key)) return home.counters.get(key);
+    this.counters.push(0);
+    home?.counters.set(key, this.counters.length - 1);
+    return this.counters.length - 1;
+  }
   commit(site) {
-    if (site.winner) return;
-    for (const arm of site.arms) {
+    if (site.winner || this.dry) return;
+    const turn = site.first ? 0 : this.counters[site.turn];
+    for (let k = 0; k < site.arms.length; k++) {
+      const at = k < site.live ? (turn + k) % site.live : k, arm = site.arms[at];
+      if (this.counters[arm.wins] >= arm.limit) continue;
       let left = arm.take;
       const chosen = arm.channels.map(c => {
         const yes = left > 0 && this.channels[c].queue.length > 0;
@@ -408,6 +437,7 @@ class Compiler {
       });
       if (left > 0) continue;
       site.winner = {body: arm.body, taken: arm.channels.map((c, k) => chosen[k] ? this.channels[c].queue.shift() : null)};
+      if (at < site.live) { this.counters[arm.wins]++; this.counters[site.turn] = at + 1; }
       return;
     }
   }
@@ -451,7 +481,7 @@ class Compiler {
   value(e, taken) {
     const fixed = text => ({text, vars: new Set()}), held = id => ({text: 's' + id, vars: new Set([id])});
     switch (e.op) {
-      case 'lit': return fixed(e.text);
+      case 'lit': return fixed(literal(e.n));
       case 'local': return held(e.id);
       case 'input': return taken[e.i] === null ? fixed('0') : held(taken[e.i]);
       case 'neg': { const a = this.value(e.a, taken); return {text: `(0 - ${a.text})`, vars: a.vars}; }
@@ -466,10 +496,53 @@ class Compiler {
       default: return this.choose(e, taken, fixed('1'), fixed('0'));
     }
   }
-  store(code) { this.body.push(`  val int s${this.values} = ${code.text};\n`); return this.values++; }
+  // What `e` computes, with a bool as 0 or 1, or null when it overflows. Only
+  // loop exits and ranges use this. The guest still computes every value.
+  evaluate(e, taken) {
+    const flag = b => b ? 1n : 0n;
+    switch (e.op) {
+      case 'lit': return e.n;
+      case 'flag': return flag(e.value);
+      case 'local': return this.known[e.id];
+      case 'input': return taken[e.i] === null ? 0n : this.known[taken[e.i]];
+      case 'selected': return flag(taken[e.i] !== null);
+      case 'if': {
+        const c = this.evaluate(e.c, taken);
+        return c === null ? null : this.evaluate(c ? e.a : e.b, taken);
+      }
+    }
+    const a = this.evaluate(e.a, taken);
+    if (a === null) return null;
+    if (e.op === 'not') return flag(!a);
+    if (e.op === 'and' && !a || e.op === 'or' && a) return a;
+    const b = e.op === 'neg' ? 0n : this.evaluate(e.b, taken);
+    if (b === null || e.op === 'and' || e.op === 'or') return b;
+    if (e.op === 'compare') {
+      switch (e.by) {
+        case '==': return flag(a === b);
+        case '!=': return flag(a !== b);
+        case '<=': return flag(a <= b);
+        case '>=': return flag(a >= b);
+        case '<': return flag(a < b);
+        default: return flag(a > b);
+      }
+    }
+    const n = e.op === 'neg' ? -a : e.by === '+' ? a + b : e.by === '-' ? a - b : a * b;
+    return n > MAX || n < -MAX - 1n ? null : n;
+  }
+  lower(e, taken) {
+    return this.dry ? {text: '0', vars: new Set(), known: null}
+      : {...this.value(e, taken), known: this.evaluate(e, taken)};
+  }
+  store(code) {
+    if (this.dry) return 0;
+    this.body.push(`  val int s${this.values} = ${code.text};\n`);
+    this.known.push(code.known);
+    return this.values++;
+  }
 
   initializer() {
-    if (!this.is('await')) { const e = this.expr(); return {code: this.value(e, []), type: typeOf(e)}; }
+    if (!this.is('await')) { const e = this.expr(); return {code: this.lower(e, []), type: typeOf(e)}; }
     const at = this.at++;
     let site;
     if (this.is('select')) site = this.select();
@@ -477,22 +550,35 @@ class Compiler {
       const from = this.at, name = this.name(), slot = this.slots.get(name);
       if (!slot) this.failAt(from, 'SCOPE', `unknown name ${name}`);
       if (slot.kind !== 'future') this.failAt(from, 'TYPE', `${name} is not a Future`);
+      if (slot.loop !== this.loops.length) this.failAt(from, 'SCOPE', `${name} would be awaited on every pass of this loop`);
       if (slot.used) this.failAt(from, 'SCOPE', `${name} was already awaited`);
       slot.used = true;
       site = slot.site;
     }
-    const {winner, type} = this.sites[site];
+    const {arms, winner, type} = this.sites[site];
+    if (this.dry) return {code: this.lower(null, []), type};
+    if (!winner && arms.every(arm => this.counters[arm.wins] >= arm.limit))
+      this.failAt(at, 'EXHAUSTED', 'every arm of this select has reached its limit');
     if (!winner) this.failAt(at, 'NEVER_READY', 'no arm of this select can ever commit');
-    return {code: this.value(winner.body, winner.taken), type};
+    return {code: this.lower(winner.body, winner.taken), type};
   }
   fresh() {
     const at = this.at, name = this.name();
     if (this.slots.has(name)) this.failAt(at, 'SCOPE', `${name} is already declared`);
     return name;
   }
+  bind(name, slot) { this.slots.set(name, slot); this.names.push(name); }
+  // Every Future declared since `from` must have been awaited.
+  settled(from) {
+    for (const name of this.names.slice(from)) {
+      const s = this.slots.get(name);
+      if (s.kind === 'future' && !s.used) throw error('UNUSED_FUTURE', 'this Future is never awaited', s.line, s.col);
+    }
+  }
   declare() {
     const constant = this.eat('const'), writable = !constant || this.eat('mut');
-    if (!constant && !this.eat('val')) this.need('let');
+    const mutable = !constant && !this.eat('val');
+    if (mutable) this.need('let');
     if (this.is('Channel')) {
       if (!writable) this.fail('TYPE', 'a Channel binds with val');
       this.at++;
@@ -504,7 +590,7 @@ class Compiler {
       if (this.token.text === '0') this.fail('UNSUPPORTED', 'unbuffered channels are not in this profile');
       const capacity = Number(this.number(CAPACITY_LIMIT, 'LIMIT'));
       this.need(')');
-      this.slots.set(name, {kind: 'channel', id: this.channels.length});
+      this.bind(name, {kind: 'channel', id: this.channels.length});
       this.channels.push({type, capacity, queue: []});
       return;
     }
@@ -519,21 +605,155 @@ class Compiler {
     if (this.is('select') && (future || !declared)) {
       const site = this.select();
       if (declared) this.expectType(from, this.sites[site].type, declared);
-      this.slots.set(name, {kind: 'future', site, used: false, line, col});
+      this.bind(name, {kind: 'future', site, used: false, line, col, loop: this.loops.length});
       return;
     }
     if (future) this.fail('TYPE', 'a Future is initialized by select');
     if (this.is('select')) this.fail('TYPE', 'select yields a Future, use await select');
     const {code, type} = this.initializer();
     if (declared) this.expectType(from, type, declared);
-    this.slots.set(name, {kind: 'value', id: this.store(code), type});
+    this.bind(name, {kind: 'value', id: this.store(code), type, mutable});
   }
   waitMode() {
     if (this.is('nb')) this.fail('SYNTAX', 'nb select is retired, use select or await select');
     this.fail('UNSUPPORTED', 'try select and do select are not in this profile');
   }
-  statement() {
+  assign() {
+    const step = () => this.pair('+', '+') ? '+' : this.pair('-', '-') ? '-' : '';
+    let by = step();
+    const at = this.at, name = this.name(), slot = this.slots.get(name);
+    if (!slot) this.failAt(at, 'SCOPE', `unknown name ${name}`);
+    if (!slot.mutable) this.failAt(at, 'TYPE', `${name} is not a let value`);
+    const old = {op: 'local', id: slot.id, type: slot.type};
+    let code, right = {op: 'lit', n: 1n};
+    by ||= step();
+    if (!by && this.pair('<', '-')) {
+      const from = this.at, value = this.initializer();
+      this.expectType(from, value.type, slot.type);
+      code = value.code;
+    } else {
+      this.expectType(at, slot.type, 'int');
+      if (!by) {
+        by = ['+', '-', '*'].find(op => this.pair(op, '='));
+        if (!by) this.fail('SYNTAX', 'set needs <-, +=, -=, *=, ++ or --');
+        const from = this.at, value = this.initializer();
+        this.expectType(from, value.type, 'int');
+        right = {op: 'local', id: this.store(value.code), type: 'int'};
+      }
+      code = this.lower({op: 'arith', by, a: old, b: right}, []);
+    }
+    const id = this.store(code);
+    if (!this.dry) slot.id = id;
+  }
+
+  // The value a loop depends on. A dry pass only checks, so any value will do.
+  decide(at, e) {
+    const n = this.dry ? 0n : this.evaluate(e, []);
+    if (n === null) this.failAt(at, 'UNSUPPORTED', 'this value overflows, so the loop cannot be followed');
+    return n;
+  }
+  bound() {
+    const at = this.at, e = this.expr();
+    this.expectType(at, typeOf(e), 'int');
+    return this.decide(at, e);
+  }
+  step() {
+    if (!this.dry && ++this.steps > STATEMENT_LIMIT)
+      this.fail('LIMIT', this.loops.length ? 'loops run more than 256 statements' : 'main exceeds 256 statements');
+  }
+  // A loop is checked once without effects, then followed pass by pass.
+  loop() {
+    this.enter();
+    const word = this.token.text, dry = this.dry, sites = this.sites.length;
+    this.at++;
+    let name = '', low = 0n, high = 0n, more = true;
+    if (word === 'for') {
+      if (this.token.kind !== 'word' || !this.nextIs(1, 'in'))
+        this.fail('UNSUPPORTED', 'only for name in start..end is in this profile');
+      name = this.fresh();
+      this.at++;
+      low = this.bound();
+      if (!this.pair('.', '.')) this.fail('SYNTAX', 'expected ..');
+      const inclusive = this.eat('=');
+      high = this.bound();
+      more = inclusive ? low <= high : low < high;
+      if (more && !inclusive) high--;
+    }
+    const start = this.at;
+    this.dry = true;
+    this.loops.push({from: this.names.length, counters: new Map()});
+    this.pass(start, word, name, low);
+    this.loops.pop();
+    this.sites.length = sites;
+    this.dry = dry;
+    const after = this.at;
+    if (word === 'loop' && this.is('while'))
+      this.fail('UNSUPPORTED', 'loop with a trailing while is not in this profile, end the loop with ;');
+    if (!dry) {
+      this.loops.push({from: this.names.length, counters: new Map()});
+      while (more && this.pass(start, word, name, low)) {
+        more = word !== 'for' || low < high;
+        if (more) low++;
+      }
+      this.loops.pop();
+    }
+    this.at = after;
+    this.depth--;
+  }
+  // One pass through a loop. False when the loop ends here.
+  pass(start, word, name, n) {
+    this.at = start;
+    this.step();
     this.operators = 0;
+    if (word === 'while') {
+      const c = this.condition();
+      if (!this.decide(start, c) && !this.dry) return false;
+    }
+    const open = this.eat('do'), braced = this.eat('{'), {from} = this.loops.at(-1);
+    if (!open && !braced) this.need('{');
+    if (name) this.bind(name, {kind: 'value', id: this.store({text: literal(n), known: n}), type: 'int', mutable: false});
+    let exit = '';
+    while (!exit && !(braced ? this.is('}') : this.is('end') || this.is('done'))) exit = this.statement();
+    if (!exit) this.at++;
+    this.settled(from);
+    for (const gone of this.names.splice(from)) this.slots.delete(gone);
+    return exit !== 'break';
+  }
+  // `break;` or `continue;`. Returns the word when this pass takes it.
+  exit(taken) {
+    const word = this.token.text;
+    if (!this.loops.length) this.fail('SYNTAX', `${word} outside a loop`);
+    this.at++;
+    this.need(';');
+    this.settled(this.loops.at(-1).from);
+    return taken && !this.dry ? word : '';
+  }
+  // Runs one statement. Returns 'break' or 'continue' when it leaves the pass.
+  statement() {
+    this.step();
+    this.operators = 0;
+    if (['loop', 'while', 'for'].some(w => this.is(w))) { this.loop(); this.eat(';'); return ''; }
+    const leaves = () => this.is('break') || this.is('continue');
+    if (leaves()) return this.exit(true);
+    if (this.is('if') || this.is('do') && this.nextIs(1, 'if')) {
+      this.eat('do');
+      this.at++;
+      const from = this.at, c = this.condition(), close = this.eat('{') ? '}' : 'fi';
+      if (close === 'fi') this.need('then');
+      if (!leaves()) this.fail('UNSUPPORTED', 'a statement if can only break or continue in this profile');
+      const exit = this.exit(this.decide(from, c) !== 0n);
+      this.need(close);
+      this.eat(';');
+      return exit;
+    }
+    if (this.loops.length && (this.is('return') || this.is('^')))
+      this.fail('UNSUPPORTED', 'return inside a loop is not in this profile, use break');
+    this.simple();
+    this.need(';');
+    return '';
+  }
+  simple() {
+    if (this.eat('set')) return this.assign();
     if (['val', 'const', 'let'].some(w => this.is(w))) return this.declare();
     if (this.is('await')) { this.store(this.initializer().code); return; }
     if (this.is('select')) this.fail('UNUSED_FUTURE', 'bind this Future or use await select');
@@ -545,9 +765,10 @@ class Compiler {
     else this.fail('SYNTAX', 'expected a declaration, write, await or return');
     const from = this.at, e = this.expr(), channel = this.channels[id];
     this.expectType(from, typeOf(e), channel.type);
+    if (this.dry) return;
     if (channel.queue.length >= channel.capacity)
       this.failAt(at, 'WOULD_BLOCK', 'this write can never complete, the channel is full');
-    channel.queue.push(this.store(this.value(e, [])));
+    channel.queue.push(this.store(this.lower(e, [])));
     for (const site of this.sites) this.commit(site);
   }
   program() {
@@ -556,11 +777,7 @@ class Compiler {
     for (const w of ['fnc', 'main', '(', ')', ':']) this.need(w);
     if (!(this.eat('int') || this.eat('i64') || this.eat('int64'))) this.fail('TYPE', 'main returns int');
     this.need('{');
-    for (let count = 1; !this.is('return') && !this.is('^'); count++) {
-      if (count > STATEMENT_LIMIT) this.fail('LIMIT', 'main exceeds 256 statements');
-      this.statement();
-      this.need(';');
-    }
+    while (!this.is('return') && !this.is('^')) this.statement();
     this.at++;
     this.operators = 0;
     const from = this.at, {code, type} = this.initializer();
@@ -568,10 +785,8 @@ class Compiler {
     this.need(';');
     this.need('}');
     if (this.token.kind !== 'end') this.fail('SYNTAX', 'expected the end of the file');
-    if (!this.sites.length) this.fail('SYNTAX', 'main has no select');
-    const [unused] = [...this.slots.values()].filter(s => s.kind === 'future' && !s.used)
-      .sort((x, y) => x.line - y.line || x.col - y.col);
-    if (unused) throw error('UNUSED_FUTURE', 'this Future is never awaited', unused.line, unused.col);
+    if (!this.selects) this.fail('SYNTAX', 'main has no select');
+    this.settled(0);
     return `${this.helpers.join('')}pub fnc main(): int {\n${this.body.join('')}  return ${code.text};\n}\n`;
   }
 }
