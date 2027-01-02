@@ -31,8 +31,8 @@ test('typed local XOR region agrees with normal worker and restores all locals',
   assert.deepEqual([...r],initial);
 });
 test('deny lossy updates, unchecked assumptions and nonlocal effects',()=>{
-  for(const row of ['a ^^= a;', 'set a = 0;', 'set a = a + b;', 'set a = c ^^ b;',
-                    'a ^^= (b ^^ c);','set a = a & b;','a ^^= 1;']) {
+  for(const row of ['a ^^= a;', 'set a <- 0;', 'set a <- a + b;', 'set a <- c ^^ b;',
+                    'a ^^= (b ^^ c);','set a <- a & b;','a ^^= 1;']) {
     const bad=source.replace('a ^^= b;',row);
     assert.doesNotThrow(()=>transpile_to_worker(bad));
     assert.throws(()=>extract_rir1(bad),{code:'E_RIR1_UNSUPPORTED'});
@@ -63,7 +63,7 @@ test('ordered operand slots and result slots survive extraction',()=>{
   const slots='abcd';
   const prefix=source.slice(0,source.indexOf('a ^^= b;'));
   for(const [i,a] of [...slots].entries()) for(const [j,b] of [...slots].entries()) {
-    for(const update of [a+' ^^= '+b,'set '+a+' = '+a+' ^^ '+b]) {
+    for(const update of [a+' ^^= '+b,'set '+a+' <- '+a+' ^^ '+b]) {
       const program=prefix+update+'; return '+a+'; }';
       if(i===j) {
         assert.throws(()=>extract_rir1(program),{code:'E_RIR1_UNSUPPORTED'});

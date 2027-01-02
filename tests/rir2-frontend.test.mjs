@@ -52,9 +52,9 @@ test('fail closed on ownership, effects, cardinality and non-XOR operations',()=
     source.replace('7;', 'sync task { return 7; };'),
     source.replace('return d;', 'return d + 1;'),
     source.replace('a ^^= b;', 'a ^^= a;'),
-    source.replace('a ^^= b;', 'set a = a + b;'),
-    source.replace('a ^^= b;', 'set a = b ^^ c;'),
-    source.replace('a ^^= b;', 'set a = 0;'),
+    source.replace('a ^^= b;', 'set a <- a + b;'),
+    source.replace('a ^^= b;', 'set a <- b ^^ c;'),
+    source.replace('a ^^= b;', 'set a <- 0;'),
     source.replace('a ^^= b;', 'a ^^= (c ^^ d);')])
     assert.throws(()=>extract_rir2(bad),{code:'E_RIR2_UNSUPPORTED'});
   assert.throws(()=>extract_rir2(source.replace('a ^^= b;', 'b ^^= a;')),
