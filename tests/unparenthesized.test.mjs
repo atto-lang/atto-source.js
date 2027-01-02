@@ -80,3 +80,39 @@ test('literal defaults fill only omitted slots after named binding',async()=>{
   assert.throws(()=>compile(source(' a: 4')),/missing argument/);
   assert.throws(()=>compile(source(' invalid=2')),/unknown named argument/);
 });
+
+test('named suffix starts after the complete positional expression',()=>{
+  const source=call=>'fnc f(int a,int b):int{return a*10+b;} pub fnc main():int{val a=4;val b=2;return '+call+'\n}';
+  for(const [bare,ordinary] of [
+    ['f a :b','f(a,:b);'],
+    ['f a + 1 - 1 b=2','f(a + 1 - 1,b=2);'],
+    ['f f(0,4) b: 2','f(f(0,4),b:2);'],
+    ['f a: (f a=0 b=4) :b','f(a:f(a=0,b=4),:b);'],
+  ])assert.equal(compile(source(bare)),compile(source(ordinary)));
+  for(const invalid of ['f a :b, a: 2;', 'f a, b=2 :a;', 'f a\n:b', 'f a :b a=4'])
+    assert.throws(()=>compile(source(invalid)),{name:'ProgramCompileError'});
+});
+
+test('bare labels report stable diagnostic codes at the written argument',()=>{
+  for(const [body,code] of [
+    ['return combine a: 4 c=2;', 'E_NAMED_UNKNOWN'],
+    ['return combine a: 4 a=2;', 'E_NAMED_DUPLICATE'],
+    ['return combine a: 4;', 'E_NAMED_MISSING'],
+    ['return combine a: 4, 2;', 'E_NAMED_ORDER']
+  ])assert.throws(()=>build(body),{code,message:/ at 1:\d+$/});
+});
+
+test('typed literal defaults are filled after binding shorthand',async()=>{
+  for(const [param,condition,override] of [
+    ['bool ok? = true','ok','ok=false'],['string host? = "api.com"','host=="api.com"','host="other"']
+  ]){
+    const prefix='fnc check('+param+',int n):int{if('+condition+'){return n;}return 0;} '+
+      'pub fnc main():int{val n=42;return check :n';
+    for(const [suffix,expected] of [['',42n],[' '+override,0n]]){
+      const esm=compile(prefix+suffix+'\n}');
+      assert.equal((await import('data:text/javascript,'+encodeURIComponent(esm))).main(),expected);
+    }
+  }
+  assert.throws(()=>compile('fnc bad(bool x? = 2):int{return 0;} pub fnc main():int{return 0;}'),
+    {code:'E_NAMED_DEFAULT'});
+});

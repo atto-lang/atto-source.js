@@ -974,12 +974,10 @@ class Parser {
         while(start>0&&this.tokens[start-1].line===callee.line)start--;
         if(first.col>this.tokens[start].col)indent=first.col;
       }
-      const mixed=first.line===callee.line&&(['int','float','localString'].includes(first.kind)||
-        ['true','false'].includes(first.value))&&this.tokens[this.i+1]?.line===first.line&&this.namedItemAt(this.i+1);
-      const named=mixed||((indent||first.line===callee.line)&&this.namedItemAt(this.i));
-      const layout={indent};
+      const named=(indent||first.line===callee.line)&&this.namedItemAt(this.i);
+      const layout={indent,prefixLine:first.line===callee.line?callee.line:null};
       const args=this.argumentsAfterOpen('root',false,false,named,layout);
-      const lineCall=named&&!layout.commas;
+      const lineCall=(named||layout.mixed)&&!layout.commas;
 
       if(lineCall&&!grouped&&(this.peek().kind==='eof'||this.peek().line>this.tokens[this.i-1].line))this.namedEnd=this.i;
       else if(this.peek().value!==(grouped?')':';'))fail('expected end of bare invocation',this.peek());
@@ -1022,8 +1020,15 @@ class Parser {
     const args=[];let namedSeen=false;
     let separator;
     const more=()=>{
-      if(!namedLine)return this.eat(',');
       const previous=this.tokens[this.i-1];
+      // Finish the ordinary expression before testing the next token for a
+      // label. A nested call, operator or internal comma belongs to that value.
+      if(!namedLine&&layout?.prefixLine===previous.line&&args.length===1&&
+         !namedSeen&&this.peek().line===previous.line&&this.namedItemAt(this.i)){
+        namedLine=true;
+        layout.mixed=true;
+      }
+      if(!namedLine)return this.eat(',');
       const aligned=layout?.indent ? this.peek().line>previous.line&&this.peek().col===layout.indent :
         this.peek().line===previous.line;
       const next=!layout?.indent&&this.eat(',')?'comma':
@@ -1063,17 +1068,18 @@ class Parser {
           if(expr.kind!=='variable'||expr.name!==token.value)
             fail('named argument shorthand requires a lexical variable',token);
           if(bareLine!==null)this.bareRegion(start,this.i,bareLine);
-          args.push({name:expr.name,expr,pun:true});namedSeen=true;
+          args.push({name:expr.name,expr,pun:true,loc:token});namedSeen=true;
           continue;
         }
-        if(this.peek().kind==='id'&&[':', '='].includes(this.tokens[this.i+1]?.value)){
+        if(this.peek().kind==='id'&&[':', '='].includes(this.tokens[this.i+1]?.value)&&
+           (!layout||args.length>0||this.namedItemAt(this.i))){
           // Both immediate call-label separators use the same checked slot binder.
           // Equality (==) is not a label. Pair (:=) has no scalar ABI here.
           if(this.tokens[this.i+1]?.value===':'&&this.tokens[this.i+2]?.value==='=')
             fail('Pair expressions are unsupported in scalar call arguments',this.peek());
           name=this.name();this.i++;namedSeen=true;
-        }else if(namedSeen)fail('positional argument cannot follow a named argument',this.peek());
-        args.push({name,expr:this.expression(explicit?1:0)});
+        }else if(namedSeen)fail('positional argument cannot follow a named argument',this.peek(),'E_NAMED_ORDER');
+        args.push({name,expr:this.expression(explicit?1:0),...(name===null?{}:{loc:this.tokens[start]})});
         if(namedLine&&this.tokens[start].line!==this.tokens[this.i-1].line)
           fail('named argument spans lines',this.tokens[start]);
         if(bareLine!==null)this.bareRegion(start,this.i,bareLine);
@@ -1553,10 +1559,18 @@ class Parser {
         if (params.includes(p)) fail('duplicate parameter ' + p);
         params.push(p); paramTypes.push(type);
         if(this.eat('?')){
-          if(type!=='int'||kind!=='fnc'||moduleName!==null)
-            fail('literal defaults require a file-level fnc and int parameter',start);
+          if(kind!=='fnc'||moduleName!==null)
+            fail('literal defaults require a file-level fnc',start);
           this.expect('=');
-          defaults.set(p,{kind:'int',value:this.integer(this.eat('-'))});
+          const literal=this.peek();
+          if(type==='int')defaults.set(p,{kind:'int',value:this.integer(this.eat('-'))});
+          else if(type==='bool'&&['true','false'].includes(literal.value)){
+            this.i++;
+            defaults.set(p,{kind:'bool',value:literal.value==='true'});
+          }else if(type==='string'&&literal.kind==='localString'){
+            this.i++;
+            defaults.set(p,{kind:'string',value:literal.literal});
+          }else fail('expected matching scalar default for '+p,literal,'E_NAMED_DEFAULT');
         }
       } while(this.eat(','));
       this.expect(')');
@@ -4323,10 +4337,10 @@ function resolveProgram(parsed, indexLocals) {
       if(labelName===null)formal=nextPositional++;
       else{
         hasNamed=true;formal=byName.get(labelName);
-        if(formal===undefined)fail('unknown named argument '+labelName+' for '+label);
+        if(formal===undefined)fail('unknown named argument '+labelName+' for '+label,arg.loc,'E_NAMED_UNKNOWN');
       }
       if(formal>=formals.length)fail('call arity mismatch for '+label);
-      if(seen.has(formal))fail('duplicate argument binding for '+formals[formal]);
+      if(seen.has(formal))fail('duplicate argument binding for '+formals[formal],arg.loc,'E_NAMED_DUPLICATE');
       seen.add(formal);paramOrder.push(formal);actuals.push({arg,payload});
     }
     // Pair keys and positional slots have now been resolved. Only append
@@ -4337,7 +4351,7 @@ function resolveProgram(parsed, indexLocals) {
       seen.add(formal);paramOrder.push(formal);hasNamed=true;
       actuals.push({arg:{expr},payload:null});
     }
-    if(seen.size!==formals.length)fail('missing argument for '+label);
+    if(seen.size!==formals.length)fail('missing argument for '+label,sourceArgs.at(-1)?.loc,'E_NAMED_MISSING');
     return {
       args:actuals.map(({arg,payload})=>payload??resolve(arg.expr,owner,depth+1,bindings)),
       paramOrder,hasNamed
@@ -5047,7 +5061,11 @@ function resolveProgram(parsed, indexLocals) {
           }
         }
         if(target===undefined) {
-          if(symbolKinds.has(key)) fail('call arity mismatch for '+key);
+          if(symbolKinds.has(key)){
+            const missing=expr.args.some(a=>a.name!==null)&&functions.some(fn=>
+              fn.module===mod&&fn.name===expr.name&&fn.params.length>expr.args.length);
+            fail('call arity mismatch for '+key,expr.args.at(-1)?.loc,missing?'E_NAMED_MISSING':null);
+          }
           fail('unresolved callable '+key);
         }
         if(typeof target!=='number')
