@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 test('flat swap loop receipt and emitted guest agree on exact trip count',async()=>{
  let cases=0;
  for(const n of [0,1,2,3,7,16])for(const [a,bValue] of [[7,9],[9,7],[0,42],[42,42]]){
-  const src='pub fnc main():int { let int i='+n+'; let int a='+a+'; let int b='+bValue+'; while i neq 0 do const old=a; set a=b; set b=old; set i=i-1; done return a; }';
+  const src='pub fnc main():int { let int i='+n+'; let int a='+a+'; let int b='+bValue+'; while i neq 0 do const old=a; set a <- b; set b <- old; set i <- i-1; done return a; }';
   const raw=indexCfgV1(src,'logical/loop'),doc=JSON.parse(raw),f=doc.functions[0];
   assert.equal(doc.source_sha256,createHash('sha256').update(src).digest('hex'));
   assert.equal(raw,indexCfgV1(src,'logical/loop'));

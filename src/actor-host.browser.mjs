@@ -1,7 +1,13 @@
 import {terminateFailedWorkerSpawn} from './worker-actor-spawn-cleanup.mjs';
 import {requireSupportedTenantWorkerIsolation, tenantIsolationOptionsOf} from './tenant-isolation-policy.mjs';
-import {createWorkerActorClient,rejectUnsupportedWorkerPlacement} from './worker-actor-client.mjs';
+import {createWorkerActorClient,createSupervisedWorkerActorClient,rejectUnsupportedWorkerPlacement} from './worker-actor-client.mjs';
 export function spawnBrowserActor(options) {
+  return spawn(options, createWorkerActorClient);
+}
+export function spawnSupervisedBrowserActor(options) {
+  return spawn(options, createSupervisedWorkerActorClient);
+}
+function spawn(options, connect) {
   // Reject unsupported physical-security requirements BEFORE constructing a Worker.
   requireSupportedTenantWorkerIsolation(tenantIsolationOptionsOf(options));
   rejectUnsupportedWorkerPlacement(options);
@@ -13,6 +19,6 @@ export function spawnBrowserActor(options) {
   if (!['https:', 'http:', 'blob:'].includes(url.protocol) || url.origin !== globalThis.location?.origin)
     throw new TypeError('browser actor module must be same-origin http(s) or blob URL');
   const worker = new WorkerCtor(new URL('./worker-actor.browser.mjs', import.meta.url), {type:'module'});
-  try {return createWorkerActorClient({worker,moduleUrl:url.href,exportName,mode,maxPending,maxPendingBytes});}
+  try {return connect({worker,moduleUrl:url.href,exportName,mode,maxPending,maxPendingBytes});}
   catch (error) {terminateFailedWorkerSpawn(worker);throw error;}
 }

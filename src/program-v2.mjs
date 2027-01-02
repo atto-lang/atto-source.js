@@ -170,7 +170,13 @@ export function tokenizeScheduledUnwindSource(source) { return tokenize(source,t
 export function tokenizeClosedMetadataProfileSource(source) { return tokenize(source,false,true); }
 // Raw source gaps survive decoding of literals without changing the public token shape.
 const spacedTokens = new WeakSet();
-function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, allowPipeStdout=false, allowPipeLocals=false, localConstSigil=false, captureOperands=false) {
+
+// Only the checked dense compiler consumes this additional token.
+export function tokenizeDenseSource(source) {
+  return tokenize(source,false,false,false,false,true,false,true);
+}
+
+function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, allowPipeStdout=false, allowPipeLocals=false, localConstSigil=false, captureOperands=false, dense=false) {
   validateSourceText(source);
   if (new TextEncoder().encode(source).length > MAX_BYTES) fail('oversized or invalid source');
   requireWellFormedCheckedI64Header(source,allowPipeStdout||allowPipeLocals);
@@ -405,12 +411,13 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
       // only local scalar plans may discharge a captureTake token.
       if (missingBangKeywordSeparator(word, source.slice(pos)))
         fail('E_BANG_KEYWORD_WHITESPACE: ASCII whitespace required after '+word+'!',start);
-      if(word==='mut' && source[pos]==='!' && source[pos+1]!=='=' &&
+      if(!dense && word==='mut' && source[pos]==='!' && source[pos+1]!=='=' &&
          !(source.startsWith('!eq',pos)&&!isIdentifierPart(identifierCharAt(source,pos+3)))) advance();
       if (['copy','take','move','borrow','share'].includes(word) && source[pos]==='!' &&
           source[pos+1]!=='=' &&
           !(source.slice(pos+1,pos+3)==='eq' && !isIdentifierPart(identifierCharAt(source,pos+3))))
         {
+          if(dense&&word==='borrow'){advance();emit('borrow','borrow!',start);continue;}
           if(captureOperands&&word==='take'){advance();emit('captureTake','take!',start);continue;}
           else if(scheduledFutureFormals&&word==='take'){advance();word='take!';}
           else if(word==='copy'){advance();word+='!';if(source[pos]==='!'){advance();word+='!';}}

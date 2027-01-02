@@ -8,7 +8,7 @@ const divide=(a,b)=>{if(b===0n)throw Object.assign(new RangeError('division by z
 const steps=n=>Array.from({length:n},(_,i)=>({bit:1n<<BigInt(i),delta:BigInt(i%2?-(i+1):i+1)}));
 function source(n){
  return 'pub fnc refine(int mask, int initial): int { let int q = initial;\n'+steps(n).map(({bit,delta})=>
-  'if (mask & '+bit+') != 0 then set q = q '+(delta<0n?'- '+(-delta):'+ '+delta)+'; fi').join('\n')+'\nreturn q; }';
+  'if (mask & '+bit+') != 0 then set q <- q '+(delta<0n?'- '+(-delta):'+ '+delta)+'; fi').join('\n')+'\nreturn q; }';
 }
 // Independent bounded interpreter for only the emitted scalar subset.
 // Unknown nodes are test failures, not inferred or silently accepted.
