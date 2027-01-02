@@ -15,6 +15,7 @@ import {compileClassMethodsV1,checkClassMethodsV1} from '../src/class-methods-v1
 import {compileFreestandingCore,checkFreestandingCore} from '../src/freestanding-core.mjs';
 import {compileLinkedFreestandingCore,checkLinkedFreestandingCore} from '../src/freestanding-core-link.mjs';
 import {compileCoreLinkedProgram,checkCoreLinkedProgram,coreLinkedModuleName} from '../src/core-static-link.mjs';
+import {bundledCoreUnit} from '../src/shared-core-units.mjs';
 
 // CLI writes must observe backpressure and surface pipe errors. Node may
 // invoke the write callback AND emit an 'error' event (notably EPIPE); handling
@@ -34,8 +35,6 @@ async function writeStdout(data) {
 }
 
 const MAX_SOURCE_BYTES=262144;
-const BUNDLED_CMP=fileURLToPath(new URL('../stdlib/core/cmp.atto',import.meta.url));
-const BUNDLED_CMP_SHA256='1b3e3fcc85d2abf34c0cf0402b617959e3367ef34bfa82baba76e2a9a70e11a5';
 async function readSource(path, {rejectBom = false} = {}) {
   // The pre-open check rejects symlinks on platforms lacking O_NOFOLLOW.
   // O_NOFOLLOW protects against final-component replacement on supporting hosts.
@@ -172,10 +171,11 @@ try {
     throw Error('usage: oreslang-jsc [--entry-metered-scalar|--live-select-v1|--counted-ready-v1|--select-arms-v1|--readonly-reference-v1|--program-v2|--atto-scalar-v1|--class-methods-v1|--freestanding-core|--linked-core --core=/absolute/core.ores [--core-sha256=HEX]|--core-linked] [--check] input.ores [--core-source=/absolute/core.ores] [--out=/absolute/output.mjs]');
   if ((checkOnly||factOnly) && extras.length) throw Error('check/facts modes do not accept --out');
   const source=await readSource(resolve(input), {rejectBom:factOnly});
-  if(coreLinked && coreLinkedModuleName(source)==='cmp'){
-    if(coreInput!==null)throw Error('atto.core/cmp uses compiler-owned source');
-    coreInput=BUNDLED_CMP;
-    coreSha256=BUNDLED_CMP_SHA256;
+  const bundled=coreLinked?bundledCoreUnit(coreLinkedModuleName(source)):null;
+  if(bundled){
+    if(coreInput!==null)throw Error('atto.core/'+bundled.name+' uses compiler-owned source');
+    coreInput=fileURLToPath(new URL('../stdlib/core/'+bundled.name+'.atto',import.meta.url));
+    coreSha256=bundled.sha256;
   }
   if(coreLinked && coreInput===null)
     throw Error('--core-linked requires exactly one --core-source=/absolute/core.ores for numeric core');

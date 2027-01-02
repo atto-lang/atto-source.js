@@ -1,0 +1,213 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile, writeFile, mkdtemp, rm} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
+import {compileCoreLinkedProgram} from '../src/core-static-link.mjs';
+import {bundledCoreUnit} from '../src/shared-core-units.mjs';
+
+const lock = JSON.parse(await readFile('vendor/atto-stdlib/lock.json', 'utf8'));
+const pin = 'bfb40d8f4447bff8c635a0e767f08365ca557e4e';
+const TOP = (1n << 63n) - 1n;
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const load = code => import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+
+const signatures = {
+  capacity_plan: {next_capacity: [3, 'int'], reservation_fits: [3, 'bool']},
+  arena_plan: {
+    arena_reservation_end: [3, 'int'], arena_rewind_target: [4, 'int'],
+    arena_tail_release_valid: [5, 'bool'], arena_can_close: [3, 'bool'],
+    arena_plan_next_generation: [2, 'int']
+  },
+  html_text_width_v1: {octet_width: [1, 'int'], checked_step: [3, 'int']},
+  u32_endian: {
+    u32_low8: [1, 'int'], u32_lane1: [1, 'int'], u32_lane2: [1, 'int'],
+    u32_lane3: [1, 'int'], u32_pack_le: [4, 'int'], u32_pack_be: [4, 'int']
+  }
+};
+
+function application(name, selector = `atto.core/${name}`) {
+  // Ordinary guest entrypoints exercise qualified calls through the actual
+  // source linker. Host checks below call the emitted guest entrypoints.
+  const declarations = Object.entries(signatures[name]).map(([fn, [arity, type]]) => {
+    const args = Array.from({length: arity}, (_, index) => 'a' + index);
+    return `pub fnc guest_${fn}(${args.map(arg => 'int ' + arg).join(', ')}): ${type} {` +
+      ` return ${name}.${fn}(${args.join(', ')}); }`;
+  });
+  return `import module ${name} from "${selector}";\n${declarations.join('\n')}\n`;
+}
+
+async function linkedGuest(name) {
+  const path = `stdlib/core/${name}.atto`;
+  const source = await readFile(path);
+  const vendored = await readFile(`vendor/atto-stdlib/upstream/${path}`);
+  const unit = lock.units.find(entry => entry.source === path);
+  assert.equal(lock.upstream.commit, pin);
+  assert.equal(lock.upstream.tree, 'db6e5c03489d60a934d08ea52f8d0df56562a6f2');
+  assert.equal(unit.output, path);
+  assert.equal(sha256(source), unit.source_sha256);
+  assert.equal(sha256(source), unit.output_sha256);
+  assert.equal(sha256(source), bundledCoreUnit(name).sha256);
+  assert.deepEqual(source, vendored);
+  const app = application(name);
+  const code = compileCoreLinkedProgram(app, source.toString('utf8'));
+  for (const selector of [`core.${name}`, `core/${name}`, `core/${name}.atto`, `atto.core/${name}.atto`]) {
+    assert.equal(compileCoreLinkedProgram(application(name, selector), source.toString('utf8')), code);
+  }
+  assert.doesNotMatch(code, /\b(?:import|require|process|fetch)\b/);
+  const directory = await mkdtemp(join(tmpdir(), 'atto-js-shared-core-'));
+  try {
+    const input = join(directory, 'guest.atto');
+    await writeFile(input, app);
+    const run = (...args) => spawnSync(process.execPath,
+      [resolve('bin/oreslang-jsc.mjs'), '--core-linked', ...args], {encoding: 'utf8'});
+    const compiled = run(input);
+    assert.equal(compiled.status, 0, compiled.stderr);
+    assert.equal(compiled.stdout, code);
+    const checked = run('--check', input);
+    assert.equal(checked.status, 0, checked.stderr);
+    assert.equal(checked.stdout, 'OK\n');
+    const override = run(input, '--core-source=' + resolve(path));
+    assert.equal(override.status, 1, override.stderr);
+    assert.match(override.stderr, /uses compiler-owned source/);
+    assert.equal(override.stdout, '');
+    return await load(compiled.stdout);
+  } finally {
+    await rm(directory, {recursive: true, force: true});
+  }
+}
+
+function sequence(from, to) {
+  return Array.from({length: to - from + 1}, (_, index) => BigInt(from + index));
+}
+
+// Independent arbitrary-precision oracle for the canonical inclusive limit.
+function expectedCapacity(existing, required, limit) {
+  if (existing < 0n || required < 0n || limit < existing || limit < required) return -1n;
+  if (required <= existing) return existing;
+  const target = existing === 0n ? 8n : 2n * existing;
+  if (target > limit) return existing === 0n ? limit : required;
+  return target > required ? target : required;
+}
+
+test('pinned capacity policy executes via qualified CLI imports', async () => {
+  const guest = await linkedGuest('capacity_plan');
+  const next = guest.guest_next_capacity;
+  const fits = guest.guest_reservation_fits;
+  let checks = 0;
+  for (const current of sequence(-1, 12)) {
+    for (const needed of sequence(-1, 20)) {
+      for (const limit of sequence(-1, 24)) {
+        assert.equal(next(current, needed, limit), expectedCapacity(current, needed, limit));
+        assert.equal(fits(current, needed, limit), current >= 0n && needed >= 0n && current + needed <= limit);
+        checks += 2;
+      }
+    }
+  }
+  const edges = [-1n, 0n, 1n, 7n, 8n, TOP / 2n, TOP / 2n + 1n, TOP - 1n, TOP];
+  for (const current of edges) for (const needed of edges) for (const limit of edges) {
+    assert.equal(next(current, needed, limit), expectedCapacity(current, needed, limit));
+    assert.equal(fits(current, needed, limit), current >= 0n && needed >= 0n && current + needed <= limit);
+    checks += 2;
+  }
+  assert.equal(checks, 17474);
+  console.log(`SHARED_CORE_GUEST_PASS capacity_plan checks=${checks}`);
+});
+
+test('pinned arena policy executes via qualified CLI imports', async () => {
+  const guest = await linkedGuest('arena_plan');
+  const reserve = guest.guest_arena_reservation_end;
+  const rewind = guest.guest_arena_rewind_target;
+  const release = guest.guest_arena_tail_release_valid;
+  const close = guest.guest_arena_can_close;
+  const generation = guest.guest_arena_plan_next_generation;
+  const edges = [...sequence(-1, 5), TOP - 1n, TOP];
+  let checks = 0;
+  for (const a of edges) for (const b of edges) for (const capacity of edges) {
+    assert.equal(reserve(a, b, capacity), a >= 0n && b >= 0n && a + b <= capacity ? a + b : -1n);
+    for (const loans of [-1n, 0n, 1n]) {
+      assert.equal(rewind(a, b, capacity, loans), a >= 0n && a <= b && b <= capacity && loans === 0n ? a : -1n);
+      checks++;
+    }
+    for (const cursor of edges) for (const loans of [-1n, 0n, 1n]) {
+      assert.equal(release(a, b, cursor, capacity, loans),
+        a >= 0n && b > 0n && a + b === cursor && cursor <= capacity && loans === 0n);
+      checks++;
+    }
+    assert.equal(close(a, b, capacity), a === 0n && b === 0n && capacity === 0n);
+    checks += 2;
+  }
+  for (const current of edges) for (const maximum of edges) {
+    assert.equal(generation(current, maximum), current >= 1n && current < maximum ? current + 1n : -1n);
+    checks++;
+  }
+  assert.equal(checks, 23409);
+  console.log(`SHARED_CORE_GUEST_PASS arena_plan checks=${checks}`);
+});
+
+test('pinned HTML text sizing executes via qualified CLI imports', async () => {
+  const guest = await linkedGuest('html_text_width_v1');
+  const width = guest.guest_octet_width;
+  const step = guest.guest_checked_step;
+  const entities = new Map([[0n, 3n], [38n, 5n], [60n, 4n], [62n, 4n], [34n, 6n], [39n, 5n]]);
+  const edges = [...sequence(-1, 7), TOP - 1n, TOP];
+  let checks = 0;
+  for (const octet of sequence(-2, 257)) {
+    const expected = octet < 0n || octet > 255n ? -1n : entities.get(octet) ?? 1n;
+    assert.equal(width(octet), expected);
+    checks++;
+    for (const used of edges) for (const capacity of edges) {
+      assert.equal(step(used, capacity, octet),
+        used >= 0n && expected > 0n && used + expected <= capacity ? used + expected : -1n);
+      checks++;
+    }
+  }
+  assert.equal(checks, 31720);
+  console.log(`SHARED_CORE_GUEST_PASS html_text_width_v1 checks=${checks}`);
+});
+
+test('pinned u32 byte lanes execute via qualified CLI imports', async () => {
+  const guest = await linkedGuest('u32_endian');
+  const lanes = ['low8', 'lane1', 'lane2', 'lane3'].map(name => guest['guest_u32_' + name]);
+  const little = guest.guest_u32_pack_le;
+  const big = guest.guest_u32_pack_be;
+  let value = 1n;
+  const vectors = [-TOP - 1n, -1n, 0n, 1n, 0x12345678n, 0x80000000n, 0xffffffffn, 0x100000000n, TOP];
+  for (let i = 0; i < 500; i++) {
+    value = (value * 1103515245n + 12345n) & 0xffffffffn;
+    vectors.push(value);
+  }
+  let checks = 0;
+  for (const number of vectors) {
+    const expected = Array.from({length: 4}, (_, index) => (number >> BigInt(index * 8)) & 255n);
+    const bytes = lanes.map(fn => fn(number));
+    assert.deepEqual(bytes, expected);
+    assert.equal(little(...bytes), number & 0xffffffffn);
+    assert.equal(big(...bytes.toReversed()), number & 0xffffffffn);
+    checks += 6;
+  }
+  for (const a of [-1n, 0n, 1n, 255n, 256n, TOP]) {
+    const bytes = [a, 128n, 257n, -1n];
+    const pack = values => values.reduce((result, byte) => result * 256n + (byte & 255n), 0n);
+    assert.equal(little(...bytes), pack(bytes.toReversed()));
+    assert.equal(big(...bytes), pack(bytes));
+    checks += 2;
+  }
+  assert.equal(checks, 3066);
+  console.log(`SHARED_CORE_GUEST_PASS u32_endian checks=${checks}`);
+});
+
+test('shared imports keep closed namespace and source admission', async () => {
+  const name = 'capacity_plan';
+  const source = await readFile(`stdlib/core/${name}.atto`, 'utf8');
+  for (const selector of ['atto.core/../capacity_plan', './atto.core/capacity_plan', 'atto.core/unknown', 'atto.alloc/capacity_plan', 'atto.core/capacity_plan.ores']) {
+    assert.throws(() => compileCoreLinkedProgram(application(name, selector), source), /error:/);
+  }
+  const app = application(name);
+  assert.throws(() => compileCoreLinkedProgram(app.replace('module capacity_plan', 'module alternate'), source), /error:/);
+  assert.throws(() => compileCoreLinkedProgram(app + '\nimport module cmp from "atto.core/cmp";', source), /error:/);
+  assert.throws(() => compileCoreLinkedProgram(app, source.replace('pub fnc next_capacity', 'fnc next_capacity')), /private module member/);
+  assert.throws(() => compileCoreLinkedProgram(app, 'define module bad as\n' + source + '\nend'), /error:/);
+});

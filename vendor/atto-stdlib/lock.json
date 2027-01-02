@@ -256,6 +256,30 @@
       "output": "stdlib/std/zorde.atto",
       "source_sha256": "dbb951b6db32f97867bed03f11025b746282028c55ddd02cba6361620ef363df",
       "output_sha256": "dbb951b6db32f97867bed03f11025b746282028c55ddd02cba6361620ef363df"
+    },
+    {
+      "source": "stdlib/core/arena_plan.atto",
+      "output": "stdlib/core/arena_plan.atto",
+      "source_sha256": "74cbe82db70897cf6cd3194fdf681d7a2ca3dbdfe3e56355c37930daeb4d9284",
+      "output_sha256": "74cbe82db70897cf6cd3194fdf681d7a2ca3dbdfe3e56355c37930daeb4d9284"
+    },
+    {
+      "source": "stdlib/core/capacity_plan.atto",
+      "output": "stdlib/core/capacity_plan.atto",
+      "source_sha256": "71f955ad9dac19614bbb65c10334c6076eb5a1bb169e6f25abe2bfcd35e9b33c",
+      "output_sha256": "71f955ad9dac19614bbb65c10334c6076eb5a1bb169e6f25abe2bfcd35e9b33c"
+    },
+    {
+      "source": "stdlib/core/html_text_width_v1.atto",
+      "output": "stdlib/core/html_text_width_v1.atto",
+      "source_sha256": "5269bef3fc9214df54da131d68ca681ec1f531f0aeb4c4d0eb56d4d1ee5d0459",
+      "output_sha256": "5269bef3fc9214df54da131d68ca681ec1f531f0aeb4c4d0eb56d4d1ee5d0459"
+    },
+    {
+      "source": "stdlib/core/u32_endian.atto",
+      "output": "stdlib/core/u32_endian.atto",
+      "source_sha256": "68c318400ae3d94689ae81d0fd6bf0e29f54990def2ddd859732a2fd9825090c",
+      "output_sha256": "68c318400ae3d94689ae81d0fd6bf0e29f54990def2ddd859732a2fd9825090c"
     }
   ]
 }
