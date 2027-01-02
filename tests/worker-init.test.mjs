@@ -134,3 +134,19 @@ for (const compile of [transpile_to_worker, transpile_actor_group]) {
     assert.throws(()=>compile(program.replace('config { step=2; }','inherit { step; }')));
   });
 }
+
+for (const compile of [transpile_to_worker, transpile_actor_group]) {
+  test(compile.name+' recovers the shared committed counter trace', async()=>{
+    const worker=await make(compile,source.replace('seed=n+2','seed=n'),1);
+    await worker.on_message();
+    const replies=[];
+    for (const value of [4n,9223372036854775807n,2n,3n,1n]) {
+      const buffer=new ArrayBuffer(8);
+      new DataView(buffer).setBigInt64(0,value,true);
+      const turn=worker.on_route({actor_id:1,wire_type:'i64',buffer});
+      if (value===9223372036854775807n) await assert.rejects(turn,/PANIC_1/);
+      else replies.push(Number((await turn).stdout));
+    }
+    assert.deepEqual(replies,[44,46,49,50]);
+  });
+}
