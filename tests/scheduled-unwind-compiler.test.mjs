@@ -100,7 +100,7 @@ test('real Node Worker executes compiler-emitted ESM with pending futures',async
 
 
 test('compiled defer and recover use static handlers and explicit capture values',async()=>{
-  const input='pub suspends fnc run(take! Future<int> clean, take! Future<int> fallback, take! Future<int> body): int { defer await clean; recover |err, cursor| -> { return await fallback; }; return await body; }';
+  const input='pub suspends fnc run(rebind Future<int> clean, rebind Future<int> fallback, rebind Future<int> body): int { defer await clean; recover |err, cursor| -> { return await fallback; }; return await body; }';
   const esm=compileScheduledUnwindV1(input);
   assert.doesNotMatch(esm,/=>|\bfunction\s*\(/);
   assert.match(esm,/register_scheduled_defer_slot\(_rt\.deferFuture,_f\[0\]\)/);
@@ -151,7 +151,7 @@ test('bounded emitted-handler refinement across capture-slot permutations',async
   let cases=0;
   for(const order of permutations(['d0','d1','fallback','body'])){
     for(const lexical of [['d0','d1'],['d1','d0']]){
-      const text='pub suspends fnc run('+order.map(n=>'take! Future<int> '+n).join(', ')+'): int { '+
+      const text='pub suspends fnc run('+order.map(n=>'rebind Future<int> '+n).join(', ')+'): int { '+
         lexical.map(n=>'defer await '+n+';').join(' ')+' recover |err, cursor| -> { return await fallback; }; return await body; }';
       const emitted=compileScheduledUnwindV1(text);
       assert.doesNotMatch(emitted,/=>/);
@@ -189,8 +189,8 @@ test('bounded emitted-handler refinement across capture-slot permutations',async
   console.log('STATIC_CLEANUP_REFINEMENT cases='+cases);
 });
 
-const handlerSource=`pub suspends fnc run(take! Future<int> seed, take! Future<int> factor,
-  take! Future<int> operand, take! Future<int> cleanup): int {
+const handlerSource=`pub suspends fnc run(rebind Future<int> seed, rebind Future<int> factor,
+  rebind Future<int> operand, rebind Future<int> cleanup): int {
   defer await cleanup;
   const offset = await seed;
   const scale = await factor;
@@ -294,7 +294,7 @@ test('callback overflow can recover after its owned slot has been cleared',async
 test('one through four distinct captures preserve arithmetic order and per-frame values',async()=>{
   for(let n=1;n<=4;n++){
     const keys=Array.from({length:n},(_,i)=>'c'+i);
-    const signature=[...keys,'operand'].map(k=>'take! Future<int> f_'+k).join(',');
+    const signature=[...keys,'operand'].map(k=>'rebind Future<int> f_'+k).join(',');
     const loads=keys.map(k=>'const '+k+' = await f_'+k+';').join('');
     const expr=keys.slice().reverse().map((key,i)=>(i%2?' + ':' - ')+key).join('');
     const guest=await compile('pub suspends fnc run('+signature+'):int{'+loads+

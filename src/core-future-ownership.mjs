@@ -28,8 +28,11 @@ function formal(tokens,start,end,fail){
     if(endType>=end||tokens[endType+1]?.kind!=='id')
       fail('E_SYNTAX','Future receipt requires a named formal',tokens[i]);
     const name=value(tokens,endType+1);
-    const owned=Array.from({length:i-start},(_,k)=>start+k)
-      .some(k=>value(tokens,k)==='take'&&value(tokens,k+1)==='!');
+    for(let k=start;k<i;k++){
+      if(['take','borrow','copy','share'].includes(value(tokens,k))&&value(tokens,k+1)==='!')
+        fail('E_SIGNATURE','ownership operators belong at calls',tokens[k]);
+    }
+    const owned=i===start+1&&value(tokens,start)==='rebind';
     receipt={name,owned,token:tokens[i]};
   }
   return receipt;
@@ -50,7 +53,7 @@ function body(tokens,start,end,receipts,fail){
         moved=true;i+=3;continue;
       }
       if(value(tokens,i)==='await'&&isName(i+1)){
-        if(!receipt.owned)fail('E_OWNERSHIP','await requires take! Future formal',tokens[i]);
+        if(!receipt.owned)fail('E_OWNERSHIP','await requires rebind Future formal',tokens[i]);
         if(moved)fail('E_MOVED','Future receipt already awaited/moved',tokens[i]);
         if(loan)fail('E_BORROW','Future loan across consuming await',tokens[i]);
         moved=true;i+=2;continue;

@@ -87,10 +87,11 @@ test('real Node Worker executes source-compiled recovery with three pending Futu
 
 test('borrowed Future formals and malformed ownership markers reject before ESM',()=>{
   for(const s of [
-    source.replaceAll('take! ',''),
-    source.replace('take! Future','take!Future'),
-    source.replace('take! Future','borrow! Future'),
-    source.replace('take! Future','move! Future'),
+    source.replaceAll('rebind ',''),
+    source.replace('rebind Future','take! Future'),
+    source.replace('rebind Future','take!Future'),
+    source.replace('rebind Future','borrow! Future'),
+    source.replace('rebind Future','move! Future'),
     source.replace('return await input','return await take! input')
   ])assert.throws(()=>compileScheduledUnwindV1(s));
 });
