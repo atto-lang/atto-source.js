@@ -389,10 +389,10 @@ export function lowerVerifiedQuantitySource(tokens,report,strict=false){
   }
   function readUpdate(facts,mutable){
     const explicit=updateTarget(at)!==null;
-    let wrapped=false,op=null,inc=false;
+    let wrapped=false,bang=false,op=null,inc=false;
     if(explicit){
       expect('set');
-      if(take('!'))wrapped=take('(');
+      if(take('!')){bang=true;wrapped=take('(');}
       if(updatePair('+','+')){op='+';inc=true;}
       else if(updatePair('-','-')){op='-';inc=true;}
     }
@@ -405,7 +405,10 @@ export function lowerVerifiedQuantitySource(tokens,report,strict=false){
       else if(updatePair('-','='))op='-';
       else if(updatePair('*','='))op='*';
     }
-    if(!op&&!(explicit&&take('<-')))expect('=');
+    if(!op&&!(explicit&&take('<-'))){
+      if(!bang&&peek().value==='=')fail('E_ASSIGN_NEEDS_ARROW','write `set '+key+' <- value` to give a variable a new value');
+      expect('=');
+    }
     let value=inc?make(scalar(),int(1n),1n):expr(0,0);
     if(op)value=checkedBinary(prior,value,op);
     if(wrapped)expect(')');

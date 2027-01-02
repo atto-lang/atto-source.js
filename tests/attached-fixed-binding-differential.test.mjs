@@ -7,7 +7,7 @@ function matrix(decl){
   for(const binding of ["val","val mut","let","let mut"])
   for(const initializer of ["Cell(40)","make Cell {value:40}","copy! seed","seed"])
   for(const op of ["read","mutate","rebind","mutate_seed"]){
-    const action={read:"",mutate:"p.add(2);",rebind:"p=Cell(42);",mutate_seed:"seed.add(1);"}[op];
+    const action={read:"",mutate:"p.add(2);",rebind:"set p <- Cell(42);",mutate_seed:"seed.add(1);"}[op];
     const source=decl+"pub fnc main():int { val mut seed=Cell(40); "+binding+" p="+initializer+"; "+action+" return p.read()*100+seed.read(); }";
     const writable=binding.endsWith(" mut");
     const error=op==="rebind"&&!binding.startsWith("let")?"immutable or unknown binding":op==="mutate"&&!writable?"immutable receiver":null;
