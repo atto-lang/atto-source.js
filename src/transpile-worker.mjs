@@ -345,7 +345,7 @@ function compile_worker(source, extract, onWarning) {
   let parsing_helper=false;
   // The restricted worker subset has only typed primitive lexical slots.
   // The emitted identifiers are compiler-generated; user spellings never enter JS.
-  let inline_count=0, next_slot=0;
+  let inline_count=0, next_slot=0, write_count=0;
   const scopes=[new Map()];
   const result_type=node=>node.type;
   const lookup=name=>{
@@ -361,9 +361,17 @@ function compile_worker(source, extract, onWarning) {
   };
   const fail_type=()=>{throw new TranspileError('E_TASK_RETURN_TYPE');};
   const typed=(node,type)=>{if(result_type(node)!==type)fail_type();return node;};
+  // Chapter 27: a value conditional is pure in its condition and in both arms,
+  // taken or not, even for a variable that is local to an arm.
+  const choose=(writes_before,condition,yes,no)=>{
+    if(yes.type==='void'||yes.type!==no.type)fail_type();
+    if(write_count!==writes_before)throw new TranspileError('E_IF_EFFECT');
+    return {kind:'choose',condition,yes,no,type:yes.type};
+  };
   const precedence={'||':0,'OR':0,'&&':2,'AND':2,'XOR':1,'|':3,'^^':4,'&':5,'==':6,'!=':6,'eq':6,'<<<':7,'>>>':7,'ashr':7,'+':8,'-':8,'*':9};
   const parse_expression=(min_prec=0,depth=0,discard_inline=false)=>{
     if(depth>=MAX_DEPTH)throw new TranspileError('E_NESTING_LIMIT');
+    const writes_before=write_count;
     let left;
     if(peek()==='('){i++;left=parse_expression(0,depth+1);expect(')');}
     else if(peek()==='sync'){
@@ -399,8 +407,7 @@ function compile_worker(source, extract, onWarning) {
     else if(peek()==='if'){
       i++;const condition=typed(parse_expression(0,depth+1),'bool');expect('then');
       const yes=parse_expression(0,depth+1);expect('else');const no=parse_expression(0,depth+1);expect('fi');
-      if(yes.type==='void'||yes.type!==no.type)fail_type();
-      left={kind:'choose',condition,yes,no,type:yes.type};
+      left=choose(writes_before,condition,yes,no);
     }
     else if(peek()==='-'){
       i++;
@@ -457,8 +464,7 @@ function compile_worker(source, extract, onWarning) {
     if(min_prec===0&&peek()==='?'){
       i++;const condition=typed(left,'bool');const yes=parse_expression(0,depth+1);
       expect(':');const no=parse_expression(0,depth+1);
-      if(yes.type==='void'||yes.type!==no.type)fail_type();
-      left={kind:'choose',condition,yes,no,type:yes.type};
+      left=choose(writes_before,condition,yes,no);
     }
     return left;
   };
@@ -507,6 +513,7 @@ function compile_worker(source, extract, onWarning) {
         if(!compound&&rhs.kind==='local'&&rhs.slot===slot.id)
           throw new TranspileError('E_SELF_MOVE');
         const value=compound?{op:'^^',left:{kind:'local',slot:slot.id,type:'int'},right:rhs,type:'int'}:rhs;
+        write_count++;
         out.push({kind:'set',slot:slot.id,value});
       }else if(peek()==='do'){
         i++;if(peek()!=='sync')throw new TranspileError('E_TASK_UNSUPPORTED');
