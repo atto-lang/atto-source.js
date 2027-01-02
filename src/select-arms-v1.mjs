@@ -473,7 +473,7 @@ class Compiler {
     return !c.text.includes(' ') || c.text[0] === 'h' ? c : this.helper(`  return ${c.text};\n`, c.vars);
   }
   branch(l, op, r, yes, no) {
-    return this.helper(`  if ${l.text} ${op} ${r.text} then return ${yes.text}; fi\n  return ${no.text};\n`,
+    return this.helper(`  if ${l.text} ${op} ${r.text} do return ${yes.text}; fi\n  return ${no.text};\n`,
       union(l.vars, r.vars, yes.vars, no.vars));
   }
   choose(e, taken, yes, no) {
