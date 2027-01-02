@@ -13,7 +13,7 @@ const COMPILER_BLOBS = Object.freeze({
   'bang-keyword-separator': '211d4130fabe98b05856852de2e16ed7f20257e6',
   'closed-named-stage': 'c81a000c0f38c051a56a1943c7a85f8819e3cbc8',
   'compiler-owned-testing-scalar': '851c70ab1a136a4669363380c27561a5032541d4',
-  'contextual-scalar-v1': '337c6fd3ed578f9102df584c54c51af3b24859be',
+  'contextual-scalar-v1': 'bc7aa34777786a2e9b7c56357aec12a0f410ceb2',
   'core-boolean-intrinsics': 'b5e07b0ef31049f0e5eb7bef4f9b24096a66f8d6',
   'execution-domain-admission': 'f3f3aafa86d152571cae870e98353b0d6cd474bf',
   'fnc-names': '9210b107616632a2abcc0c2925f3d0cf7845048f',

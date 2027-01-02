@@ -13,7 +13,7 @@ test('inline task executes ordered writes and LIFO cleanup on success and error'
  assert.throws(()=>guest.main(()=>{throw new Error('host');},false),/stdout capability failed/);
 });
 test('inline task denies immutable capture, wrong type, missing return and forged slot',()=>{
- for(const bad of [input.replace('let int count','val int count'),input.replace('count=count+2','count=true'),input.replace('return n;',''),input.replace('task<int>','task<bool>')])assert.throws(()=>compileProgramV2(bad,opt),/error:/);
+ for(const bad of [input.replace('let int count','val int count'),input.replace('count <- count+2','count <- true'),input.replace('return n;',''),input.replace('task<int>','task<bool>')])assert.throws(()=>compileProgramV2(bad,opt),/error:/);
  assert.throws(()=>compileProgramV2(input),/E_SYNC_TASK_PROFILE/);
  const ir=compileToProgramIRV2(input,opt);
  const root=ir.functions[0].body;

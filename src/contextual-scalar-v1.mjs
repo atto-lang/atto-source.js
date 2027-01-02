@@ -149,7 +149,7 @@ export function lowerContextualScalar(tokens,fail,reserved,protectedName,maxToke
       }
       const rhs=expression(i+3,e),s=PREFIX+'local_'+slot++;
       local(s,'int',rhs,t);locals.set(name,s);if(v(i)==='let')writable.add(name);
-    }else if(v(i)==='set'&&id(tokens[i+1])&&v(i+2)==='='&&writable.has(v(i+1))){
+    }else if(v(i)==='set'&&id(tokens[i+1])&&(v(i+2)==='='||v(i+2)==='<-')&&writable.has(v(i+1))){
       const rhs=expression(i+3,e),s=PREFIX+'local_'+slot++;local(s,'int',rhs,t);locals.set(v(i+1),s);
     }else if(id(t)&&v(i+1)==='='&&writable.has(t.value)){
       const rhs=expression(i+2,e),s=PREFIX+'local_'+slot++;local(s,'int',rhs,t);locals.set(t.value,s);

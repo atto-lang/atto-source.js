@@ -30,7 +30,7 @@ test('canonical DSP source exact fixture and arithmetic differential',async()=>{
  console.log('DSP_CANONICAL_COMPILED cases='+cases);
 });
 test('legacy bare-assignment moving-average fixture executes with checked conditional joins',async()=>{
- const source=await pinned('legacy_moving_average.atto','37e9eee288527be38f750eae26ee46d1224131bd');
+ const source=await pinned('legacy_moving_average.atto','db4f9b451b28dfe5bfb3383febd05d37999dc0db');
  const m=await guest(source);
  assert.equal(m.vrtl_dsp_fixture(),42n);
 });
@@ -39,7 +39,7 @@ test('canonical scalar set executes branch joins on both paths',async()=>{
  assert.equal(m.choose(1n),42n);assert.equal(m.choose(0n),40n);
 });
 test('bare scalar assignment and const rebinding must reject',()=>{
- for(const source of ['pub fnc f(): int { let int x = 1; set x <- 2; return x; }','pub fnc f(): int { const int x = 1; set x <- 2; return x; }']){
+ for(const source of ['pub fnc f(): int { let int x = 1; x = 2; return x; }','pub fnc f(): int { const int x = 1; set x <- 2; return x; }']){
   assert.throws(()=>compileProgramV2(source));
  }
 });
