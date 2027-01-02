@@ -280,10 +280,13 @@ class Compiler {
     if (this.token.line !== this.tokens[this.at - 1].line) this.fail('SYNTAX', 'do after else belongs on the same line');
     this.at++;
   }
+  // The last `;` of a body, which is optional before `else`, `fi` or `}`.
+  lastSemicolon() { if (!['else', 'fi', '}'].some(w => this.is(w))) this.need(';'); }
+  endIf() { this.need('fi'); this.eat(';'); }
   block() {
     this.enter();
     let e;
-    if (this.eat('return') || this.eat('^')) { e = this.expr(); this.need(';'); }
+    if (this.eat('return') || this.eat('^')) { e = this.expr(); this.lastSemicolon(); }
     else if (this.is('if') || this.prefixed()) {
       const prefixed = this.eat('do');
       this.at++;
@@ -293,12 +296,12 @@ class Compiler {
       this.restore(saved);
       const hasElse = this.eat('else');
       if (hasElse) this.elseDo(marked);
-      else this.need('fi');
+      else this.endIf();
       saved = this.assume(c, false);
       const from = this.at, b = this.block();
       this.restore(saved);
       this.expectType(from, typeOf(b), typeOf(a));
-      if (hasElse) this.need('fi');
+      if (hasElse) this.endIf();
       e = {op: 'if', c, a, b};
     } else this.fail('SYNTAX', 'arm block must end every path with ^ value or return value');
     this.depth--;
@@ -761,11 +764,12 @@ class Compiler {
     return exit !== 'break';
   }
   // `break;` or `continue;`. Returns the word when this pass takes it.
-  exit(taken) {
+  exit(taken, inIf = false) {
     const word = this.token.text;
     if (!this.loops.length) this.fail('SYNTAX', `${word} outside a loop`);
     this.at++;
-    this.need(';');
+    if (inIf) this.lastSemicolon();
+    else this.need(';');
     this.settled(this.loops.at(-1).from);
     return taken && !this.dry ? word : '';
   }
@@ -782,7 +786,7 @@ class Compiler {
       const from = this.at, c = this.condition(), close = this.eat('{') ? '}' : 'fi';
       if (close === 'fi') this.opener(prefixed);
       if (!leaves()) this.fail('UNSUPPORTED', 'a statement if can only break or continue in this profile');
-      const exit = this.exit(this.decide(from, c) !== 0n);
+      const exit = this.exit(this.decide(from, c) !== 0n, true);
       this.need(close);
       this.eat(';');
       return exit;
