@@ -21,3 +21,17 @@ test('one signed runtime argument, independent invocations',async()=>{
   for(const bad of [-1n,2n,4294967296n])assert.throws(()=>probe(bad),RangeError);
   for(const bad of ['return','x','_'])assert.throws(()=>compileBoundedFP64(src.replace('int i','int '+bad)),/E_RESERVED/);
 });
+
+test('statement guards preserve branches and match their own delimiters',async()=>{
+  for(const stmt of ['if v[0] eq 0.5 do return 7; fi',
+                     'do if v[0] eq 0.5 then return 7; fi',
+                     'if v[0] eq 0.5 { return 7; }']){
+    for(const [guard,want] of [[stmt,7n],[stmt.replace('eq','neq'),42n]]){
+      const code=compileBoundedFP64(fixture(guard));
+      assert.equal((await import('data:text/javascript,'+encodeURIComponent(code))).main(),want);
+    }
+  }
+  for(const bad of ['do if v[0] eq 0.5 do return 7; fi','if v[0] eq 0.5 { return 7; fi',
+                    'if v[0] eq 0.5 { return 7; } fi','do v[0] = 1.0;'])
+    assert.throws(()=>compileBoundedFP64(fixture(bad)),SyntaxError);
+});
