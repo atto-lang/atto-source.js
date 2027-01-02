@@ -9,10 +9,10 @@ async function execute(body){
 }
 test('checked unwrap inside inline task preserves earlier writes and suppresses later writes',async()=>{
   for(const body of [
-    'let int n=0;val Option<int> missing=Option.none();val Result<int,Error> r=trap! sync task<int>{n=2;val int value=missing.unwrap();n=100;return value;};guard r.is_err(),n eq 2{return 1;}return n+40;',
-    'let int n=0;val Option<int> present=Option.some(40);val int r=sync task<int>{n=2;return present.unwrap();};return n+r;',
-    'let int n=42;val Option<int> missing=Option.none();val Result<int,Error> r=trap! sync task<int>{n=missing.unwrap();return 1;};guard r.is_err(){return 1;}return n;',
-    'let int n=0;val Result<int,int> failure=Result.err(7);val Result<int,Error> r=trap! sync task<int>{n=42;return failure.unwrap();};guard r.is_err(){return 1;}return n;',
+    'let int n=0;val Option<int> missing=Option.none();val Result<int,Error> r=trap! sync task<int>{set n <- 2;val int value=missing.unwrap();set n <- 100;return value;};guard r.is_err(),n eq 2{return 1;}return n+40;',
+    'let int n=0;val Option<int> present=Option.some(40);val int r=sync task<int>{set n <- 2;return present.unwrap();};return n+r;',
+    'let int n=42;val Option<int> missing=Option.none();val Result<int,Error> r=trap! sync task<int>{set n <- missing.unwrap();return 1;};guard r.is_err(){return 1;}return n;',
+    'let int n=0;val Result<int,int> failure=Result.err(7);val Result<int,Error> r=trap! sync task<int>{set n <- 42;return failure.unwrap();};guard r.is_err(){return 1;}return n;',
     'val Result<int,int> present=Result.ok(42);return sync task<int>{return present.unwrap();};'
   ]) assert.equal(await execute(body),42n,body);
 });

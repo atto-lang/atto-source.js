@@ -84,11 +84,38 @@ function blob(source) {
   const bytes=Buffer.from(source,'utf8');
   return createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
 }
-for (const fixture of cases) {
-  test('exact v6 remaining guest '+fixture.path, async () => {
+// Keep the old bytes and require rejection of retired bare assignments.
+// The replacement guests have independent identities and the same effects.
+const current=[
+  {
+    "path": "arrow/inline-task-failure.atto",
+    "git_blob_sha1": "f84983ca2da8f2c980cb9ebcac3440013e1da862",
+    "expected": {
+      "result": 42,
+      "stdout": "D"
+    },
+    "source": "pub fnc main(): int {\n  let int count = 0;\n  val Option<int> missing = None;\n  val Result<int, Error> failure = trap! sync task<int> {\n    set count <- count + 2;\n    defer stdio.stdout.write(\"D\");\n    val int value = missing.unwrap();\n    set count <- count + 100;\n    return value;\n  };\n  guard failure.is_err(), count eq 2 { return 1; }\n  return count + 40;\n}\n"
+  },
+  {
+    "path": "arrow/canonical-stdout-v1/mixed-trapped-task.atto",
+    "git_blob_sha1": "25d410fc716e5d5ad7022a26544dcd4045c4d884",
+    "expected": {
+      "result": 42,
+      "stdout": "ED"
+    },
+    "source": "pub fnc main(): int {\n  let int count = 0;\n  val Option<int> missing = None;\n  val Result<int, Error> failure = trap! sync task<int> {\n    set count <- count + 2;\n    defer stdio.out.write(\"D\");\n    defer process.stdout.write(\"E\");\n    val int value = missing.unwrap();\n    set count <- count + 100;\n    return value;\n  };\n  guard failure.is_err(), count eq 2 { return 1; }\n  return count + 40;\n}\n"
+  }
+];
+for (const fixture of [...cases,...current]) {
+  const retired=current.some(c=>c.path==='arrow/'+fixture.path);
+  test((retired?'reject retired local update ':'execute exact guest ')+fixture.path, async () => {
     assert.equal(blob(fixture.source),fixture.git_blob_sha1);
     const hosted=fixture.expected.stdout!==undefined;
     const options=hosted?{stdout:true}:undefined;
+    if(retired){
+      assert.throws(()=>compileProgramV2(fixture.source,options),/E_SYNC_TASK_PROFILE/);
+      return;
+    }
     const ir=compileToProgramIRV2(fixture.source,options);
     const direct=compileProgramV2(fixture.source,options);
     const replay=compileProgramIRV2(JSON.parse(JSON.stringify(ir)),options);

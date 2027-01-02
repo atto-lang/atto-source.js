@@ -52,7 +52,7 @@ test('literal denotations fail closed before integer erasure at unproved boundar
     ['val Dice a = true; return 42;', /not a proven subset/],
     ['val int x = 8; val Dice a = x; return 42;', /not a proven subset/],
     ['val Dice a = 4 + 4; return 42;', /not a proven subset/],
-    ['val Dice a = 5; a = 8; return a;', /E_STRING_REBIND/],
+    ['val Dice a = 5; set a <- 8; return a;', /E_STRING_REBIND/],
     ['val a : Dice = 5; return a;', /literal denotation requires/],
     ['let Dice a = 8; return a;', /not a proven subset/],
   ]) assert.throws(()=>compileProgramV2('denote type Dice = 5 | 6 | 7; pub fnc main(): int { '+body+' }'),diagnostic,body);
@@ -117,23 +117,23 @@ test('bounded arithmetic membership and root sequential mutable union bindings',
   const prefix='denote type Wide = 5 | 6 | 7; denote type Narrow = 5 | 6; ';
   const run=body=>load(prefix+'pub fnc main(): int { '+body+' }');
   assert.equal((await run('const Wide x = 2 + 3; return x + 37;')).main(),42n);
-  assert.equal((await run('let Wide x = 5; x = 6; x = 7; return x + 35;')).main(),42n);
-  assert.equal((await run('let Wide x = 5; val Narrow y = 6; x = y; return x + 36;')).main(),42n);
+  assert.equal((await run('let Wide x = 5; set x <- 6; set x <- 7; return x + 35;')).main(),42n);
+  assert.equal((await run('let Wide x = 5; val Narrow y = 6; set x <- y; return x + 36;')).main(),42n);
   assert.equal((await run('val Wide x = 3 * 2; return x + 36;')).main(),42n);
-  assert.equal((await run('let Wide x = 5; x = 2 * 3; return x + 36;')).main(),42n);
+  assert.equal((await run('let Wide x = 5; set x <- 2 * 3; return x + 36;')).main(),42n);
   assert.equal((await load(prefix+'fnc id(Narrow n): Narrow { return n; } pub fnc main(): int { return id(4 + 1) + 37; }')).main(),42n);
 });
 test('literal mutable assignments reject invalid values without widening or overflow',()=>{
   const prefix='denote type Wide = 5 | 6 | 7; denote type Narrow = 5 | 6; ';
   for(const [body,reason] of [
-    ['let Wide x = 5; x = 8; return 42;',/not a proven subset/],
-    ['let Narrow x = 5; val Wide y = 7; x = y; return 42;',/not a proven subset/],
-    ['let Wide x = 5; x = true; return 42;',/not a proven subset/],
-    ['let Wide x = 5; x = 9223372036854775807 + 1; return 42;',/not a proven subset/],
-    ['let Wide x = 5; x = 5 / 1; return 42;',/not a proven subset/],
-    ['let Wide x = 5; x = x + 1; return 42;',/not a proven subset/],
-    ['val Wide x = 5; x = 6; return 42;',/E_STRING_REBIND/],
-    ['let Wide x = 5; if true then x = 6; fi return x;',/E_DENOTE_BOUNDARY_UNSUPPORTED/],
+    ['let Wide x = 5; set x <- 8; return 42;',/not a proven subset/],
+    ['let Narrow x = 5; val Wide y = 7; set x <- y; return 42;',/not a proven subset/],
+    ['let Wide x = 5; set x <- true; return 42;',/not a proven subset/],
+    ['let Wide x = 5; set x <- 9223372036854775807 + 1; return 42;',/not a proven subset/],
+    ['let Wide x = 5; set x <- 5 / 1; return 42;',/not a proven subset/],
+    ['let Wide x = 5; set x <- x + 1; return 42;',/not a proven subset/],
+    ['val Wide x = 5; set x <- 6; return 42;',/E_STRING_REBIND/],
+    ['let Wide x = 5; if true then set x <- 6; fi return x;',/E_DENOTE_BOUNDARY_UNSUPPORTED/],
     ['let Wide x = 5; let Wide x = 6; return x;',/LOCAL_DUPLICATE_OR_SHADOW/],
   ]) assert.throws(()=>compileProgramV2(prefix+'pub fnc main(): int { '+body+' }'),reason,body);
 });
@@ -192,7 +192,7 @@ test('bounded ordinary const strings retain keyword text and immutable typed slo
   assert.deepEqual(compileToProgramIRV2(prefix+body),compileToProgramIRV2(body.replace('const String','val string').replace('const bool','val bool')));
   const exact='// denote type Ignored = bool;\npub fnc main(): int { const String s = "denote type Ignored = bool;"; return 42; }\n';
   assert.equal((await load(exact)).main(),42n);
-  for(const binding of ['const String s = 42;','const bool s = 42;','const String s = "a"; s = "b";','const String s = "a"; return s;']){
+  for(const binding of ['const String s = 42;','const bool s = 42;','const String s = "a"; set s <- "b";','const String s = "a"; return s;']){
     assert.throws(()=>compileProgramV2('pub fnc main(): int { '+binding+' return 42; }'));
   }
   assert.equal((await load('denote type Dice = 5 | 6; pub fnc main(): int { const String s = "hello"; val Dice x = 5; return x + 37; }')).main(),42n);

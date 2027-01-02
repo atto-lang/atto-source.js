@@ -7,7 +7,7 @@ const cell=`define class Cell as
   let int data = 49;
   read():int{return self.data;}
   pub answer():int{
-    for(let int read=0; read<2; read=read+1){self.read();}
+    for(let int read=0; read<2; set read <- read+1){self.read();}
     return read()+2;
   }
 end`;
