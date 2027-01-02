@@ -63,7 +63,7 @@ class Parser {
     this.need('pub');this.need('suspends');this.need('fnc');this.need('run');this.need('(');
     do {
       if(this.params.size>=8)this.fail('parameter quota exceeded');
-      this.need('take!');this.need('Future');this.need('<');this.need('int');this.need('>');const n=this.name();
+      this.need('rebind');this.need('Future');this.need('<');this.need('int');this.need('>');const n=this.name();
       if(this.params.has(n))this.fail('duplicate parameter');this.params.set(n,this.params.size);
     }while(this.eat(','));
     this.need(')');this.need(':');this.need('int');this.need('{');

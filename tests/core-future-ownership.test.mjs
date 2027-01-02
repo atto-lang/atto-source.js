@@ -25,7 +25,7 @@ test('positive owned ActorFuture is blocked until typed affine IR exists',()=>{
   assert.throws(()=>compileToIR(src),/error: E_UNSUPPORTED_TYPE:/);
 });
 test('nested Result future does not silently flatten ownership or emit scalar JS',()=>{
-  const src='use namespace std.actor; pub susp fnc f(take! ActorFuture<Result<int,String>> reply) -> Result<int,String> { return await reply; }';
+  const src='use namespace std.actor; pub susp fnc f(rebind ActorFuture<Result<int,String>> reply) -> Result<int,String> { return await reply; }';
   assert.throws(()=>compileToIR(src),/error: E_UNSUPPORTED_TYPE:/);
 });
 test('guest cannot define a sealed Future family nominal type',()=>{
@@ -56,7 +56,7 @@ test('Worker retains fail-closed owned/nested Future and lexical boundary',()=>{
  const owned=fixture('future-owned.accept.atto');
  const denied=[
   [owned,'E_UNSUPPORTED_TYPE'],
-  ['pub susp fnc f(take! ActorFuture<Result<int,String>> r) -> Result<int,String> { return await r; }','E_UNSUPPORTED_TYPE'],
+  ['pub susp fnc f(rebind ActorFuture<Result<int,String>> r) -> Result<int,String> { return await r; }','E_UNSUPPORTED_TYPE'],
   ['pub susp fnc f(take!ActorFuture<int> r) -> int { return await r; }','E_BANG_KEYWORD_WHITESPACE'],
   ['pub fnc main(): int { val x = take! y; return 42; }','E_UNSUPPORTED_TOKEN'],
   ['pub fnc main(): int { do sync task<Future<int>> { return 42; }; return 0; }','E_TASK_RETURN_TYPE'],
@@ -64,7 +64,7 @@ test('Worker retains fail-closed owned/nested Future and lexical boundary',()=>{
  for(const [source,code] of denied)assert.throws(()=>transpile_to_worker(source),e=>e instanceof TranspileError&&e.code===code,code);
 });
 test('Worker Future preflight ignores comments and preserves actual emitted scalar guest',async()=>{
- const source='pub fnc main(): int { /* take! ActorFuture<int> fake; */ return 42; }';
+ const source='pub fnc main(): int { /* rebind ActorFuture<int> fake; */ return 42; }';
  const {module_source}=transpile_to_worker(source);
  const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(module_source));
  assert.equal((await (await mod.create_tenant({tenant:'future-probe',generation:1})).on_message()).value,'42');

@@ -4,7 +4,7 @@ import {compileScheduledUnwindV1} from '../src/scheduled-unwind-compiler.mjs';
 import * as runtime from '../src/scheduled-unwind-runtime.mjs';
 import {createWorkerControlLoop} from '../src/worker-control-loop.mjs';
 import {SelectableI64Future} from '../src/selectable-i64-future.mjs';
-const source='pub suspends fnc run(take! Future<int> d0, take! Future<int> d1, take! Future<int> fallback, take! Future<int> body): int { defer await d0; defer await d1; recover |err, cursor| -> { return await fallback; }; return await body; }';
+const source='pub suspends fnc run(rebind Future<int> d0, rebind Future<int> d1, rebind Future<int> fallback, rebind Future<int> body): int { defer await d0; defer await d1; recover |err, cursor| -> { return await fallback; }; return await body; }';
 function* perm(a){if(!a.length){yield [];return;}for(let i=0;i<a.length;i++)for(const p of perm(a.filter((_,j)=>i!==j)))yield [a[i],...p];}
 test('compiled cleanup retains completions under one-slot ready backpressure',async()=>{
  const guest=await import('data:text/javascript,'+encodeURIComponent(compileScheduledUnwindV1(source)));
