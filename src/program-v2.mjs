@@ -946,12 +946,20 @@ class Parser {
       const name=this.name();
       let member=name;
       if(dotted){this.expect('.');member=this.name();}
-      const named=first.line===callee.line&&this.namedItemAt(this.i);
-      const layout={};
+      let indent=0;
+      if(first.line>callee.line){
+        let start=i;
+        while(start>0&&this.tokens[start-1].line===callee.line)start--;
+        if(first.col>this.tokens[start].col)indent=first.col;
+      }
+      const mixed=first.line===callee.line&&(['int','float','localString'].includes(first.kind)||
+        ['true','false'].includes(first.value))&&this.tokens[this.i+1]?.line===first.line&&this.namedItemAt(this.i+1);
+      const named=mixed||((indent||first.line===callee.line)&&this.namedItemAt(this.i));
+      const layout={indent};
       const args=this.argumentsAfterOpen('root',false,false,named,layout);
       const lineCall=named&&!layout.commas;
-      if(lineCall&&this.tokens[this.i-1].line!==callee.line)fail('named call must stay on one line',first);
-      if(lineCall&&!grouped&&(this.peek().kind==='eof'||this.peek().line>callee.line))this.namedEnd=this.i;
+
+      if(lineCall&&!grouped&&(this.peek().kind==='eof'||this.peek().line>this.tokens[this.i-1].line))this.namedEnd=this.i;
       else if(this.peek().value!==(grouped?')':';'))fail('expected end of bare invocation',this.peek());
       if(dotted&&name==='self')return {kind:'selfCall',name:member,args};
       return {kind:'call',qualifier:dotted?name:null,name:member,args};
@@ -993,8 +1001,11 @@ class Parser {
     let separator;
     const more=()=>{
       if(!namedLine)return this.eat(',');
-      const next=this.eat(',')?'comma':
-        this.peek().line===this.tokens[this.i-1].line&&this.namedItemAt(this.i)?'space':null;
+      const previous=this.tokens[this.i-1];
+      const aligned=layout?.indent ? this.peek().line>previous.line&&this.peek().col===layout.indent :
+        this.peek().line===previous.line;
+      const next=!layout?.indent&&this.eat(',')?'comma':
+        aligned&&this.namedItemAt(this.i)?'space':null;
       if(!next)return false;
       if(separator&&separator!==next)fail('cannot mix commas and spaces between arguments',this.peek());
       separator=next;
@@ -1041,6 +1052,8 @@ class Parser {
           name=this.name();this.i++;namedSeen=true;
         }else if(namedSeen)fail('positional argument cannot follow a named argument',this.peek());
         args.push({name,expr:this.expression(explicit?1:0)});
+        if(namedLine&&this.tokens[start].line!==this.tokens[this.i-1].line)
+          fail('named argument spans lines',this.tokens[start]);
         if(bareLine!==null)this.bareRegion(start,this.i,bareLine);
       } while(more());
       if(layout)layout.commas=separator==='comma';

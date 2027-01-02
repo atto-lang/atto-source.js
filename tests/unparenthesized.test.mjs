@@ -61,3 +61,10 @@ test('line labels, equals labels and puns preserve the checked call',async()=>{
   for(const bad of ['a:4:b;',':a, :b\n','a:4 b:2','a:4 a=2;', 'a=4 b==2;', 'a:4\nb:2;'])
     assert.throws(()=>build('val a=4;val b=2;return combine '+bad),bad);
 });
+
+test('one leading literal or aligned named arguments use the same checked call',()=>{
+  assert.equal(build('val b=2;return combine 4 :b\n'),build('val b=2;return combine(4,:b);'));
+  assert.equal(build('return combine\n  b=2\n  a: 4\n'),build('return combine(b=2,a:4);'));
+  for(const bad of ['combine\nb=2\na: 4','combine\n  b=2\n   a: 4','combine 4 2'])
+    assert.throws(()=>build('return '+bad+'\n'));
+});
