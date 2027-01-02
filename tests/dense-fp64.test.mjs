@@ -42,6 +42,10 @@ test('exact byte budget, growth, relocation, isolation, lazy guards',async()=>{
   const guest=await load(input,80);
   for(let i=0;i<20;i++)assert.equal(guest.main(),42n);
   await failure(input,79,3);
+  // The Rust and native drivers reserve four cells on the first add.
+  const first=main('val a = new Array<float>(); a.add(1.5); return a.size;');
+  assert.equal((await load(first,56)).main(),1n);
+  await failure(first,55,3);
   const growth=main('val a = new Array<float>(); for (let int i=0; i<6; set i <- i+1) { a.add(1.5); } return a.size;');
   assert.equal((await load(growth,88)).main(),6n);
   await failure(growth,87,3);

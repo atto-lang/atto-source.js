@@ -40,7 +40,7 @@ export function instantiate(budget = 1048576) {
     const size = Number(ints[a]), capacity = Number(ints[a+1]);
     let data = Number(ints[a+2]);
     if (size === capacity) {
-      const next = capacity ? capacity * 2 : 1;
+      const next = capacity ? capacity * 2 : 4;
       if (data + capacity === top) {
         reserve(next-capacity);
       } else {
