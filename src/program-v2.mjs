@@ -2293,6 +2293,20 @@ class Parser {
             body:result};
           continue;
         }
+        // A branch with multiple scalar assignments joins all written slots
+        // in lexical order. Reuse the checked ordinary-loop state machinery
+        // for one iteration, so the predicate executes once, selected writes
+        // see earlier writes in the same arm, and untouched slots retain
+        // their values. The synthetic exit is outside both arms.
+        if(stmt.kind==='branch'&&result!==null&&stmt.yes.length+stmt.no.length>0&&
+           [...stmt.yes,...stmt.no].every(st=>st.kind==='scalarSet'&&!st.legacyAssignment)){
+          const steps=items=>items.map(st=>({kind:'set',name:st.name,value:st.init}));
+          result={kind:'ordinaryLoop',condition:{kind:'bool',value:true},steps:[
+            {kind:'branch',condition:stmt.condition,yes:steps(stmt.yes),no:steps(stmt.no)},
+            {kind:'break'}
+          ],body:result};
+          continue;
+        }
         const yes=this.lowerStatements(stmt.yes,result);
         const no=this.lowerStatements(stmt.no,result);
         if(!yes||!no)fail('RETURN_EXPLICIT_REQUIRED: int function requires return on every if branch');

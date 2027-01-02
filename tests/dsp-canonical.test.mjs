@@ -59,7 +59,40 @@ test('scalar set rejects absent, parameter, immutable and noninteger targets',()
   'pub fnc f(): int { const int x = 1; if true then set x <- 2; fi return x; }',
   'pub fnc f(): int { let int x = 1; set x <- true; return x; }',
   'pub fnc f(): int { let int x = 1; if true then set x <- true; fi return x; }',
-  'pub fnc f(): int { let int x = 1; let int y = 2; if true then set x <- 2; else set y <- 3; fi return x; }',
-  'pub fnc f(): int { let int x = 1; if true then set x <- 2; set x <- 3; fi return x; }'
+  'pub fnc f(): int { let int x = 1; const int y = 2; if true then set x <- 2; set y <- 3; fi return x; }',
+  'pub fnc f(int y): int { let int x = 1; if true then set x <- 2; set y <- 3; fi return x; }',
+  'pub fnc f(): int { let int x = 1; if true then set x <- 2; set x <- true; fi return x; }'
  ])assert.throws(()=>compileProgramV2(source),undefined,source);
+});
+
+
+test('scalar conditional assignments join distinct targets and preserve sequential writes',async()=>{
+ const cases=await guest(`pub fnc choose(bool condition): int {
+   let int x=1; let int y=2;
+   if condition do set x <- 2; else set y <- 3; fi
+   return x*10+y;
+ }
+ pub fnc repeated(): int {
+   let int x=1; if true do set x <- 2; set x <- 3; fi return x;
+ }
+ pub fnc sequential(bool condition): int {
+   let int x=1; let int y=2;
+   if condition do set x <- x+1; set y <- x*2;
+   else set y <- y+1; set x <- y+2; fi
+   return x*10+y;
+ }`);
+ assert.equal(cases.choose(true),22n);assert.equal(cases.choose(false),13n);
+ assert.equal(cases.repeated(),3n);
+ assert.equal(cases.sequential(true),24n);assert.equal(cases.sequential(false),53n);
+});
+
+test('multi-target scalar conditional assignment evaluates only its selected arm in order',async()=>{
+ const module=await guest(`pub fnc main(bool take_fault): int {
+   let int x=0; let int y=0;
+   if take_fault do set x <- Integer.div_trunc(1,0); set y <- 9223372036854775807+1;
+   else set x <- 42; set y <- x; fi
+   return y;
+ }`);
+ assert.equal(module.main(false),42n);
+ assert.throws(()=>module.main(true),/ORES_I64_DIVISION_BY_ZERO/);
 });

@@ -31,6 +31,10 @@ const signatures = {
   aligned: {
     valid_alignment: [1, 'bool'], padding_for: [2, 'int'], align_up: [2, 'int'],
     backing_bytes: [2, 'int'], payload_offset: [4, 'int'], pages_for: [2, 'int']
+  },
+  integer: {
+    floor_div: [2, 'Option<int>'], ceil_div: [2, 'Option<int>'], floor_mod: [2, 'int'],
+    gcd: [2, 'int'], lcm: [2, 'Option<int>'], isqrt: [1, 'int'], midpoint: [2, 'int']
   }
 };
 
@@ -266,6 +270,73 @@ test('pinned aligned allocation policy executes via qualified CLI imports', asyn
   console.log(`SHARED_CORE_GUEST_PASS aligned checks=${checks}`);
 });
 
+test('pinned integer policy executes via qualified CLI imports', async () => {
+  const guest = await linkedGuest('integer');
+  const edges = [-TOP - 1n, -TOP, -4294967296n, -3037000500n, -129n, -7n, -2n, -1n,
+    0n, 1n, 2n, 3n, 7n, 8n, 64n, 129n, 3037000499n, 3037000500n, 4294967295n,
+    4294967296n, TOP / 2n, TOP - 1n, TOP];
+  const floor = (a, b) => a / b - (a % b < 0n ? 1n : 0n);
+  const ceil = (a, b) => a / b + (a % b > 0n ? 1n : 0n);
+  function gcd(a, b) {
+    if (a < 0n || b < 0n) return -1n;
+    while (b !== 0n) [a, b] = [b, a % b];
+    return a;
+  }
+  function lcm(a, b) {
+    if (a < 0n || b < 0n) return null;
+    if (a === 0n || b === 0n) return 0n;
+    const value = a * b / gcd(a, b);
+    return value <= TOP ? value : null;
+  }
+  function sqrt(value) {
+    if (value < 0n) return -1n;
+    // Independent search using arbitrary-precision products.
+    let low = 0n, high = 3037000500n;
+    while (low + 1n < high) {
+      const middle = (low + high) / 2n;
+      if (middle * middle <= value) low = middle;
+      else high = middle;
+    }
+    return low;
+  }
+  function option(actual, expected) {
+    assert.equal(Object.getPrototypeOf(actual), null);
+    assert.equal(Object.isFrozen(actual), true);
+    assert.equal(actual.kind, expected === null ? 'None' : 'Some');
+    assert.equal(actual.value, expected);
+  }
+  let checks = 0;
+  function pair(a, b) {
+    option(guest.guest_floor_div(a, b), b > 0n ? floor(a, b) : null);
+    option(guest.guest_ceil_div(a, b), b > 0n ? ceil(a, b) : null);
+    assert.equal(guest.guest_floor_mod(a, b), b > 0n ? (a % b + b) % b : -1n);
+    assert.equal(guest.guest_gcd(a, b), gcd(a, b));
+    option(guest.guest_lcm(a, b), lcm(a, b));
+    assert.equal(guest.guest_midpoint(a, b), floor(a + b, 2n));
+    checks += 6;
+  }
+  for (const a of edges) for (const b of edges) pair(a, b);
+  for (const value of edges) {
+    assert.equal(guest.guest_isqrt(value), sqrt(value));
+    checks++;
+  }
+  let seed = 1n;
+  const next = () => {
+    seed = BigInt.asUintN(64, seed * 6364136223846793005n + 1442695040888963407n);
+    return BigInt.asIntN(64, seed);
+  };
+  for (let index = 0; index < 256; index++) {
+    const a = next(), b = next();
+    pair(a, b);
+    pair(a & TOP, b & TOP);
+    assert.equal(guest.guest_isqrt(a), sqrt(a));
+    assert.equal(guest.guest_isqrt(b & TOP), sqrt(b & TOP));
+    checks += 2;
+  }
+  assert.equal(checks, 6781);
+  console.log(`SHARED_CORE_GUEST_PASS integer checks=${checks}`);
+});
+
 test('shared imports keep closed namespace and source admission', async () => {
   const name = 'capacity_plan';
   const source = await readFile(`stdlib/core/${name}.atto`, 'utf8');
@@ -288,10 +359,11 @@ const fixtureHashes = {
   html_text_width_v1: 'afced9870057ffe0595df0f0e1d99a341b2416eb34bb03eda919f407017d1112',
   u32_endian: '66ad5ea753f5d70bae8705b3f2c00097a43ef47c52b0f43d837e74b9d2dfcb7b',
   size_math: '06762b52697ccdd2ab80a834d2714fe2afac8d156c15a8f653dbdd8189b78dad',
-  aligned: '8e61196488e527c4afb125da3d1fc2b01326ae56c942394bc89e8bede3471441'
+  aligned: '8e61196488e527c4afb125da3d1fc2b01326ae56c942394bc89e8bede3471441',
+  integer: '65f9ec878a588d3f4c3c9ce88f1833c91ef9435bb4559eebfb43235911233c92'
 };
 for (const [name, fixtureHash] of Object.entries(fixtureHashes)) {
-  test(`unmodified common-source ${name} counted-loop fixture executes`, async () => {
+  test(`unmodified common-source ${name} fixture executes`, async () => {
     const source = await readFile(`stdlib/core/${name}.atto`);
     const fixture = await readFile(`tests/fixtures/shared-core-guests/${name}.atto`);
     assert.equal(sha256(source), bundledCoreUnit(name).sha256);

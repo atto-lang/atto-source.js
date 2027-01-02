@@ -9,7 +9,8 @@ const entries = [
   ['html_text_width_v1', false, '5269bef3fc9214df54da131d68ca681ec1f531f0aeb4c4d0eb56d4d1ee5d0459'],
   ['u32_endian', true, '68c318400ae3d94689ae81d0fd6bf0e29f54990def2ddd859732a2fd9825090c'],
   ['size_math', true, 'd180c7c46fa169a2954f49654730fcbfb62044a594e543e4ec33052391e606e5'],
-  ['aligned', false, '9b3dad9a2901079e897d0c875524baa99c42d50e6c4a2565eccdbe7e3bd4e67b']
+  ['aligned', false, '9b3dad9a2901079e897d0c875524baa99c42d50e6c4a2565eccdbe7e3bd4e67b'],
+  ['integer', false, '3b291a26d21851571e3a24ab124fc22c1a7795b8aa04201ceec35cf17a91e708']
 ];
 const units = new Map(entries.map(([name, flat, sha256]) =>
   [name, Object.freeze({name, flat, sha256})]));

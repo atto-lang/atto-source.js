@@ -292,6 +292,12 @@
       "output": "stdlib/core/aligned.atto",
       "source_sha256": "9b3dad9a2901079e897d0c875524baa99c42d50e6c4a2565eccdbe7e3bd4e67b",
       "output_sha256": "9b3dad9a2901079e897d0c875524baa99c42d50e6c4a2565eccdbe7e3bd4e67b"
+    },
+    {
+      "source": "stdlib/core/integer.atto",
+      "output": "stdlib/core/integer.atto",
+      "source_sha256": "3b291a26d21851571e3a24ab124fc22c1a7795b8aa04201ceec35cf17a91e708",
+      "output_sha256": "3b291a26d21851571e3a24ab124fc22c1a7795b8aa04201ceec35cf17a91e708"
     }
   ]
 }
