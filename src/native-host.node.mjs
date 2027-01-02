@@ -47,7 +47,10 @@ function run(executable, args, signal, timeoutMs, cwd, input, binary = false) {
       const writeFailed = () => stop(new Error('E_NATIVE_IO'));
       child.stdin.on('error',writeFailed);
       try {
-        child.stdin.end(input, error => { if (error) writeFailed(); });
+        // Send EOF directly for an empty frame. A zero-byte write can race
+        // an early manager rejection and mask the exit status with EPIPE.
+        if (input.byteLength === 0) child.stdin.end();
+        else child.stdin.end(input, error => { if (error) writeFailed(); });
       } catch {
         writeFailed();
       }
@@ -151,7 +154,14 @@ export function compileNativeNodeMain(source, config) {
     throw new Error('E_NATIVE_MODE');
   }
   const binary = signature === 'bytes->bytes';
-  if (binary && mode !== 'standalone') throw new Error('E_NATIVE_MODE');
+  const {nativeLock} = config;
+  if (binary && mode === 'project') {
+    if (!absolute(nativeLock)) throw new Error('E_NATIVE_MODE');
+    prefix.push('--native-lock', nativeLock);
+  } else if (nativeLock !== undefined) {
+    // A requested lock must never silently disappear in standalone mode.
+    throw new Error('E_NATIVE_MODE');
+  }
   if (signature === 'archive-session-v1') {
     if (mode !== 'project' || !workDir || !shared || pkg !== 'archive_store' ||
         symbol !== 'session_blocking') throw new Error('E_NATIVE_DENIED');
@@ -259,7 +269,8 @@ export function compileNativeNodeMain(source, config) {
       if (config.workDir !== workDir || config.budget !== budget || config.signal !== localSignal ||
           config.package !== name || config.symbol !== fn || config.signature !== signature ||
           config.digest !== digest || config.mode !== mode || config.helper !== helper ||
-          config.store !== store || config.manager !== manager || config.manifest !== manifest)
+          config.store !== store || config.manager !== manager || config.manifest !== manifest ||
+          config.nativeLock !== nativeLock)
         throw new Error('E_NATIVE_DENIED');
       if (signal?.aborted) throw new Error('E_NATIVE_CANCELLED');
       // Admission is synchronous within this isolate. Release both permits
