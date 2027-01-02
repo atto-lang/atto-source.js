@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {compileToProgramIRV2,compileProgramIRV2,compileProgramV2} from '../src/program-v2.mjs';
 test('canonical DSP generated ESM agrees with independent signed quotient',async()=>{
  const bytes=await readFile(new URL('./vrtl-dsp-canonical/moving_average.atto',import.meta.url));
- assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),'82383c52ee509a95df805c33d498d3dc2f4b6a7c');
+ assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),'3a4c34e49784e5105dc9f712a5fd7aa3d5153da1');
  const source=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
  const esm=compileProgramIRV2(JSON.parse(JSON.stringify(compileToProgramIRV2(source))));
  assert.equal(esm,compileProgramV2(source));
@@ -17,5 +17,5 @@ test('canonical DSP generated ESM agrees with independent signed quotient',async
   assert.equal(m.vrtl_dsp_average(sum,c),sum/c);cases++;
  }
  assert.equal(cases,104);
- console.log('VRTL_JS_CANONICAL_DSP source=82383c52ee509a95df805c33d498d3dc2f4b6a7c cases='+cases);
+ console.log('VRTL_JS_CANONICAL_DSP source=3a4c34e49784e5105dc9f712a5fd7aa3d5153da1 cases='+cases);
 });

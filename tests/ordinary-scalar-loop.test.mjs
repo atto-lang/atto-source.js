@@ -39,7 +39,7 @@ test('ordinary loop IR rejects forged slot, type and unsupported step',()=>{
 });
 
 test('nested scalar loop and nearest-loop exits refine independent bounded oracle',async()=>{
- const src='pub fnc main(int n,int m,int stop,int skip,int end): int { let int i=0; let int j=0; let int total=0; while i<n do set j=0; while j<m { set j=j+1; if j eq skip then continue; fi if j eq end then break; fi if i+j eq stop then return 1000+total; fi set total=total+i*10+j; } set i=i+1; done return total; }';
+ const src='pub fnc main(int n,int m,int stop,int skip,int end): int { let int i=0; let int j=0; let int total=0; while i<n do set j <- 0; while j<m { set j <- j+1; if j eq skip then continue; fi if j eq end then break; fi if i+j eq stop then return 1000+total; fi set total <- total+i*10+j; } set i <- i+1; done return total; }';
  const f=await guest(src);let cases=0, early=0;
  for(let n=0n;n<=5n;n++)for(let m=0n;m<=5n;m++)for(let stop=-1n;stop<=10n;stop++)for(let skip=0n;skip<=5n;skip++)for(let end=0n;end<=5n;end++){
   let total=0n,returned=false;
@@ -76,7 +76,7 @@ test('nested ordinary loop IR rejects out-of-scope captures and dead or embellis
 });
 
 test('nested mutable scalar locals reinitialize on each iteration and remain lexically scoped',async()=>{
- const m=await guest('pub fnc main(int n,int m,int stop): int { let int i=0; let int total=0; while i<n do let int j=0; let int acc=i; while j<m do set j=j+1; if j eq 2 then continue; fi if i+j eq stop then return 10000+total+acc; fi set acc=acc+j; done set total=total+acc; set i=i+1; done return total; }');
+ const m=await guest('pub fnc main(int n,int m,int stop): int { let int i=0; let int total=0; while i<n do let int j=0; let int acc=i; while j<m do set j <- j+1; if j eq 2 then continue; fi if i+j eq stop then return 10000+total+acc; fi set acc <- acc+j; done set total <- total+acc; set i <- i+1; done return total; }');
  let cases=0;
  for(let n=0n;n<=8n;n++)for(let k=0n;k<=8n;k++)for(let stop=-1n;stop<=16n;stop++){
   let total=0n,result;
