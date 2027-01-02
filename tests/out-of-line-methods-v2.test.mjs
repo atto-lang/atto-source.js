@@ -206,3 +206,125 @@ test('val mut makes the same object as val',()=>{
   }
   assert.deepEqual(warnings,['redundant_mut','redundant_mut','redundant_mut']);
 });
+
+const GROW='pub mtd (mut self: Counter) grow(int by): void { set self.count <- self.count + by; }';
+const PUB_COUNTER='pub define class Counter as pub let int count = 2; let int step = 5; end';
+
+test('a method outside its class writes fields of a pub class and pub fields',async()=>{
+  for(const cls of ['pub define class Counter as let int count = 2; end',
+    'define class Counter as pub let int count = 2; end',
+    'pub define class Counter as private let int count = 2; end',PUB_COUNTER])
+    for(const receiver of ['mut self: Counter','mut Counter self','Counter'])
+      for(const params of ['int by, bool twice','by: int, twice: bool']){
+        const source=file(cls,`pub mtd (${receiver}) add(${params}): int { set self.count <- self.count + (if twice then by * 2 else by fi); return self.count; }`,
+          main('val c = new Counter(); const a = c.add(5, false); return c.add(a, true) * 2;'));
+        assert.equal((await load(source)).main(),42n,source);
+      }
+});
+
+test('the host gets real objects of a pub class',async()=>{
+  const source=file(PUB_COUNTER,GROW,GET,'mtd (self: Counter) hidden(): int { return self.step; }',
+    main('val c = new Counter(); c.grow(40); return c.get();'));
+  const ir=compileToProgramIRV2(source);
+  assert.deepEqual(ir.classes[0].fields,[{name:'count',pub:true,initial:'2'},{name:'step',pub:false,initial:'5'}]);
+  const mod=await importEsm(compileProgramIRV2(JSON.parse(JSON.stringify(ir))));
+  assert.equal(mod.main(),42n);
+  const a=new mod.Counter(),b=new mod.Counter();
+  a.grow(5n);
+  assert.deepEqual([a.get(),a.count,b.get(),b.count],[7n,7n,2n,2n]);
+  assert.equal(a.step,undefined);assert.equal(a.hidden,undefined);
+  assert.throws(()=>{a.count=1n;},TypeError);
+  assert.throws(()=>a.grow(1),TypeError);
+  assert.throws(()=>mod.Counter.prototype.grow.call({},1n),/invalid Oreslang receiver/);
+  // An overflow stops the write, and the object keeps its last value.
+  assert.throws(()=>a.grow(9223372036854775807n),{code:'integer_overflow'});
+  assert.equal(a.get(),7n);
+});
+
+test('a pub field can be read through the object, a private one cannot',async()=>{
+  const body='val c = new Counter(); const a = c.count; c.grow(18); return a + c.count + c.count;';
+  assert.equal((await load(file(PUB_COUNTER,GROW,main(body)))).main(),42n);
+  assert.equal((await load(file('define class Box as pub let int size = 42; end',main('val b = new Box(); return b.size;')))).main(),42n);
+  assert.throws(()=>compileProgramV2(file(PUB_COUNTER,GROW,main('val c = new Counter(); return c.step;'))),/E_RECEIVER_PRIVATE: private field step/);
+  assert.throws(()=>compileProgramV2(counter(GROW,main('val c = new Counter(); return c.count;'))),/E_RECEIVER_PRIVATE: private field count/);
+});
+
+test('methods that write fields can be overloaded by their number of parameters',async()=>{
+  const two='pub mtd (mut self: Counter) add(a: int, int b): int { return self.add(a) * 0 + self.add(b); }';
+  const body='val c = new Counter(); const a = c.add(18); return c.add(20, 2);';
+  for(const cls of [COUNTER,PUB_COUNTER]){
+    assert.equal((await load(file(cls,'pub mtd (mut self: Counter) '+ADD,two,main(body)))).main(),42n);
+    assert.equal((await load(file(cls.replace(/end$/,'pub mtd '+ADD+' end'),two,main(body)))).main(),42n);
+    assert.throws(()=>compileProgramV2(file(cls,'pub mtd (mut self: Counter) '+ADD,two,
+      main('val c = new Counter(); return c.add();'))),/E_RECEIVER_ARITY/);
+    assert.throws(()=>compileProgramV2(file(cls,'pub mtd (mut self: Counter) '+ADD,two,
+      main('val c = new Counter(); const f = c.add::ref; return f(1);'))),/E_RECEIVER_OVERLOAD/);
+  }
+});
+
+test('methods call each other, and each call sees the writes before it',async()=>{
+  for(const cls of [COUNTER,PUB_COUNTER]){
+    const run=async(body,...methods)=>{
+      const mod=await load(file(cls,GROW,GET,'pub mtd (mut self: Counter) '+ADD,...methods,main('val c = new Counter(); '+body)));
+      return mod.main();
+    };
+    assert.equal(await run('return c.twice(20);','pub mtd (mut self: Counter) twice(int by): int { self.grow(by); self.grow(by); return self.count; }'),42n);
+    // The left side is read before the call on the right writes.
+    assert.equal(await run('return c.mix();','pub mtd (mut self: Counter) mix(): int { return self.count * 100 + self.add(1); }'),203n);
+    assert.equal(await run('return c.mix();','pub mtd (mut self: Counter) mix(): int { return self.add(1) * 100 + self.count; }'),303n);
+    // A private helper, a bool argument, and a call that only the chosen branch makes.
+    const choose='mtd (self: Counter) pick(bool on, int a): int { return if on then a else self.count fi; }';
+    assert.equal(await run('return c.both(40);',choose,'pub mtd (self: Counter) both(int a): int { return self.pick(a > 2, a) + self.pick(a > 100, a); }'),42n);
+    assert.equal(await run('return c.safe(true);',choose,
+      'pub mtd (self: Counter) safe(bool on): int { return if on then self.pick(on, 42) else self.pick(on, 9223372036854775807 + 1) fi; }'),42n);
+  }
+});
+
+test('calls between methods keep the promise of the receiver',()=>{
+  const refuse=(pattern,...lines)=>{for(const cls of [COUNTER,PUB_COUNTER])
+    assert.throws(()=>compileProgramV2(file(cls,GROW,...lines)),pattern,lines.join('\n'));};
+  const one=main('return 1;');
+  refuse(/E_RECEIVER_READONLY: Counter\.sly calls grow/,'pub mtd (self: Counter) sly(): int { self.grow(1); return self.count; }',one);
+  refuse(/E_RECEIVER_READONLY: Counter\.sly calls own/,'pub mtd (mut self: Counter) own(): int { return 1; }','pub mtd (self: Counter) sly(): int { return self.own(); }',one);
+  refuse(/write requires mutable receiver/,'pub mtd (Counter) up(): int { self.grow(1); return self.count; }',main('const c = new Counter(); return c.up();'));
+  refuse(/methods that call themselves/,'pub mtd (self: Counter) a(): int { return self.b(); }','pub mtd (self: Counter) b(): int { return self.a(); }',one);
+  refuse(/an if value cannot call add/,'pub mtd (mut self: Counter) '+ADD,'pub mtd (mut self: Counter) maybe(bool on): int { return if on then self.add(1) else 0 fi; }',one);
+  refuse(/the value of get must be used/,GET,'pub mtd (self: Counter) waste(): int { self.get(); return 1; }',one);
+  refuse(/expected int/,'pub mtd (Counter) bad(): int { return self.grow(1); }',one);
+  refuse(/wrong number of arguments for grow/,'pub mtd (Counter) bad(): int { self.grow(); return 1; }',one);
+  refuse(/unknown method gone/,'pub mtd (Counter) bad(): int { self.gone(); return 1; }',one);
+});
+
+test('an object with fields is never made twice by accident',()=>{
+  for(const body of ['return new Counter().get();','return if true then new Counter().get() else 1 fi;'])
+    assert.throws(()=>compileProgramV2(file(PUB_COUNTER,GET,main(body))),/must be a local at the start of a function/);
+});
+
+test('serialized IR with stored fields stays closed',()=>{
+  const ir=compileToProgramIRV2(file(PUB_COUNTER,GROW,GET,'pub mtd (Counter) up(): int { self.grow(1); return self.count; }',main('return 1;')));
+  compileProgramIRV2(structuredClone(ir));
+  for(const change of [
+    c=>{c.fields=[];},
+    c=>{c.fields[0].initial='9223372036854775808';},
+    c=>{c.fields[1].name='count';},
+    c=>{c.fields[0].name='get';},
+    c=>{c.finalInt='other';},
+    c=>{delete c.fields;},
+    c=>{delete c.methods[0].steps;},
+    c=>{c.methods[0].steps[0].field=2;},
+    c=>{c.methods[0].steps[0].field=-0;},
+    c=>{c.methods[0].steps[0].value={kind:'bool',value:true};},
+    c=>{c.methods[0].steps[0].kind='other';},
+    c=>{c.methods[2].steps[0].call={kind:'int',value:'1'};},
+    c=>{c.methods[2].steps[0].call.methodIndex=1;c.methods[2].steps[0].call.args=[];},
+    c=>{c.methods[2].steps[0].call.methodIndex=2;c.methods[2].steps[0].call.args=[];},
+    c=>{c.methods[1].body={kind:'selfField'};},
+    c=>{c.methods[1].body={kind:'selfField',field:7};}
+  ]){
+    const bad=structuredClone(ir);change(bad.classes[0]);
+    assert.throws(()=>compileProgramIRV2(bad),{name:/Error$/},change.toString());
+  }
+  const made=structuredClone(ir);
+  made.functions[0].body={kind:'methodCall',classIndex:0,methodIndex:1,receiver:{kind:'newClass',classIndex:0},args:[]};
+  assert.throws(()=>compileProgramIRV2(made),/construction of a class with stored fields/);
+});

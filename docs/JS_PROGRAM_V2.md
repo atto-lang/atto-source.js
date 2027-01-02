@@ -50,7 +50,7 @@ Accepted declaration behavior includes:
 
 An out-of-line method produces the same IR as one written in the class body. It shares the class's name+arity slots, counts toward its interfaces, and is private unless it says `pub`. An unknown class is an error.
 
-A private class with `let int` fields can also be written to, by methods inside or outside it:
+A class with `let int` fields can also be written to, by methods inside or outside it. The class and each field may be `pub`:
 
 ```atto
 define class Counter as
@@ -65,10 +65,14 @@ pub mtd (self: Counter) get() -> int { return self.count; }
 
 - `(mut self: X)` and `(mut X self)` may write. `(self: X)` and `(X self)` promise not to, and a write there is `E_RECEIVER_READONLY`. `(X)` leaves it to the body.
 - A method that may write needs a writable object, so `val c = new Counter();` or `val mut c`, and not `const c`.
-- A body is a list of field writes and then one return. Values use `int` and `bool` parameters, the fields, `+ - *`, comparisons and conditionals. Results are `int` or `void`.
-- The object never exists at run time. Each write becomes a new local in the calling function, so the object cannot leave it, and its calls stand in straight-line code.
+- A body is a list of steps and then one return. A step is a field write, or a `void` call such as `self.reset();`. Values use `int` and `bool` parameters, the fields, `+ - *`, comparisons, conditionals and calls such as `self.get()`. Results are `int` or `void`.
+- A method can have several forms with different numbers of parameters. `c.add::ref` needs a method with one form.
+- A `(self: X)` method may not call one that writes or is written `mut`. That is `E_RECEIVER_READONLY` too.
+- `c.count` reads a `pub` field in the function that made `c`. Only methods write fields.
+- An object made in this file never exists at run time. Each write becomes a new local in the calling function, so the object cannot leave it, and its calls stand in straight-line code.
+- The host gets a `pub` class as a real class. Each object has its own fields, a `pub` field is a read-only property, and an overflow during a write leaves the old value. In the IR such a class has `fields`, and its methods have `steps`.
 
-Not implemented, and rejected: writes in a `pub` class or to a `pub` field, overloads of such a method, and a method that calls another one.
+Not implemented, and rejected: other field types and `val`, `final` or `mut` fields next to `let` ones, a constructor for such a class, methods that call themselves, named arguments in a call on `self`, and a call that writes a field inside an `if` value.
 
 Parameters may be written `int a` or `a: int`, and one list may mix the two.
 
