@@ -28,6 +28,7 @@ test('a nominal method named call keeps ordinary receiver resolution',async()=>{
   for(const name of ['call','add']){
     const source=arg=>'define class Counter as pub mtd '+name+
       '(int n):int{return n+1;} end pub fnc main():int{const c=new Counter();return c.'+name+arg+';}';
+    assert.equal(compile(source(' n: 41')),compile(source('(n: 41)')));
     const output=compile(source(' 41'));
     assert.equal(output,compile(source('(41)')));
     const module=await import('data:text/javascript,'+encodeURIComponent(output));

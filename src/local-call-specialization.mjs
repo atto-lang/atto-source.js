@@ -465,6 +465,12 @@ export function specializeLocalCalls(program,fail,remaining,reserved,transfers=n
         reject('expected a supported direct invocation');
       }
       if(e===node&&scalar(owner)&&plan.output!=='int')reject('incompatible callback return type');
+      // Direct instance calls keep their labels for the checked method binder.
+      // Callable composition and partial slots still require positional inputs.
+      if(e.kind==='call'&&instances.has(e.qualifier)&&plan.stages.length===1&&
+         plan.stages[0].kind==='methodCall'&&e.args.some(a=>a.name!==null)){
+        return {...plan.stages[0],args:e.args.map(a=>({...a,expr:expand(a.expr,depth+1)}))};
+      }
       if(e.args.length!==plan.arity||plan.curry||e.args.some(a=>a.name!==null))
         reject('wrong positional argument count');
       return apply(plan,e.args.map((a,i)=>arg(e===node&&a.expr.kind==='scalarTake'
