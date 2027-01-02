@@ -94,7 +94,7 @@ test('canonical const Future is non-awaited until explicit await; immutable bind
     assert.equal(await (await import(pathToFileURL(directPath))).main(),42n);
     for(const body of ['return 42; }','const Array[int] b = await pending; const Array[int] c = await pending; return b[0]; }'])
       assert.throws(()=>compileCountedReadyV1(prefix+select+body),/E_COUNTED_READY_PROFILE/);
-    assert.throws(()=>compileCountedReadyV1(prefix+'const int k = 1; k = 2; const Array[int] b = await select<int>(1) { when readch a: int n -> { return n; } }; return b[0]; }'),/immutable binding/);
+    assert.throws(()=>compileCountedReadyV1(prefix+'const int k = 1; set k <- 2; const Array[int] b = await select<int>(1) { when readch a: int n -> { return n; } }; return b[0]; }'),/immutable binding/);
   }finally{await rm(dir,{recursive:true,force:true});}
 });
 

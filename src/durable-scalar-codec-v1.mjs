@@ -31,7 +31,8 @@ export function compile_durable_scalar_codec_v1(source){
   const block=ts[i]==='state';if(block){take('state');take('{');}
   while(block&&ts[i]!=='}'){
     if(fields.length>=256)deny();
-    take('let');const type=ts[i++];const field=name();if(seen.has(field))deny();seen.add(field);take('=');let initial,tag;
+    take('let');const type=ts[i++];const field=name();if(seen.has(field))deny();seen.add(field);
+    take(ts[i]===':'?':':'=');let initial,tag;
     if(type==='int'){
       let negative=false;if(ts[i]==='-'){i++;negative=true;}
       const literal=ts[i++];if(!/^(?:0|[1-9][0-9]{0,18})$/.test(literal??''))deny();

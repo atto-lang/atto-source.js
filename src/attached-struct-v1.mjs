@@ -834,16 +834,17 @@ class Reader{
     }
     return {type,code};
   }
-  // `name = value`, or `set name <- value` whose arrow may be one token or two.
+  // `set name <- value`, whose arrow may be one token or two. `name = value` is an error.
   updateAhead(){
-    if(this.t[this.i+1]==='=')return true;
+    if(this.t[this.i+1]==='=')fail('E_ASSIGN_NEEDS_ARROW: write `set '+this.peek()+' <- value` to give a variable a new value');
+    if(this.peek()==='set'&&this.t[this.i+2]==='=')fail('E_ASSIGN_NEEDS_ARROW: write `set '+this.t[this.i+1]+' <- value` to give a variable a new value');
     return this.peek()==='set'&&(this.t[this.i+2]==='<-'||this.t[this.i+2]==='<'&&this.t[this.i+3]==='-');
   }
   reassign(){
-    const set=this.t[this.i+1]!=='=';if(set)this.need('set');
+    this.need('set');
     const name=this.name(),target=this.values.get(name);
     demand(target?.rebind,'immutable or unknown binding');
-    if(!set)this.need('=');else if(!this.eat('<-')){this.need('<');this.need('-');}
+    if(!this.eat('<-')){this.need('<');this.need('-');}
     const rhs=this.bindingValue(target.type);
     demand(rhs.type===target.type,'replacement nominal identity');this.need(';');
     // JS evaluates the complete RHS before publishing the replacement.

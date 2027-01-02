@@ -134,13 +134,16 @@ try {
   const selectArms=rawArgs[0]==='--select-arms-v1';
   const lowerSelectArmsV1=selectArms?(await import('../src/select-arms-v1.mjs')).lowerSelectArmsV1:null;
   const readonly=rawArgs[0]==='--readonly-reference-v1';
+  const dense=rawArgs[0]==='--dense-fp64';
+  const denseBackend=dense?await import('../src/dense-fp64.mjs'):null;
+  const compileDense=source=>denseBackend.compileDenseFP64(source,message=>console.error(message));
   const extended=rawArgs[0]==='--program-v2';
   const attoScalar=rawArgs[0]==='--atto-scalar-v1';
   const methodOnly=rawArgs[0]==='--class-methods-v1';
   const freestanding=rawArgs[0]==='--freestanding-core';
   const linkedCore=rawArgs[0]==='--linked-core';
   const coreLinked=rawArgs[0]==='--core-linked';
-  let args=(meteredScalar||liveSelect||countedReady||selectArms||readonly||extended||attoScalar||methodOnly||freestanding||linkedCore||coreLinked)?rawArgs.slice(1):rawArgs;
+  let args=(meteredScalar||liveSelect||countedReady||selectArms||readonly||dense||extended||attoScalar||methodOnly||freestanding||linkedCore||coreLinked)?rawArgs.slice(1):rawArgs;
   let coreInput=null,coreSha256=null;
   if(linkedCore) {
     if(!args[0]?.startsWith('--core=')||args[0].length<8)
@@ -156,7 +159,7 @@ try {
   }
   const checkOnly=args[0]==='--check';
   const factOnly=args[0]==='--static-facts';
-  if (factOnly && (meteredScalar||liveSelect||countedReady||selectArms||readonly||extended||attoScalar||methodOnly||freestanding||linkedCore||coreLinked)) throw Error('facts mode does not admit alternate dialects');
+  if (factOnly && (meteredScalar||liveSelect||countedReady||selectArms||readonly||dense||extended||attoScalar||methodOnly||freestanding||linkedCore||coreLinked)) throw Error('facts mode does not admit alternate dialects');
   const input=checkOnly||factOnly?args[1]:args[0];
   let extras=args.slice(checkOnly||factOnly?2:1);
   if(coreLinked){
@@ -170,7 +173,7 @@ try {
   }
   if (!input || input.startsWith('--') || extras.length>1 ||
       (extras.length && !extras[0].startsWith('--out=')))
-    throw Error('usage: oreslang-jsc [--entry-metered-scalar|--live-select-v1|--counted-ready-v1|--select-arms-v1|--readonly-reference-v1|--program-v2|--atto-scalar-v1|--class-methods-v1|--freestanding-core|--linked-core --core=/absolute/core.ores [--core-sha256=HEX]|--core-linked] [--check] input.ores [--core-source=/absolute/core.ores] [--out=/absolute/output.mjs]');
+    throw Error('usage: oreslang-jsc [--entry-metered-scalar|--live-select-v1|--counted-ready-v1|--select-arms-v1|--readonly-reference-v1|--dense-fp64|--program-v2|--atto-scalar-v1|--class-methods-v1|--freestanding-core|--linked-core --core=/absolute/core.ores [--core-sha256=HEX]|--core-linked] [--check] input.ores [--core-source=/absolute/core.ores] [--out=/absolute/output.mjs]');
   if ((checkOnly||factOnly) && extras.length) throw Error('check/facts modes do not accept --out');
   const source=await readSource(resolve(input), {rejectBom:factOnly});
   if(coreLinked && coreLinkedModuleName(source)==='cmp'){
@@ -194,6 +197,7 @@ try {
     else if (linkedCore) checkLinkedFreestandingCore({coreSource,appSource:source});
     else if (coreLinked) checkCoreLinkedProgram(source,coreSource);
     else if (freestanding) checkFreestandingCore(source);
+    else if (dense) compileDense(source);
     else if (extended) checkProgramV2(source);
     else if (attoScalar) checkAttoScalarV1(source);
     else if (methodOnly) checkClassMethodsV1(source);
@@ -203,6 +207,7 @@ try {
   } else {
     const output=liveSelect?compileLiveSelectV1(source):countedReady?compileCountedReadyV1(source):selectArms?compileProgramV2(lowerSelectArmsV1(source)):readonly?compileReadonlyReferenceV1(source):linkedCore?compileLinkedFreestandingCore({coreSource,appSource:source}):coreLinked?compileCoreLinkedProgram(source,coreSource):
       freestanding?compileFreestandingCore(source):
+      dense?compileDense(source):
       extended?compileProgramV2(source):
       attoScalar?compileAttoScalarV1(source):
       methodOnly?compileClassMethodsV1(source):meteredScalar?compileUntrusted(source):compile(source);

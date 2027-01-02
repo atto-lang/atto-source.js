@@ -9,9 +9,9 @@ test('execute actual compiled contextual ESM guests',async()=>{
     [source('return Scale::(6).apply(7);'),42n],
     [source('const x = Scale::(6); const y = x; const z = y; return z.apply(7);'),42n],
     [source('const x = Scale::(2); const y = Scale::(3); return x.apply(4) + y.apply(4);'),20n],
-    [source('let n = 3; const x = Scale::(n); n = 9; const a = x.apply(4); const b = x.apply(5); return a + b + Scale::(2).apply(7);'),41n],
-    [source('let n = 3; const x = Scale::(n + 1); n = 9; return x.apply(n) + Scale::(n - 7).apply(3);'),42n],
-    [multi('let n = 3; const x = Scale::(n, n + 1); n = 9; return x.apply(5) + Scale::(2, 1).apply(7);'),34n],
+    [source('let n = 3; const x = Scale::(n); set n <- 9; const a = x.apply(4); const b = x.apply(5); return a + b + Scale::(2).apply(7);'),41n],
+    [source('let n = 3; const x = Scale::(n + 1); set n <- 9; return x.apply(n) + Scale::(n - 7).apply(3);'),42n],
+    [multi('let n = 3; const x = Scale::(n, n + 1); set n <- 9; return x.apply(5) + Scale::(2, 1).apply(7);'),34n],
     [multi('const x = Scale::(2, 3); const y = Scale::(4, 5); return x.apply(7) + y.apply(7);'),50n],
   ];
   for(const [s,expected] of cases){
@@ -30,10 +30,10 @@ test('malformed or unauthorized contextual inputs fail before ESM emission',()=>
     source('return Scale::(6).other(7);'),
     source('return Scale::(6).apply([7);'),
     source('return Scale::(6).apply(7]);'),
-    source('const x = Scale::(2); x = 9; return x.apply(3);'),
+    source('const x = Scale::(2); set x <- 9; return x.apply(3);'),
     source('const x = Scale::(2); const x = Scale::(3); return x.apply(3);'),
     source('const x = Scale::(2); return x;'),
-    source('const x = Scale::(2); const y = x; y = 3; return x.apply(7);'),
+    source('const x = Scale::(2); const y = x; set y <- 3; return x.apply(7);'),
     source('const x = Scale::(2); const y = x; return y;'),
     source('const x = Scale::(2); let y = x; return y.apply(7);'),
     source('return _atto_context_esm_member(2,3);'),
@@ -67,13 +67,13 @@ test('stored named context slots map by schema while evaluating in source order'
  [multi('return Scale::(offset=7,factor=5).apply(7) + 1;'),43n],
  [multi('return Scale::(offset=7,factor=5).apply(7) - Scale::(factor=2,offset=1).apply(5);'),31n],
  [multi('const z = Scale::(offset=7,factor=5).apply(7); return z;'),42n],
- [multi('let n = 3; const x = Scale::(offset=n+1,factor=n); set n = 9; return x.apply(5) + Scale::(2,1).apply(7);'),34n],
- [source('let n = 6; const x = Scale::(factor=n); set n = 1; return x.apply(7);'),42n]
+ [multi('let n = 3; const x = Scale::(offset=n+1,factor=n); set n <- 9; return x.apply(5) + Scale::(2,1).apply(7);'),34n],
+ [source('let n = 6; const x = Scale::(factor=n); set n <- 1; return x.apply(7);'),42n]
  ]){
   const mod=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(compileProgramV2(src)));
   assert.equal(mod.main(),want);
  }
- for(const body of ['const x = Scale::(offset=7,offset=5); return x.apply(7);','const x = Scale::(offset=7,5); return x.apply(7);','const x = Scale::(unknown=7,factor=5); return x.apply(7);','const x = Scale::(offset=7); return x.apply(7);','const x = Scale::(offset=true,factor=5); return x.apply(7);','const x = Scale::(offset=7,factor=5); set x = 2; return x.apply(7);'])
+ for(const body of ['const x = Scale::(offset=7,offset=5); return x.apply(7);','const x = Scale::(offset=7,5); return x.apply(7);','const x = Scale::(unknown=7,factor=5); return x.apply(7);','const x = Scale::(offset=7); return x.apply(7);','const x = Scale::(offset=true,factor=5); return x.apply(7);','const x = Scale::(offset=7,factor=5); set x <- 2; return x.apply(7);'])
   assert.throws(()=>compileProgramV2(multi(body)),undefined,body);
 });
 
