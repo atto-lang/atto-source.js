@@ -5,6 +5,7 @@ import {constants} from 'node:fs';
 import {basename,dirname,join,resolve,isAbsolute} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {TextDecoder} from 'node:util';
+import {argumentsWithoutPthreads} from '../src/pthreads-option.mjs';
 import {compileStructuralProjectionIR} from '../src/structural-projection-ir.mjs';
 import {compileStructuralProjectionSource} from '../src/structural-source.mjs';
 import {compileFunctionalPipelineSource} from '../src/functional-pipelines.mjs';
@@ -40,7 +41,7 @@ async function boundedText(path) {
 }
 
 try {
-  const args=process.argv.slice(2);
+  const args=argumentsWithoutPthreads();
   const mode=args.shift();
   if(mode!=='--structural-source'&&mode!=='--structural-ir'&&mode!=='--functional-source')
     throw Error('usage: atto-jsc --structural-source|--structural-ir|--functional-source [--allow-stdio (functional only)] [--portable] [--check] input.atto|input.json [--out=/absolute/output.mjs]');
