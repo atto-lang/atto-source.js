@@ -490,7 +490,7 @@ function compile_worker(source, extract, onWarning) {
         const previous=scopes.at(-1).get(name);
         if(previous && !(mutable && previous.mutable))throw new TranspileError('E_DUPLICATE_LOCAL');
         // Resolve a shadowing initializer before publishing its new physical slot.
-        expect('=');const init=parse_expression(0,depth+1);expect(';');
+        expect(mutable&&peek()==='<-'?'<-':'=');const init=parse_expression(0,depth+1);expect(';');
         if(init.type==='void'||(declared!==null&&declared!==init.type))fail_type();
         const slot={id:next_slot++,type:init.type,mutable};
         scopes.at(-1).set(name,slot);out.push({kind:'bind',slot:slot.id,mutable,init});
@@ -499,13 +499,13 @@ function compile_worker(source, extract, onWarning) {
         if(explicit)i++;
         const slot=lookup(identifier());
         if(!slot.mutable)throw new TranspileError('E_IMMUTABLE_ASSIGNMENT');
-        if(!explicit && peek()==='=')throw new TranspileError('E_EXPLICIT_SET_REQUIRED');
+        if(peek()==='=')throw new TranspileError('E_EXPLICIT_SET_REQUIRED');
         const compound=peek()==='^^=';
         if(compound&&slot.type!=='int')fail_type();
-        const transfer=peek()==='<-';
-        if(transfer && slot.type!=='int')fail_type();
-        expect(compound?'^^=':transfer?'<-':'=');
+        expect(compound?'^^=':'<-');
         const rhs=typed(parse_expression(0,depth+1),slot.type);expect(';');
+        if(!compound&&rhs.kind==='local'&&rhs.slot===slot.id)
+          throw new TranspileError('E_SELF_MOVE');
         const value=compound?{op:'^^',left:{kind:'local',slot:slot.id,type:'int'},right:rhs,type:'int'}:rhs;
         out.push({kind:'set',slot:slot.id,value});
       }else if(peek()==='do'){

@@ -7,8 +7,8 @@ const WRITE_OPERATORS=['=','<-','+=','-='];
 // and private `let int` classes with a method that writes, inline or not.
 export function scalarReceiverClasses(tokens){
   const at=i=>tokens[i]?.value,written=new Set(),classes=new Map();
-  const writes=i=>at(i)==='mut'&&at(i+1)==='self'||
-    at(i)==='self'&&at(i+1)==='.'&&WRITE_OPERATORS.includes(at(i+3));
+  const writes=i=>at(i)==='mut'&&['self','this'].includes(at(i+1))||
+    ['self','this'].includes(at(i))&&at(i+1)==='.'&&WRITE_OPERATORS.includes(at(i+3));
   for(let i=0;i<tokens.length;i++){
     if(at(i)==='class'&&['define','pub','private'].includes(at(i-1))){
       const name=at(i+1),pub=at(i-1)==='pub'||at(i-1)==='define'&&at(i-2)==='pub';
@@ -46,9 +46,10 @@ export function readReceiverBody(p,fail,returnType){
   const writes=[];
   for(;;){
     const set=p.eat('set');
-    if(!set&&!(p.peek().value==='self'&&p.tokens[p.i+1]?.value==='.'))break;
+    const receiver=p.fieldReceiver??'self';
+    if(!set&&!(p.peek().value===receiver&&p.tokens[p.i+1]?.value==='.'))break;
     if(writes.length>=32)fail(REJECT+'update limit',p.peek());
-    p.expect('self');p.expect('.');
+    p.expect(receiver);p.expect('.');
     const destination=p.classIdentifier();
     if(!p.eat('<-'))p.expect('=');
     writes.push({destination,value:p.expression()});
@@ -117,13 +118,14 @@ export function readScalarReceiver(parser,name,fail){
   }while(fieldStart());
   while(!p.eat('end')){
     if(methods.size>=256)fail('E_RECEIVER_FIELD: method limit');
-    p.expect('pub');p.eatMethodMarker();
+    const pub=p.eat('pub');p.eatMethodMarker();
     const method=p.classIdentifier();
     if(methods.has(method)||fields.has(method)||method==='self')fail('E_RECEIVER_FIELD: duplicate member');
     p.expect('(');
-    const {params,paramTypes,receiver}=p.receiverParameters();
+    const {params,paramTypes,receiver,receiverName}=p.receiverParameters();
     if(!p.eat('->'))p.expect(':');
     if(p.unaryAliases.has(p.peek().value)){
+      if(!pub||receiverName!=='self')fail('E_RECEIVER_CAPTURE: expected public self factory');
       if(params.length)fail('E_RECEIVER_CAPTURE: handler factory must be nullary');
       p.patternAliasUses.add(p.i++);
       p.expect('{');p.expect('return');
@@ -140,7 +142,10 @@ export function readScalarReceiver(parser,name,fail){
       continue;
     }
     const returnType=p.eat('void')?'void':(p.expect('int'),'int');
-    methods.set(method,{pub:true,params,paramTypes,returnType,receiver,...readReceiverBody(p,fail,returnType)});
+    p.fieldReceiver=receiverName;
+    try {
+      methods.set(method,{pub,params,paramTypes,returnType,receiver,...readReceiverBody(p,fail,returnType)});
+    } finally { delete p.fieldReceiver; }
   }
   return {name,pub:false,methods:[],scalarReceiver:{fields,methods}};
 }
@@ -235,9 +240,9 @@ export function lowerScalarReceivers(program,fail,reserved){
       const receiver=objects.get(base),method=receiver?.type.methods.get(name);
       if(!method)reject('unknown receiver or method');
       if(method.target)reject('handler factory result must be bound locally');
-      if(!method.pub)reject('private method call '+name);
+      if(!method.pub)reject('E_RECEIVER_PRIVATE: private method call '+name);
       const exclusive=method.receiver==='write'||method.writes.length>0;
-      if(exclusive&&!receiver.mutable)reject('write requires mutable receiver');
+      if(exclusive&&!receiver.mutable)reject('E_RECEIVER_MUT: write requires mutable receiver');
       receiver.loans=receiver.loans.filter(loan=>loan.until>=pos);
       if(receiver.loans.some(loan=>exclusive||loan.exclusive))
         fail('E_RECEIVER_LOAN: overlapping exclusive receiver access');
@@ -258,7 +263,8 @@ export function lowerScalarReceivers(program,fail,reserved){
       }
       if(e.virtualPath||e.applyProduct||e.bareIntrinsic)reject('expected ordinary receiver call');
       const ref=e.qualifier===null?refs.get(e.name):select(e.qualifier,e.name);
-      if(!ref||e.args.length!==ref.method.params.length||e.args.some(a=>a.name!==null))
+      if(ref&&e.args.length!==ref.method.params.length)reject('E_RECEIVER_ARITY: invalid bound call');
+      if(!ref||e.args.some(a=>a.name!==null))
         reject('invalid bound call');
       const {receiver,method}=ref;
       // An unbound call ends its loan with the call itself.

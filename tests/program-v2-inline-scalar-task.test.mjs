@@ -30,7 +30,7 @@ test('read-only branch admission rejects mutation, incomplete returns and arbitr
 test('existing explicit checked-effect and nested scalar profiles remain admitted',async()=>{
   for(const s of [
     'pub fnc main():int{let int n=0;val int r=sync task<int>{set n <- 42;return 0;};return n+r;}',
-    'pub fnc main():int{let int n=0;val int r=sync task<int>{defer n=42;return 0;};return n+r;}',
+    'pub fnc main():int{let int n=0;val int r=sync task<int>{defer set n <- 42;return 0;};return n+r;}',
     'pub fnc main():int{return sync task<int>{return sync task<int>{return 42;};};}'
   ])await run(s);
 });
