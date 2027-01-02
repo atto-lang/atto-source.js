@@ -72,3 +72,28 @@ Java/LLVM may eventually enforce trusted-host carrier/device placement, while
 JS must report unsupported hard placement until a host-specific authority can
 prove it. Source lowering must never translate `GPU_REQUIRED` or hard CPU
 placement into an ordinary Worker and claim success.
+
+## Supervised Worker admission
+
+Trusted hosts can use `spawnSupervisedNodeActor` or `spawnSupervisedBrowserActor`.
+Keep the returned `control` private and give senders only `actor`. Neither
+the Worker nor a message supplies health authority. Each control belongs to
+one Worker, including after its replacement.
+
+Admission opens when the adapter signals readiness. The host may call
+`control.setHealth` with Healthy, Degraded, Unhealthy or Unknown. Only
+Healthy permits ordinary sends. For Degraded the host can explicitly authorize
+a single request or tell through `control.tryRestrictedRequest` or
+`control.tryRestrictedTell`. A message property cannot enable that path.
+
+A refused try operation has no completion. It reports INITIALIZING, UNHEALTHY,
+TERMINATED, MAILBOX_FULL, BYTE_LIMIT or ID_EXHAUSTED. Promises from request
+and tell reject with the same code on refusal. Changing health does not cancel
+previously accepted deliveries. A handled delivery error leaves the Worker
+running. Calling `control.panic()` permanently fences this incarnation and
+rejects pending completions before asking the Worker to terminate. Await
+`control.close()` to observe termination. The original spawn functions keep
+their pre-ready buffering for existing hosts.
+
+These APIs implement host admission. They add no guest syntax or authority
+to the core, alloc or std libraries.

@@ -1,7 +1,7 @@
 import {terminateFailedWorkerSpawn} from './worker-actor-spawn-cleanup.mjs';
 import {requireSupportedTenantWorkerIsolation, tenantIsolationOptionsOf} from './tenant-isolation-policy.mjs';
 import {Worker} from 'node:worker_threads';
-import {createWorkerActorClient,rejectUnsupportedWorkerPlacement} from './worker-actor-client.mjs';
+import {createWorkerActorClient,createSupervisedWorkerActorClient,rejectUnsupportedWorkerPlacement} from './worker-actor-client.mjs';
 function trustedLocalWorkerModuleUrl(moduleUrl) {
   // Inspect one stable string representation before WHATWG normalization.
   // Node versions differ in how aggressively backslashes are treated as URL
@@ -33,12 +33,18 @@ function trustedLocalWorkerModuleUrl(moduleUrl) {
 }
 
 export function spawnNodeActor(options) {
+  return spawn(options, createWorkerActorClient);
+}
+export function spawnSupervisedNodeActor(options) {
+  return spawn(options, createSupervisedWorkerActorClient);
+}
+function spawn(options, connect) {
   // Reject unsupported physical-security requirements BEFORE constructing a Worker.
   requireSupportedTenantWorkerIsolation(tenantIsolationOptionsOf(options));
   rejectUnsupportedWorkerPlacement(options);
   const {moduleUrl, exportName = 'receive', mode = 'handler', maxPending = 64, maxPendingBytes = 32*1024*1024} = options;
   const url = trustedLocalWorkerModuleUrl(moduleUrl);
   const worker = new Worker(new URL('./worker-actor.node.mjs', import.meta.url), {type:'module',execArgv:[]});
-  try {return createWorkerActorClient({worker,moduleUrl:url.href,exportName,mode,maxPending,maxPendingBytes});}
+  try {return connect({worker,moduleUrl:url.href,exportName,mode,maxPending,maxPendingBytes});}
   catch (error) {terminateFailedWorkerSpawn(worker);throw error;}
 }
