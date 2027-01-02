@@ -215,11 +215,14 @@ class Parser {
         if([...this.slots.values()].some(s=>s.type==='future'&&!s.moved))this.unconsumedScalarExit=true;
         this.slots=saved;
         stmts.push('if('+condition+')return '+value+';');
-      }else if(this.peek().kind==='id'&&(this.ts[this.i+1]?.value==='='||
-          this.peek().value==='set'&&this.ts[this.i+1]?.kind==='id'&&this.ts[this.i+2]?.value==='<-')){
-        const set=this.ts[this.i+1].value!=='=';if(set)this.need('set');
+      }else if(this.peek().kind==='id'&&this.ts[this.i+1]?.value==='='||
+          this.peek().value==='set'&&this.ts[this.i+2]?.value==='='){
+        const name=this.ts[this.i+(this.ts[this.i+1].value==='='?0:1)].value;
+        this.fail('E_ASSIGN_NEEDS_ARROW: write `set '+name+' <- value` to give a variable a new value');
+      }else if(this.peek().value==='set'&&this.ts[this.i+1]?.kind==='id'&&this.ts[this.i+2]?.value==='<-'){
+        this.need('set');
         const s=this.get(this.name(),'int');if(!s.mutable)this.fail('cannot assign immutable binding');
-        this.need(set?'<-':'=');
+        this.need('<-');
         const value=this.check(this.expression(),'int');this.need(';');stmts.push(s.slot+'='+value+';');
       }else if(this.peek().kind==='id'&&this.peek().value==='select')this.fail('unused-select-future: await or store the select Future');
       else this.fail('unsupported statement in ready-only profile');

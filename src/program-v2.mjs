@@ -1790,7 +1790,8 @@ class Parser {
           fail('E_GUARD: every failure path must explicitly return from the function',this.peek());
         statements.push({kind:'branch',condition:{kind:'not',inner:condition},
           yes:failure,no:[]});
-      } else if(this.peek().value==='set'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='='){
+      } else if(this.peek().kind==='id'&&this.tokens[this.i+1]?.value==='='||
+          this.peek().value==='set'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='='){
         fail('E_EXPLICIT_SET_REQUIRED: use set name <- value',this.peek(),'E_EXPLICIT_SET_REQUIRED');
       } else if(this.peek().value==='set'&&this.tokens[this.i+1]?.kind==='id'&&this.tokens[this.i+2]?.value==='<-'){
         if(depth>1)fail('E_SCALAR_SET_SCOPE: nested scalar assignment unsupported',this.peek());

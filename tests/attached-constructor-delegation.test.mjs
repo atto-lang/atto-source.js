@@ -8,7 +8,7 @@ const cases=[
  ['chain','constructor(){constructor(true);} constructor(bool b){constructor(40,2);} constructor(int a,int b){constructor(a+b);} constructor(int n){self.x=n;}','let p=make Cell();return p.read();',42n],
  ['backward','constructor(int n){self.x=n;} constructor(){constructor(42);}','let p=Cell();return p.read();',42n],
  ['parameter','constructor(bool flag,int n){constructor(n+2);} constructor(int n){self.x=n;}','let p=Cell(true,40);return p.read();',42n],
- ['replacement','constructor(){constructor(42);} constructor(int n){self.x=n;}','let p=Cell(1);p=make Cell();return p.read();',42n],
+ ['replacement','constructor(){constructor(42);} constructor(int n){self.x=n;}','let p=Cell(1);set p <- make Cell();return p.read();',42n],
  ['self-cycle','constructor(){constructor();}','let p=Cell();return p.read();','delegation cycle'],
  ['indirect-cycle','constructor(){constructor(1);} constructor(int n){constructor();}','let p=Cell();return p.read();','delegation cycle'],
  ['unresolved','constructor(){constructor(true);} constructor(int n){self.x=n;}','let p=Cell();return p.read();','unresolved constructor delegation'],
