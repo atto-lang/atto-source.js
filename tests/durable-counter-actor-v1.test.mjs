@@ -114,3 +114,24 @@ test('durable Counter identifiers obey the reserved-word floor before schema emi
   verify(caseSensitive.m,'While');
   assert.equal(caseSensitive.m.atto_durable_transition_v1(0n,1n,42n),42n);
 });
+
+test('guarded state block has the same Counter ABI and requires an explicit write',()=>{
+  const compile=compile_durable_counter_actor_v1;
+  const canonical=`define durable actor Counter as
+  state {
+    let int count: 0;
+  }
+  receive(ActorMail<int> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.count += mail.value; });
+  }
+end`;
+  const expanded=canonical.replace('+=','<- s.count +');
+  for(const text of [canonical,expanded])assert.equal(compile(text).module_source,compile(source).module_source);
+  for(const bad of [
+    canonical.replace(' using state.write',''),canonical.replace('state.write','state.read'),
+    canonical.replace('): void',') -> void'),canonical.replace('set ', ''),
+    canonical.replace('+=','+ ='),expanded.replace('<-','< -'),
+    canonical.replace('critical-write','critical-read'),canonical.replace('s.count','self.count'),
+    expanded.replace('s.count +','s.balance +'),canonical.replace('+=','= s.count +'),
+  ])assert.throws(()=>compile(bad));
+});

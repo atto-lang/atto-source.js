@@ -917,7 +917,8 @@ const DURABLE_COUNTER_RESERVED_NAMES = new Set([
   "yield",
 ]);
 export function compile_durable_counter_actor_v1(source) {
-  const tokens=checked_tokens(source);
+  const positions=[];
+  const tokens=checked_tokens(source,positions);
   let i=0;
   const fail=()=>{throw new TranspileError('E_DURABLE_COUNTER_ACTOR_ABI');};
   const expect=t=>{if(tokens[i++]!==t)fail();};
@@ -929,9 +930,11 @@ export function compile_durable_counter_actor_v1(source) {
   };
   expect('define');expect('durable');expect('actor');expect('Counter');expect('as');
   expect('state');expect('{');expect('let');expect('int');
-  const field=id();expect('=');expect('0');expect(';');expect('}');
+  const field=id(),explicitSet=tokens[i]===':';
+  expect(explicitSet?':':'=');expect('0');expect(';');expect('}');
   expect('receive');expect('(');expect('ActorMail');expect('<');expect('int');expect('>');
-  const mail=id();expect(')');expect('->');expect('void');expect('{');
+  const mail=id();expect(')');
+  for(const t of explicitSet?[':','void','using','state','.','write','{']:['->','void','{'])expect(t);
   // Every actor, durable ones included, reaches its state through handle_state.
   if(tokens.some((t,j)=>t===field&&tokens[j-1]==='.'&&tokens[j-2]==='self'))
     throw new TranspileError('E_SEALED');
@@ -940,7 +943,18 @@ export function compile_durable_counter_actor_v1(source) {
   for(const t of ['handle_state','(','critical','-','write','|'])expect(t);
   const guard=id();
   if([field,mail,'handle_state','critical','read','write','value'].includes(guard))fail();
-  for(const t of ['|','->','{',guard,'.',field,'=',guard,'.',field,'+',mail,'.','value',';','}',')',';','}','end'])expect(t);
+  for(const t of ['|','->','{'])expect(t);
+  if(explicitSet)expect('set');
+  for(const t of [guard,'.',field])expect(t);
+  if(explicitSet&&tokens[i]==='+'){
+    // The worker lexer splits +=. Reject spaces and comments inside it.
+    if(positions[i+1]!==positions[i]+1)fail();
+    expect('+');expect('=');
+  }else{
+    expect(explicitSet?'<-':'=');
+    for(const t of [guard,'.',field,'+'])expect(t);
+  }
+  for(const t of [mail,'.','value',';','}',')',';','}','end'])expect(t);
   if(i!==tokens.length)fail();
   const encoder=new TextEncoder(), actorBytes=encoder.encode('Counter'), fieldBytes=encoder.encode(field);
   const fnv=bytes=>{

@@ -29,3 +29,11 @@ test('closed source and effect checks',()=>{
     ['receive','/*comment*/ receive'],['count = 0','count = 1'],['state { let int count = 0; let int limit = 1000; }','state count: int = 0; state limit: int = 1000;']])
     assert.throws(()=>compile(source.replace(from,to)));
 });
+
+test('guarded two-field image preserves the ABI and rejects mixed declarations',()=>{
+  const guarded=source.replace('count = 0','count: 0').replace('limit = 1000','limit: 1000')
+    .replace(') -> void','): void using state.write').replace('s.count = s.count +','set s.count +=');
+  assert.deepEqual(compile(guarded),compile(source));
+  assert.throws(()=>compile(guarded.replace('limit:','limit =')));
+  assert.throws(()=>compile(guarded.replace('using state.write','')));
+});
