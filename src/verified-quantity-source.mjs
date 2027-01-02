@@ -238,6 +238,21 @@ export function lowerVerifiedQuantitySource(tokens,report,strict=false){
     if(take('(')){const v=expr(0,depth+1);expect(')');return postfix({...v,literal:null},depth);}
     if(peek().kind==='id'){
       const n=identifier();
+      if(n==='Integer'&&take('.')){
+        if(locals.has(n)||signatures.has(n)||!take('div_trunc'))
+          fail('E_VERIFY_UNSUPPORTED','expected Integer.div_trunc');
+        expect('(');
+        const left=expr(0,depth+1);
+        expect(',');
+        const right=expr(0,depth+1);
+        expect(')');
+        if(!same(left.unit,scalar())||!same(right.unit,scalar())||
+           (left.width&&right.width&&left.width!==right.width))
+          fail('E_VERIFY_UNSUPPORTED','Integer.div_trunc requires matching integer types');
+        // Use the checked quotient IR. Integer slash produces a double
+        // and is rejected at the source operator in this integer profile.
+        return postfix(checkedBinary(left,right,'/'),depth);
+      }
       if(take('(')){
         if(!signatures.has(n))fail('E_REFINEMENT_CALL','unknown or forward private function');
         const sig=signatures.get(n),args=[];
@@ -283,13 +298,20 @@ export function lowerVerifiedQuantitySource(tokens,report,strict=false){
         if(!same(left.unit,right.unit))fail('E_UNIT_SCALE','mixed scales');
         unit=left.unit;
       }else{
-        if(!strict&&!aliases.size&&op==='/'&&same(left.unit,scalar())&&same(right.unit,scalar()))fail('E_UNIT_SCALAR_DIVISION','plain scalar division outside quantity profile');
         unit=combine(left.unit,right.unit,op==='/');
       }
       if(strict&&!provesArithmetic(left.range,right.range,op))fail('E_VERIFY_UNPROVEN','signed arithmetic may overflow or divide by zero');
       const width=left.width===64||right.width===64?64:left.width===32||right.width===32?32:64;
       if(width===32&&[left,right].some(v=>v.width===0&&!contains(NARROW,v.range)))fail('E_I32_RANGE','literal operand outside i32');
-    return checkedWidth(make(unit,{kind:'binary',op,left:left.ir,right:right.ir},null,arithmeticRange(left.range,right.range,op)),width);
+    let range=arithmeticRange(left.range,right.range,op);
+    if(strict&&op==='/'&&width===32){
+      if(has(left.range,NARROW[0])&&has(right.range,-1n))
+        fail('E_VERIFY_UNPROVEN','i32 division may overflow');
+      // A divisor spanning both signs with zero excluded yields FULL
+      // above. After the two safety checks the quotient fits i32.
+      range=intersect(range,NARROW)??NARROW;
+    }
+    return checkedWidth(make(unit,{kind:'binary',op,left:left.ir,right:right.ir},null,range),width);
   }
   function expr(min,depth){
     let left=atom(depth);
@@ -297,6 +319,9 @@ export function lowerVerifiedQuantitySource(tokens,report,strict=false){
       const op=peek().value,prec=op==='+'||op==='-'?1:op==='*'||op==='/'?2:0;
       if(prec<=min)break;
       at++;const right=expr(prec,depth+1);
+      if(op==='/'&&same(left.unit,scalar())&&same(right.unit,scalar()))
+        fail(!strict&&!aliases.size?'E_UNIT_SCALAR_DIVISION':'E_INT_DIVISION',
+          'integer / gives a double outside this profile, use Integer.div_trunc for a quotient');
       left=checkedBinary(left,right,op);
     }
     while(min===0&&take('as')){if(take('?'))fail('E_REFINEMENT_CAST','optional casts not admitted');left=cast(left,name(),true);}

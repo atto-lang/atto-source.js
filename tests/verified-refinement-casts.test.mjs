@@ -50,14 +50,14 @@ for(const [id,body,want] of [
  ['positive-denominator','fnc f(Positive x) -> int { return 42<Second> / x; } '+main('f(1<Second>)'),42n],
  ['bounded-cast',main('42 as Bounded'),42n],
  ['minimum',main('-9223372036854775808'),-9223372036854775808n],
- ['scalar-div',main('84 / 2'),42n],
+ ['scalar-div',main('Integer.div_trunc(84,2)'),42n],
 ])test('strict '+id,async()=>assert.equal((await strictGuest(body))(),want));
 for(const [id,body] of [
  ['unknown-add','fnc f(int x) -> int { return x+1; } '+main('f(41)')],
  ['unknown-mul','fnc f(int x) -> int { return x*2; } '+main('f(21)')],
  ['unknown-neg','fnc f(int x) -> int { return -x; } '+main('f(-42)')],
- ['zero',main('42 / 0')],
- ['minimum-div',main('-9223372036854775808 / -1')],
+ ['zero',main('Integer.div_trunc(42,0)')],
+ ['minimum-div',main('Integer.div_trunc(-9223372036854775808,-1)')],
  ['unknown-cast','fnc f(int x) -> Bounded { return x as Bounded; } '+main('f(42)')],
  ['eager-unused','pub fnc main() -> int { val int n = 9223372036854775807+1; return 42; }'],
  ['eager-masked',main('(9223372036854775807+1)*0')],
@@ -67,31 +67,31 @@ test('strict ordinary fallback rejected',()=>assert.throws(()=>compileVerifiedSt
 test('strict closed quantity fallback rejected',()=>assert.throws(()=>compileVerifiedStrict('define dimension Time; define unit Second: Time; '+main('42<Second> / 1<Second>')),/E_VERIFY_UNSUPPORTED:/));
 
 for(const [id,body,want] of [
- ['nonzero-true','fnc f(int x) -> int { if x != 0 { return 42/x; } return 0; } '+main('f(1)'),42n],
- ['nonzero-false','fnc f(int x) -> int { if x != 0 { return 42/x; } return 0; } '+main('f(0)'),0n],
- ['lazy-and','fnc f(int x) -> int { if x != 0 && 42/x > 0 { return 1; } return 42; } '+main('f(0)'),42n],
- ['lazy-or','fnc f(int x) -> int { if x == 0 || 42/x > 0 { return 42; } return 0; } '+main('f(0)'),42n],
- ['two-holes','fnc f(int x) -> int { if x != 0 && x != -1 { return -9223372036854775808/x; } return 0; } '+main('f(2)'),-4611686018427387904n],
- ['join-holes','fnc f(int x) -> int { if x < 0 || x > 0 { return 42/x; } return 0; } '+main('f(-1)'),-42n],
- ['not','fnc f(int x) -> int { if !(x == 0) { return 42/x; } else { return 42; } } '+main('f(0)'),42n],
- ['nested','fnc f(int x) -> int { if x != 0 { if x != -1 { return -9223372036854775808/x; } return 0; } return 0; } '+main('f(2)'),-4611686018427387904n],
+ ['nonzero-true','fnc f(int x) -> int { if x != 0 { return Integer.div_trunc(42,x); } return 0; } '+main('f(1)'),42n],
+ ['nonzero-false','fnc f(int x) -> int { if x != 0 { return Integer.div_trunc(42,x); } return 0; } '+main('f(0)'),0n],
+ ['lazy-and','fnc f(int x) -> int { if x != 0 && Integer.div_trunc(42,x) > 0 { return 1; } return 42; } '+main('f(0)'),42n],
+ ['lazy-or','fnc f(int x) -> int { if x == 0 || Integer.div_trunc(42,x) > 0 { return 42; } return 0; } '+main('f(0)'),42n],
+ ['two-holes','fnc f(int x) -> int { if x != 0 && x != -1 { return Integer.div_trunc(-9223372036854775808,x); } return 0; } '+main('f(2)'),-4611686018427387904n],
+ ['join-holes','fnc f(int x) -> int { if x < 0 || x > 0 { return Integer.div_trunc(42,x); } return 0; } '+main('f(-1)'),-42n],
+ ['not','fnc f(int x) -> int { if !(x == 0) { return Integer.div_trunc(42,x); } else { return 42; } } '+main('f(0)'),42n],
+ ['nested','fnc f(int x) -> int { if x != 0 { if x != -1 { return Integer.div_trunc(-9223372036854775808,x); } return 0; } return 0; } '+main('f(2)'),-4611686018427387904n],
 ])test('strict control flow '+id,async()=>assert.equal((await strictGuest(body))(),want));
 for(const [id,body] of [
- ['reversed','fnc f(int x) -> int { if 42/x > 0 && x != 0 { return 42; } return 0; } '+main('f(1)')],
- ['min-overflow','fnc f(int x) -> int { if x != 0 { return -9223372036854775808/x; } return 0; } '+main('f(2)')],
- ['bad-or','fnc f(int x) -> int { if x != 0 || 42/x > 0 { return 42; } return 0; } '+main('f(0)')],
- ['wrong-binding','fnc f(int x,int y) -> int { if x != 0 { return 42/y; } return 0; } '+main('f(1,1)')],
- ['lost-fact','fnc f(int x) -> int { if x != 0 || x == 0 { return 42/x; } return 0; } '+main('f(1)')],
+ ['reversed','fnc f(int x) -> int { if Integer.div_trunc(42,x) > 0 && x != 0 { return 42; } return 0; } '+main('f(1)')],
+ ['min-overflow','fnc f(int x) -> int { if x != 0 { return Integer.div_trunc(-9223372036854775808,x); } return 0; } '+main('f(2)')],
+ ['bad-or','fnc f(int x) -> int { if x != 0 || Integer.div_trunc(42,x) > 0 { return 42; } return 0; } '+main('f(0)')],
+ ['wrong-binding','fnc f(int x,int y) -> int { if x != 0 { return Integer.div_trunc(42,y); } return 0; } '+main('f(1,1)')],
+ ['lost-fact','fnc f(int x) -> int { if x != 0 || x == 0 { return Integer.div_trunc(42,x); } return 0; } '+main('f(1)')],
 ])test('strict control flow rejects '+id,()=>assert.throws(()=>compileVerifiedStrict(pre+body),/E_VERIFY_UNPROVEN:/));
 
 for(const [id,body,want] of [
  ['rebind','pub fnc main() -> int { let int x = 1; set x <- 42; return x; }',42n],
- ['copy-before-rebind','pub fnc main() -> int { let int x = 1; val old = x; set x <- 0; return 42/old; }',42n],
- ['branch-rebind','fnc f(int x) -> int { let int d = x; if d != 0 { set d <- 1; return 42/d; } return 0; } '+main('f(2)'),42n],
+ ['copy-before-rebind','pub fnc main() -> int { let int x = 1; val old = x; set x <- 0; return Integer.div_trunc(42,old); }',42n],
+ ['branch-rebind','fnc f(int x) -> int { let int d = x; if d != 0 { set d <- 1; return Integer.div_trunc(42,d); } return 0; } '+main('f(2)'),42n],
 ])test('strict scalar assignment '+id,async()=>assert.equal((await strictGuest(body))(),want));
 for(const [id,body,code] of [
- ['stale','pub fnc main() -> int { let int x = 1; set x <- 0; return 42/x; }','E_VERIFY_UNPROVEN'],
- ['stale-branch','fnc f(int x) -> int { let int d = x; if d != 0 { set d <- 0; return 42/d; } return 0; } '+main('f(1)'),'E_VERIFY_UNPROVEN'],
+ ['stale','pub fnc main() -> int { let int x = 1; set x <- 0; return Integer.div_trunc(42,x); }','E_VERIFY_UNPROVEN'],
+ ['stale-branch','fnc f(int x) -> int { let int d = x; if d != 0 { set d <- 0; return Integer.div_trunc(42,d); } return 0; } '+main('f(1)'),'E_VERIFY_UNPROVEN'],
  ['bad-invariant','pub fnc main() -> int { let Bounded x = 1; set x <- 43; return x; }','E_REFINEMENT_BINDING'],
  ['immutable','pub fnc main() -> int { val int x = 1; set x <- 2; return x; }','E_VERIFY_UNSUPPORTED'],
  ['loop-double-write-refinement','pub fnc main() -> int { let Bounded x = 1; while x < 42 { set x <- x+1; set x <- x+1; } return x; }','E_REFINEMENT_BINDING'],
@@ -103,17 +103,17 @@ for(const [id,body,want] of [
  ['ordered-double-write','pub fnc main() -> int { let int x = 1; while x < 42 { set x <- x+1; set x <- x+1; } return x; }',43n],
  ['zero-iteration','pub fnc main() -> int { let int x = 42; while x < 42 { set x <- x+1; } return x; }',42n],
  ['descending','pub fnc main() -> int { let int x = 42; while x > 0 { set x <- x-1; } return x+42; }',42n],
- ['unchanged','pub fnc main() -> int { let int d = 1; let int x = 0; while x < 42 { set x <- x+42/d; } return x; }',42n],
- ['snapshot','pub fnc main() -> int { let int x = 1; val old = x; while x < 42 { set x <- x+1; } return 42/old; }',42n],
+ ['unchanged','pub fnc main() -> int { let int d = 1; let int x = 0; while x < 42 { set x <- x+Integer.div_trunc(42,d); } return x; }',42n],
+ ['snapshot','pub fnc main() -> int { let int x = 1; val old = x; while x < 42 { set x <- x+1; } return Integer.div_trunc(42,old); }',42n],
  ['successive','pub fnc main() -> int { let int x = 0; while x < 21 { set x <- x+1; } while x < 42 { set x <- x+1; } return x; }',42n],
- ['lazy-guard','pub fnc main() -> int { let int x = 42; while x > 0 && 42/x > 0 { set x <- x-1; } return 42; }',42n],
+ ['lazy-guard','pub fnc main() -> int { let int x = 42; while x > 0 && Integer.div_trunc(42,x) > 0 { set x <- x-1; } return 42; }',42n],
  ['break','pub fnc main() -> int { let int x = 1; while x < 42 { break; } return x; }',1n],
 ])test('strict while '+id,async()=>assert.equal((await strictGuest(body))(),want));
 for(const [id,body,code] of [
  ['overflow','pub fnc main() -> int { let int x = 0; while x >= 0 { set x <- x+1; } return x; }','E_VERIFY_UNPROVEN'],
  ['invariant','pub fnc main() -> int { let Bounded x = 1; while x <= 42 { set x <- x+1; } return x; }','E_REFINEMENT_BINDING'],
- ['stale-entry','pub fnc main() -> int { let int x = 1; while x >= 0 { set x <- 42/x; } return x; }','E_VERIFY_UNPROVEN'],
- ['stale-exit','pub fnc main() -> int { let int x = 1; while x > 0 { set x <- x-1; } return 42/x; }','E_VERIFY_UNPROVEN'],
+ ['stale-entry','pub fnc main() -> int { let int x = 1; while x >= 0 { set x <- Integer.div_trunc(42,x); } return x; }','E_VERIFY_UNPROVEN'],
+ ['stale-exit','pub fnc main() -> int { let int x = 1; while x > 0 { set x <- x-1; } return Integer.div_trunc(42,x); }','E_VERIFY_UNPROVEN'],
  ['immutable-target','pub fnc main() -> int { val int x = 1; while x < 42 { set x <- x+1; } return x; }','E_VERIFY_UNSUPPORTED'],
  ['break-unreachable-tail','pub fnc main() -> int { let int x = 1; while x < 42 { break; set x <- 2; } return x; }','E_VERIFY_UNSUPPORTED'],
 ])test('strict while rejects '+id,()=>assert.throws(()=>compileVerifiedStrict(pre+body),new RegExp(code+':')));

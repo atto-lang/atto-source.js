@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {compileProgramV2,compileVerifiedStrict} from '../src/program-v2.mjs';
 const pre='type Bounded = int where self >= 1 and self <= 42; ';
-const source=(a,k,o,c,arg)=>pre+a+'fnc f(int x) -> int '+k+o+' return 84 / x; '+c+' pub fnc main() -> int { return f('+arg+'); }';
+const source=(a,k,o,c,arg)=>pre+a+'fnc f(int x) -> int '+k+o+' return Integer.div_trunc(84,x); '+c+' pub fnc main() -> int { return f('+arg+'); }';
 const forms=[[' {','}'],['\nbegin','end'],[' ::','end'],['\n::','end']];
 test('bounded strict annotations equal keyword ESM and preserve call denial',async()=>{
  for(const [o,c] of forms){
