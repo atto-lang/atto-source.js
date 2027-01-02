@@ -11,6 +11,9 @@ on:
     branches: [test/random-u32-map-guest-v1]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   guest:
     runs-on: ubuntu-24.04

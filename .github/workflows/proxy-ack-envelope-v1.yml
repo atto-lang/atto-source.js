@@ -5,6 +5,9 @@ on:
     paths: ['src/proxy-*ack-v1*', 'src/proxy-ack-envelope-v1*', 'src/proxy-session-keys-v1*', '.github/workflows/proxy-ack-envelope-v1.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   ack:
     runs-on: ubuntu-latest

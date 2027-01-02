@@ -5,6 +5,9 @@ on:
     paths: ['formal/LeaseEpochExhaustion.smt2', 'formal/LeaseEpochExhaustionCanonical.smt2', '.github/workflows/lease-epoch-exhaustion.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   proof:
     runs-on: ubuntu-24.04

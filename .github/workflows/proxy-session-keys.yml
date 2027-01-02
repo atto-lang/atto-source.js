@@ -5,6 +5,9 @@ on:
     paths: ['src/proxy-session-keys-v1*', '.github/workflows/proxy-session-keys.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   keys:
     runs-on: ubuntu-latest

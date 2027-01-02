@@ -11,6 +11,9 @@ on:
       - '.github/workflows/named-range-partition-boundaries.yml'
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   qualify:
     if: ${{ github.event.pull_request.head.repo.id == github.repository_id }}

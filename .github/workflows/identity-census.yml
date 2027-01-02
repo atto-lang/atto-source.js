@@ -6,6 +6,9 @@ on:
     paths: ['src/incremental-declaration-id.mjs','tests/identity-census.mjs','tests/identity-negative-census.test.mjs','tests/incremental-declaration-parity.test.mjs','tests/incremental-declaration-id.test.mjs','verification/formal/identity-wire-framing.smt2','verification/formal/run-identity-wire-framing.sh','.github/workflows/identity-census.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   census:
     runs-on: ubuntu-24.04

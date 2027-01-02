@@ -12,6 +12,9 @@ on:
       - '.github/workflows/worker-initialized-rows-v1.yml'
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref) || github.run_id }}
+  cancel-in-progress: true
 jobs:
   node:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.id == github.event.repository.id
