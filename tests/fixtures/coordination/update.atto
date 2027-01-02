@@ -1,0 +1,9 @@
+import module transaction from std.transaction;
+
+pub suspends fnc apply(int delta): int {
+    return await transaction.update(main, delta);
+}
+
+pub fnc main(int balance, int delta): int {
+    return balance + delta;
+}
