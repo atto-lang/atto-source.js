@@ -43,3 +43,21 @@ test('fresh let receiver resolves a nominal call and rejects reassignment and es
   assert.throws(()=>program('return c;'));
   assert.throws(()=>program('set c <- new Counter();return c.call 41;'));
 });
+
+test('line labels, equals labels and puns preserve the checked call',async()=>{
+  const prefix='fnc connect(string host,int port):int{if(host=="api.com"){return port;}return 0;} '+
+    'pub fnc main():int{val host="api.com";val port=443;return ';
+  for(const [first,second] of [
+    ['host: "api.com"','port: 443'],['host="api.com"','port=443'],
+    [':host','port=443'],[':port',':host']
+  ]){
+    const output=compile(prefix+'connect '+first+' '+second+'\n}');
+    assert.equal(output,compile(prefix+'connect('+first+','+second+');}'));
+    const guest=await import('data:text/javascript,'+encodeURIComponent(output));
+    assert.equal(guest.main(),443n);
+  }
+  assert.equal(build('val x=combine b=2 a: 4\nreturn x;'),build('val x=combine(b=2,a:4);return x;'));
+  assert.equal(build('return (combine a: 4 b=2)+1;'),build('return combine(a:4,b=2)+1;'));
+  for(const bad of ['a:4:b;',':a, :b\n','a:4 b:2','a:4 a=2;', 'a=4 b==2;', 'a:4\nb:2;'])
+    assert.throws(()=>build('val a=4;val b=2;return combine '+bad),bad);
+});

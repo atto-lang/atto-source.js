@@ -251,7 +251,7 @@ export function validateProgramIRV2(input, allowScalarWhile = false, allowStdout
     const paramTypes=typed?sequence(f.paramTypes,128,'paramTypes'):params.map(()=>'int');
     const types=['int','bool','float','symbol','option<int>','result<int,int>'];
     if(paramTypes.length!==params.length||
-       paramTypes.some(t=>!types.includes(t)&&t!=='error'))fail('unsupported function parameter type');
+       paramTypes.some(t=>!types.includes(t)&&t!=='error'&&t!=='string'))fail('unsupported function parameter type');
     if(paramTypes.includes('error')&&(f.pub||params.includes('Error')||seenModules.has('Error')))
       fail('E_ERROR_BINDING: Error parameters require private callable and unshadowed core Error');
     const returnType=typed?f.returnType:'int';

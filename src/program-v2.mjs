@@ -169,6 +169,8 @@ export function tokenizeScheduledUnwindSource(source) { return tokenize(source,t
 // Explicit metadata lexer entry preserves source locations and ordinary
 // trivia; default compiler tokenization still rejects annotation markers.
 export function tokenizeClosedMetadataProfileSource(source) { return tokenize(source,false,true); }
+// Raw source gaps survive decoding of literals without changing the public token shape.
+const spacedTokens = new WeakSet();
 function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, allowPipeStdout=false, allowPipeLocals=false, localConstSigil=false, captureOperands=false) {
   validateSourceText(source);
   if (new TextEncoder().encode(source).length > MAX_BYTES) fail('oversized or invalid source');
@@ -181,9 +183,11 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
     else col++;
     pos++;
   }
+  let spaced = false;
   function emit(kind, value, start) {
     if (result.length >= MAX_TOKENS) fail('token budget exceeded', start);
     result.push({kind, value, ...start});
+    if (spaced) spacedTokens.add(result.at(-1));
   }
   // Recognize only an argument boundary of the existing closed literal stdio
   // profile. Bounded backwards scan; no arbitrary expression or metadata can
@@ -208,6 +212,7 @@ function tokenize(source, scheduledFutureFormals=false, metadataProfile=false, a
   }
   while (pos < source.length) {
     const start = {line, col};
+    spaced = pos > 0 && (source[pos-1] === " " || source[pos-1] === "\t");
     const c = source[pos];
     if (/\s/.test(c)||c==='\u0085') {advance(); continue;}
     if (source.startsWith('//',pos)) {
@@ -808,7 +813,18 @@ class Parser {
       fail('E_VIRTUAL_PATH: group nested calls and separate virtual arguments',next);
     return this.argumentsAfterOpen(member.line,slots,true);
   }
-  bareRootExpression() {
+  namedItemAt(i) {
+    const first=this.tokens[i], next=this.tokens[i+1];
+    if(!next||!spacedTokens.has(first)||first.line!==next.line)return false;
+    if(first.value===':')return next.kind==='id'&&next.col===first.col+1;
+    return first.kind==='id'&&(next.value==='='||
+      (next.value===':'&&next.col===first.col+first.value.length));
+  }
+  endRoot() {
+    if(this.namedEnd===this.i){this.namedEnd=undefined;return;}
+    this.expect(';');
+  }
+  bareRootExpression(grouped=false) {
     const t=this.tokens,i=this.i;
     // Resolve an explicitly bound self invocation before interpreting a
     // same-named member as a file function or a virtual transformation.
@@ -924,14 +940,19 @@ class Parser {
        // `sync task { … }` is an inline task, never a call to something named sync.
        !(root.value==='sync'&&first.value==='task')&&
        (first.line>callee.line||first.col>callee.col+callee.value.length)&&
-       (['int','float','localString','symbol','pipeString'].includes(first.kind)||
+       (this.namedItemAt(i+(dotted?3:1))||['int','float','localString','symbol','pipeString'].includes(first.kind)||
         ['true','false'].includes(first.value)||first.kind==='id'&&!GENERATOR_RESERVED.has(first.value)&&
         !['eq','neq','is','as','matches','and','or','ashr','then','else','end','fi'].includes(first.value))){
       const name=this.name();
       let member=name;
       if(dotted){this.expect('.');member=this.name();}
-      const args=this.argumentsAfterOpen('root');
-      if(![';',')'].includes(this.peek().value))fail('expected end of bare invocation',this.peek());
+      const named=first.line===callee.line&&this.namedItemAt(this.i);
+      const layout={};
+      const args=this.argumentsAfterOpen('root',false,false,named,layout);
+      const lineCall=named&&!layout.commas;
+      if(lineCall&&this.tokens[this.i-1].line!==callee.line)fail('named call must stay on one line',first);
+      if(lineCall&&!grouped&&(this.peek().kind==='eof'||this.peek().line>callee.line))this.namedEnd=this.i;
+      else if(this.peek().value!==(grouped?')':';'))fail('expected end of bare invocation',this.peek());
       if(dotted&&name==='self')return {kind:'selfCall',name:member,args};
       return {kind:'call',qualifier:dotted?name:null,name:member,args};
     }
@@ -967,8 +988,18 @@ class Parser {
         fail('E_BARE_INTRINSIC: group pipeline or multiline argument',token);
     }
   }
-  argumentsAfterOpen(bareLine=null,allowSlots=false,explicit=false) {
+  argumentsAfterOpen(bareLine=null,allowSlots=false,explicit=false,namedLine=false,layout=null) {
     const args=[];let namedSeen=false;
+    let separator;
+    const more=()=>{
+      if(!namedLine)return this.eat(',');
+      const next=this.eat(',')?'comma':
+        this.peek().line===this.tokens[this.i-1].line&&this.namedItemAt(this.i)?'space':null;
+      if(!next)return false;
+      if(separator&&separator!==next)fail('cannot mix commas and spaces between arguments',this.peek());
+      separator=next;
+      return true;
+    };
     if(bareLine!==null||!this.eat(')')) {
       do {
         if(args.length>=128)fail('argument limit',this.peek());
@@ -993,7 +1024,7 @@ class Parser {
         // Parse the ordinary lexical read, not a Record or an extra ABI slot.
         if(this.peek().kind==='sym'&&this.eat(':')){
           const token=this.peek(),next=this.tokens[this.i+1];
-          if(token.kind!=='id'||next?.kind!=='sym'||!(bareLine===null?[',',')']:[',',')',';']).includes(next.value))
+          if(token.kind!=='id'||(!namedLine&&(next?.kind!=='sym'||!(bareLine===null?[',',')']:[',',')',';']).includes(next.value))))
             fail('named argument shorthand requires a single identifier',token);
           const expr=this.expression();
           if(expr.kind!=='variable'||expr.name!==token.value)
@@ -1011,7 +1042,8 @@ class Parser {
         }else if(namedSeen)fail('positional argument cannot follow a named argument',this.peek());
         args.push({name,expr:this.expression(explicit?1:0)});
         if(bareLine!==null)this.bareRegion(start,this.i,bareLine);
-      } while(this.eat(','));
+      } while(more());
+      if(layout)layout.commas=separator==='comma';
       if(bareLine===null)this.expect(')');
     }
     return args;
@@ -1103,6 +1135,7 @@ class Parser {
     if(this.peek().value==='boolean') {
       this.booleanAliasToken??=this.peek();this.i++;return 'bool';
     }
+    if(this.eat('string'))return 'string';
     if(this.eat('Symbol'))return 'symbol';
     if(this.eat('Error'))return 'error';
     if(this.eat('Option')){
@@ -1673,7 +1706,7 @@ class Parser {
         if(this.peek().value===';')
           fail('RETURN_VALUE_REQUIRED: nonvoid return requires a value',this.peek());
         const body=this.bareRootExpression();
-        this.expect(';');
+        this.endRoot();
         statements.push({kind:'return',body});
       } else if(['throw','throw!','raise','raise!','panic','panic!'].includes(this.peek().value)){
         const effect=this.tokens[this.i++].value.replace(/!$/,'');
@@ -1957,7 +1990,8 @@ class Parser {
           }
           else {localType='inferredInt';init=this.bareRootExpression();}
         }else init=this.bareRootExpression();
-        this.expect(';');
+        this.endRoot();
+        if(localType==='inferredInt'&&init.kind==='string')localType='string';
         if(transfer&&!['int','variable'].includes(init.kind))
           fail('E_OWNERSHIP: scalar transfer requires int literal or named source',this.peek());
         if(isConst&&directional&&localType!=='int')fail('only directional const int is admitted here',this.peek());
@@ -2039,7 +2073,7 @@ class Parser {
           s.kind==='local'&&s.localType==='receiver'&&s.name===expr.qualifier);
         if(expr.kind!=='call'||(expr.qualifier!==null&&!onReceiver))
           fail('VOID_STATEMENT_DIRECT_CALL_REQUIRED',this.peek());
-        this.expect(';');
+        this.endRoot();
         statements.push({kind:'voidCall',expr});
       } else fail('unsupported statement in int function',this.peek());
     }
@@ -3184,7 +3218,7 @@ class Parser {
     }
     if(this.eat('+')) return this.expression(30);
     if(this.eat('(')) {
-      const e=this.bareRootExpression();this.expect(')');
+      const e=this.bareRootExpression(true);this.expect(')');
       // Grouping finishes the transformation before the next selection.
       const suffix=this.tokens[this.i+1];
       if(this.peek().value==='::'&&['ref','arity'].includes(suffix?.value)&&
@@ -5706,12 +5740,14 @@ function emitProgram(program, options, wrapperPlans = null) {
   });
   if(program.functions.some(fn=>fn.returnType==='float'||fn.paramTypes?.includes('float')))
     out.push('function _checkfloat(v){if(typeof v!=="number")throw new TypeError("Atto binary64 Number required");return v;}');
+  if(program.functions.some(fn=>fn.paramTypes?.includes('string')))
+    out.push('function _checkstring(v){if(typeof v!=="string"||v.length>256||!v.isWellFormed()||new TextEncoder().encode(v).length>256)throw new TypeError("bounded Atto string required");return v;}');
   program.functions.forEach((fn,i)=>{
     const params=fn.params.map((_,j)=>'_p'+j);
     out.push('function _f'+i+'('+hostArgs(params).join(',')+'){');
     params.forEach((p,j)=>{
       const type=fn.paramTypes?.[j]??'int';
-      const check={int:'_check',float:'_checkfloat',bool:'_checkbool',symbol:'_checksymbol',error:'_checkGuestError',
+      const check={int:'_check',float:'_checkfloat',bool:'_checkbool',string:'_checkstring',symbol:'_checksymbol',error:'_checkGuestError',
         'option<int>':'_checkoption','result<int,int>':'_checkresult'}[type];
       if(!check)fail('unsupported portable parameter type');
       out.push(check+'('+p+');');
