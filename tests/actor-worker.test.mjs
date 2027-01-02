@@ -6,7 +6,7 @@ import {rejectUnsupportedWorkerPlacement} from '../src/worker-actor-client.mjs';
 // Same Atto source shape as atto-source.rs/tests/fixtures/browser/remote-actor-receiver.atto.
 const actor_source = `
 define actor Counter as
-    let int total = 0;
+    state { let int total = 0; }
     receive(ActorMail<int> mail): void {
         self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
         stdio.println(self.handle_state(critical-read |s| -> s.total));

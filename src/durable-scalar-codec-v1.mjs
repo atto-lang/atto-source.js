@@ -9,7 +9,7 @@ function tokens(source){
   for(let i=0;i<source.length;){
     const tail=source.slice(i),space=/^[ \t\r\n]+/.exec(tail);
     if(space){i+=space[0].length;continue;}
-    const match=/^(?:[A-Za-z_][A-Za-z_0-9]*|[0-9]+|[:;=\-])/.exec(tail);
+    const match=/^(?:[A-Za-z_][A-Za-z_0-9]*|[0-9]+|[:;=\-{}])/.exec(tail);
     if(!match||out.length>=4096)deny();
     out.push(match[0]);i+=match[0].length;
   }
@@ -28,10 +28,10 @@ export function compile_durable_scalar_codec_v1(source){
   const name=()=>{const t=ts[i++];if(!/^[A-Za-z_][A-Za-z_0-9]{0,127}$/.test(t??'')||reserved.has(t))deny();return t;};
   take('define');take('durable');take('actor');const actor=name();take('as');
   const fields=[],seen=new Set();
-  while(ts[i]==='state'){
+  const block=ts[i]==='state';if(block){take('state');take('{');}
+  while(block&&ts[i]!=='}'){
     if(fields.length>=256)deny();
-    take('state');const field=name();if(seen.has(field))deny();seen.add(field);take(':');
-    const type=ts[i++];take('=');let initial,tag;
+    take('let');const type=ts[i++];const field=name();if(seen.has(field))deny();seen.add(field);take('=');let initial,tag;
     if(type==='int'){
       let negative=false;if(ts[i]==='-'){i++;negative=true;}
       const literal=ts[i++];if(!/^(?:0|[1-9][0-9]{0,18})$/.test(literal??''))deny();
@@ -41,6 +41,7 @@ export function compile_durable_scalar_codec_v1(source){
     }else deny();
     take(';');fields.push({name:field,tag,initial});
   }
+  if(block)take('}');
   take('end');if(i!==ts.length)deny();
   const schema=schema_id(actor,fields),size=27+fields.reduce((n,f)=>n+(f.tag===1?9:2),0);
   // No user text is executable. Only bounded numeric metadata and typed literals

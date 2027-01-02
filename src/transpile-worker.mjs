@@ -237,7 +237,8 @@ export function transpile_actor_group(source, {capacity = 64} = {}) {
   if (tokens[0] !== 'define' || tokens[1] === 'enum')
     throw new TranspileError('E_ACTOR_GROUP_UNSUPPORTED');
   if (tokens.includes('<<') || tokens.includes('>>')) throw new TranspileError('E_IO_UNSUPPORTED');
-  const guest = tokens.includes('handle_state') && !declares_let_state(tokens)
+  refuse_actor_field(tokens);
+  const guest = tokens.includes('handle_state') && !declares_block_only(tokens)
     ? compile_actor_state_counter(tokens, code => { throw new TranspileError(code); }, true, limit)
     : transpile_actor_tokens(tokens, true, limit);
   return {...guest, guest_abi:'atto.js.actor-memory-group.v1', capacity,
@@ -324,7 +325,8 @@ function compile_worker(source, extract, onWarning) {
   if(tokens.includes('impl') && ((tokens[0]==='declare' && tokens[1]==='class') ||
       (tokens[0]==='define' && tokens[1]==='struct')))tokens=lower_impl(tokens);
   if(tokens.includes('<<')||tokens.includes('>>'))throw new TranspileError('E_IO_UNSUPPORTED');
-  if(tokens[0]==='define'&&tokens.includes('handle_state')&&!declares_let_state(tokens))
+  if(tokens[0]==='define')refuse_actor_field(tokens);
+  if(tokens[0]==='define'&&tokens.includes('handle_state')&&!declares_block_only(tokens))
     return compile_actor_state_counter(tokens,code=>{throw new TranspileError(code);},false,limit);
   if(tokens[0]==='define'&&tokens[1]==='enum')return transpile_nominal_enum_actor_tokens(tokens);
   if(tokens[0]==='define')return transpile_actor_tokens(tokens,false,limit);
@@ -613,9 +615,17 @@ function compile_worker(source, extract, onWarning) {
 // a single actor with one signed-i64 state field, additive ActorMail<int>
 // receive, println, and main spawning exactly one actor. No JS source eval,
 // arbitrary guest expressions, or implicit widening of the language grammar.
-// `define actor X as let int f = 0;` keeps its state in a field; the attached
-// `state { … }` profile is compiled by compile_actor_state_counter instead.
-function declares_let_state(tokens) { return tokens[tokens.indexOf('as')+1]==='let'; }
+// A receive that declares its state effects (`using state.read, state.write`) is
+// compiled by compile_actor_state_counter instead.
+function refuse_actor_field(tokens) {
+  const actor=tokens.indexOf('actor');
+  if(actor>0&&actor<3&&['let','val','var'].includes(tokens[tokens.indexOf('as',actor)+1]))
+    throw new TranspileError('E_ACTOR_FIELD');
+}
+function declares_block_only(tokens) {
+  const at=tokens.indexOf('as')+1;
+  return tokens[at]==='state'&&tokens[at+1]==='{'&&!tokens.includes('using');
+}
 function transpile_actor_tokens(tokens, linear = false, limit) {
   let i=0;
   const peek=()=>tokens[i];
@@ -691,6 +701,7 @@ function transpile_actor_tokens(tokens, linear = false, limit) {
   // guest execution, NOT a compiled Wasm inbox or cross-tenant capability.
   // Source grammar is deliberately exact: no host callbacks, dynamic sends,
   // generic erasure, mutable aliases or arbitrary JavaScript expressions.
+  expect('state');expect('{');
   if(peek()==='let' && tokens[i+1]==='bool'){
     if(received!==null&&received!=='bool')
       throw new TranspileError('E_ACTOR_RECEIVES');
@@ -700,7 +711,7 @@ function transpile_actor_tokens(tokens, linear = false, limit) {
     const initial=peek();
     if(initial!=='false'&&initial!=='true')
       throw new TranspileError('E_UNSUPPORTED_ACTOR_LITERAL');
-    i++;expect(';');
+    i++;expect(';');expect('}');
     if(peek()==='susp')i++; // syntactic only, no await/resume body admitted
     expect('receive');expect('(');
     expect('ActorMail');expect('<');
@@ -761,7 +772,7 @@ function transpile_actor_tokens(tokens, linear = false, limit) {
   const field=identifier();
   expect('=');
   const initial=literal();
-  expect(';');
+  expect(';');expect('}');
   if(peek()==='susp')i++; // inert marker in the fixed no-await actor subset
   expect('receive');expect('(');
   expect('ActorMail');expect('<');
@@ -879,7 +890,8 @@ export function compile_durable_counter_actor_v1(source) {
     return t;
   };
   expect('define');expect('durable');expect('actor');expect('Counter');expect('as');
-  expect('state');const field=id();expect(':');expect('int');expect('=');expect('0');expect(';');
+  expect('state');expect('{');expect('let');expect('int');
+  const field=id();expect('=');expect('0');expect(';');expect('}');
   expect('receive');expect('(');expect('ActorMail');expect('<');expect('int');expect('>');
   const mail=id();expect(')');expect('->');expect('void');expect('{');
   // Every actor, durable ones included, reaches its state through handle_state.
