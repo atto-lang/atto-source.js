@@ -4,8 +4,8 @@ import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {compileToProgramIRV2,compileProgramIRV2,compileProgramV2} from '../src/program-v2.mjs';
 for (const [profile,path,blob] of [
-  ['historical','moving_average.atto','db4f9b451b28dfe5bfb3383febd05d37999dc0db'],
-  ['canonical-const-set','moving_average_const_set.atto','82383c52ee509a95df805c33d498d3dc2f4b6a7c'],
+  ['historical','moving_average.atto','37e9eee288527be38f750eae26ee46d1224131bd'],
+  ['canonical-const-set','moving_average_const_set.atto','3a4c34e49784e5105dc9f712a5fd7aa3d5153da1'],
 ]) {
 const bytes=await readFile(new URL('./vrtl-dsp/'+path,import.meta.url));
 assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),blob);

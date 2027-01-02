@@ -34,7 +34,7 @@ test('worker and extracted kernel agree through signed wrap and recovery',async(
 });
 
 test('explicit inverse order and distinct destination slots',()=>{
-  const src='fnc main(): int { let int x = 0; let int y = 1; set x = x.wrapping_sub(y); y ^^= x; return y; }';
+  const src='fnc main(): int { let int x = 0; let int y = 1; set x <- x.wrapping_sub(y); y ^^= x; return y; }';
   assert.equal(extract_rir2(src).certificate,'INV2 64 02\nx0100\na0001\n');
 });
 
@@ -46,5 +46,5 @@ test('checked overflow still traps and information loss fails extraction',async(
     'set a = a.wrapping_add(b); set a = b;','set a = a.wrapping_mul(b);']){
     assert.throws(()=>extract_rir2(source(1,2,update)));
   }
-  assert.throws(()=>extract_rir1('fnc main(): int { let a = 1; let b = 2; let c = 3; let d = 4; set a = a.wrapping_add(b); return a; }'),{code:'E_RIR1_UNSUPPORTED'});
+  assert.throws(()=>extract_rir1('fnc main(): int { let a = 1; let b = 2; let c = 3; let d = 4; set a <- a.wrapping_add(b); return a; }'),{code:'E_RIR1_UNSUPPORTED'});
 });

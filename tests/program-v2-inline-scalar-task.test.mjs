@@ -24,12 +24,12 @@ test('read-only branch admission rejects mutation, incomplete returns and arbitr
     'fnc f():int{return 42;}pub fnc main():int{return sync task<int>{if true {return f();}else{return 0;}};}',
     'pub fnc main():int{return sync task<int>{if true {return await 42;}else{return 0;}};}',
     'pub fnc main():int{return sync task<int>{if true {return 42;}else{return false;}};}',
-    'pub fnc main():int{let int n=0;return sync task<int>{n=42;if true {return n;}else{return 0;}};}'
+    'pub fnc main():int{let int n=0;return sync task<int>{set n <- 42;if true {return n;}else{return 0;}};}'
   ])assert.throws(()=>compileProgramV2(s),/error: program (v2|IR):/,s);
 });
 test('existing explicit checked-effect and nested scalar profiles remain admitted',async()=>{
   for(const s of [
-    'pub fnc main():int{let int n=0;val int r=sync task<int>{n=42;return 0;};return n+r;}',
+    'pub fnc main():int{let int n=0;val int r=sync task<int>{set n <- 42;return 0;};return n+r;}',
     'pub fnc main():int{let int n=0;val int r=sync task<int>{defer n=42;return 0;};return n+r;}',
     'pub fnc main():int{return sync task<int>{return sync task<int>{return 42;};};}'
   ])await run(s);
